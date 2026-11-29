@@ -3,8 +3,7 @@
 锁五件事，按校验的先后：
   1. 连接：只认同向、低侧接高侧、切向点数分配相同、两条方向记录互逆的连接，两个
      范围各自的书写方向不算；``Transform`` 先于范围的各项报错；自连接只认相对整面；
-     ``Periodic_t`` 的字段要齐全，周期接缝的判据只用整面上的对称量，换 zone 的先后、
-     记录怎么倒写，结论都不变；
+      1to1 连接带 ``Periodic_t``（跨块的周期接缝；同块自连接带了它也一样）在读取器就拒绝；
   2. 边条：必须是落在某个侧面上的面片，类型在可执行子集内；
   3. 覆盖表：每个面元恰好被一个来源覆盖，带面积的重叠和缺口都报错；
   4. 面的归类：物理面、接口面、块内周期面，混着的报错；
@@ -28,7 +27,7 @@ for path in (REPO, REPO / "experiment"):
 from Grid.make_cgns_fixture import ConnSpec, build_multizone  # noqa: E402
 import step6_support as support  # noqa: E402
 from step6_support import (OUTER, WHOLE, block, cut_pair,  # noqa: E402
-                           outer_bcs, seam_blocks, t_blocks, two_blocks)
+                           outer_bcs, t_blocks, two_blocks)
 
 CFL3D = REPO / "Grid" / "samples" / "multi_hdf5.cgns"
 PERIODIC = {"RotationCenter": (0.0, 0.0, 0.0), "RotationAngle": (0.0, 0.0, 0.0)}
@@ -74,7 +73,7 @@ def test_two_block_cut_passes_and_reports(tmp_path):
         multiblock.CUT, "Zone 1", "i+", "Zone 2", "i-")
     assert (it.point_range, it.point_range_donor) == (
         ((7, 0, 0), (7, 6, 6)), ((0, 0, 0), (0, 6, 6)))
-    assert (it.points, it.max_gap, it.translation) == (49, 0.0, None)
+    assert (it.points, it.max_gap) == (49, 0.0)
     assert it.names == ("Zone 1 / cut", "Zone 2 / cut")
     assert it.tolerance == multiblock.GEOMETRY_RTOL * 18.0     # 两侧坐标最大绝对值是 18
     kinds = [(top.faces[("Zone 1", side)].kind,
@@ -84,7 +83,7 @@ def test_two_block_cut_passes_and_reports(tmp_path):
                      ("physical", "BCWall"), ("physical", "BCFarfield"),
                      ("periodic", "BCSymmetryPolar"), ("periodic", "BCSymmetryPolar")]
     report = top.report
-    for text in ("接口对 1 个（普通切口 1 个，周期接缝 0 个）",
+    for text in ("接口对 1 个（都是普通切口）",
                  "Zone 1 / cut ↔ Zone 2 / cut",
                  "Zone 1 的 i+ 面 ↔ Zone 2 的 i- 面",
                  "(7, 0, 0)..(7, 6, 6) ↔ (0, 0, 0)..(0, 6, 6)",
@@ -92,19 +91,6 @@ def test_two_block_cut_passes_and_reports(tmp_path):
                  f"几何容差 {it.tolerance:.1e}",
                  "块内周期：Zone 1 的 k 轴", "块内周期：Zone 2 的 k 轴"):
         assert text in report
-
-
-def test_seam_blocks_pass_and_report_translation(tmp_path):
-    top = _topology(tmp_path, seam_blocks())
-    cut, seam = top.interfaces
-    assert (cut.kind, cut.zone, cut.side) == (multiblock.CUT, "Zone 1", "i+")
-    assert (seam.kind, seam.zone, seam.side, seam.donor_zone, seam.donor_side) == (
-        multiblock.SEAM, "Zone 1", "i-", "Zone 2", "i+")
-    np.testing.assert_array_equal(seam.translation, [14.0, 0.0, 0.0])
-    assert seam.max_gap == 0.0
-    assert top.faces[("Zone 2", "i+")].kind == "interface"
-    for text in ("周期接缝 1 个", "平移（供体减接收）(14.0, 0.0, 0.0)", "最大偏离 0.0e+00"):
-        assert text in top.report
 
 
 def test_t_mesh_passes_with_collinear_segments(tmp_path):
@@ -116,7 +102,7 @@ def test_t_mesh_passes_with_collinear_segments(tmp_path):
         ("Zone 2 / cut mid", "j+", "Zone 3", "j-")]
     assert [(it.points, it.max_gap) for it in top.interfaces] == [
         (49, 0.0), (49, 0.0), (56, 0.0)]
-    assert "接口对 3 个（普通切口 3 个" in top.report
+    assert "接口对 3 个（都是普通切口）" in top.report
     assert top.faces[("Zone 1", "i+")].interfaces == top.interfaces[:2]
 
 
@@ -332,7 +318,10 @@ def test_self_connection_mixed_with_polar_pair_keeps_single_block_error(tmp_path
     assert "不与 1to1 自连接混配" in message
 
 
-def test_periodic_on_self_connection_or_across_blocks_is_rejected(tmp_path):
+def test_periodic_connection_is_rejected(tmp_path):
+    """1to1 连接带 ``Periodic_t``：两个对应的周期面分属两块的是跨块的周期接缝，求解器
+    不支持（jisen 2026-11-29 定）；同块自连接带了它也不收。读取器就拒绝，消息点名
+    那条连接。"""
     left, right = _without(two_blocks(), "Zone 1", bcs=["Klo", "Khi"])
     low, high = ((1, 1, 1), (8, 7, 1)), ((1, 1, 7), (8, 7, 7))
     periodic = dict(PERIODIC, Translation=(0.0, 0.0, 21.0))
@@ -342,7 +331,10 @@ def test_periodic_on_self_connection_or_across_blocks_is_rejected(tmp_path):
             ConnSpec("self k+", "Zone 1", high, low, periodic=dict(
                 periodic, Translation=(0.0, 0.0, -21.0))))), right]
     message = _rejected(tmp_path, with_periodic)
-    assert "Zone 1 / self" in message and "同块自连接却带 Periodic_t" in message
+    assert "Zone 1/self k-" in message and "是同块自连接却带 Periodic_t" in message
+    zones = _with_record(two_blocks(), "Zone 1", "cut", periodic=PERIODIC)
+    message = _rejected(tmp_path, zones)
+    assert "Zone 1/cut" in message and "带 Periodic_t，是跨块的周期接缝" in message
     # 不同块上的成对周期边条：左块 i−、右块 i+ 各写一个 BCSymmetryPolar
     zones = _without(two_blocks(), "Zone 1", bcs=["Ilo"])
     zones = _without(zones, "Zone 2", bcs=["Ihi"])
@@ -352,252 +344,7 @@ def test_periodic_on_self_connection_or_across_blocks_is_rejected(tmp_path):
                       ("Ihi", "BCSymmetryPolar", ((8, 1, 1), (8, 7, 7))))
     message = _rejected(tmp_path, zones)
     assert "Zone 1 的 i- 面是 BCSymmetryPolar" in message
-    assert "跨块的周期要用块间 1to1 连接加 Periodic_t 表达" in message
-
-
-# ---- Periodic_t 的字段与平移量 ----
-
-def _seam(zones, zone, **periodic):
-    return _with_record(zones, zone, "seam", periodic=periodic)
-
-
-@pytest.mark.parametrize("periodic, pattern", [
-    (dict(PERIODIC, Translation=(14.0, 0.0, 0.0)), None),
-    ({"RotationAngle": (0.0, 0.0, 0.0), "Translation": (14.0, 0.0, 0.0)},
-     "缺少 RotationCenter"),
-    ({"RotationCenter": (0.0, 0.0), "RotationAngle": (0.0, 0.0, 0.0),
-      "Translation": (14.0, 0.0, 0.0)}, "RotationCenter 长度是 (2,)"),
-    (dict(PERIODIC, RotationAngle=(np.nan, 0.0, 0.0),
-          Translation=(14.0, 0.0, 0.0)), "RotationAngle 含非有限值"),
-    (dict(PERIODIC, RotationAngle=(0.1, 0.0, 0.0),
-          Translation=(14.0, 0.0, 0.0)), "带旋转的周期"),
-    (dict(PERIODIC, Translation=(-14.0, 0.0, 0.0)), "实测的平移量"),
-    (dict(PERIODIC, Translation=(np.inf, 0.0, 0.0)), "Translation 含非有限值"),
-], ids=["齐全", "缺旋转中心", "长度不对", "非有限", "旋转角非零", "符号写反", "平移非有限"])
-def test_periodic_fields_are_checked(tmp_path, periodic, pattern):
-    zones = _seam(seam_blocks(), "Zone 1", **periodic)
-    if pattern is None:
-        assert len(_topology(tmp_path, zones).interfaces) == 2
-        return
-    message = _rejected(tmp_path, zones)
-    assert "Zone 1 / seam" in message and pattern in message
-    if pattern == "实测的平移量":
-        assert "Translation=[-14.0, 0.0, 0.0]" in message
-        assert "[14.0, 0.0, 0.0]" in message
-
-
-def test_near_zero_translation_is_rejected_with_a_hint(tmp_path):
-    zones = two_blocks()
-    flat = dict(PERIODIC, Translation=(0.0, 0.0, 0.0))
-    zones = _with_record(zones, "Zone 1", "cut", periodic=flat)
-    zones = _with_record(zones, "Zone 2", "cut", periodic=flat)
-    message = _rejected(tmp_path, zones)
-    assert "Zone 1 / cut" in message and "去掉 Periodic_t" in message
-
-
-def test_missing_translation_falls_back_to_constant_vector_check(tmp_path):
-    zones = _seam(seam_blocks(), "Zone 1", **PERIODIC)
-    zones = _seam(zones, "Zone 2", **PERIODIC)
-    top = _topology(tmp_path, zones)               # 平移在整个面上是常向量
-    np.testing.assert_array_equal(top.interfaces[1].translation, [14.0, 0.0, 0.0])
-    right = zones[1]                               # 右块的 y 随 i 增长，平移不再是常向量
-    i = right.coords["Axx"] - 7.0
-    zones[1] = replace(right, coords=dict(
-        right.coords, Ayy=right.coords["Ayy"] * (1.0 + 0.25 * i / 7.0)))
-    message = _rejected(tmp_path, zones)
-    assert "Zone 1 / seam" in message and "不是常向量" in message
-
-
-def _tilted_seam(forward_offset, backward_offset=None):
-    """seam_blocks 的副本：右块 i+ 面的 x 坐标沿 j 线性偏 1.5e-5（容差是 1.8e-5）；
-    两条记录的 ``Translation`` 在首点实测值 ±14 的基础上再各偏一个量。"""
-    zones = seam_blocks()
-    right = zones[1]
-    x = np.array(right.coords["Axx"])
-    x[:, :, 7] += 1.5e-5 * np.arange(7) / 6.0
-    zones[1] = replace(right, coords=dict(right.coords, Axx=x))
-    if backward_offset is None:
-        backward_offset = forward_offset
-    return _seam(_seam(zones, "Zone 1",
-                       **dict(PERIODIC, Translation=(14.0 + forward_offset, 0.0, 0.0))),
-                 "Zone 2",
-                 **dict(PERIODIC, Translation=(-14.0 - backward_offset, 0.0, 0.0)))
-
-
-def test_given_translation_is_checked_at_every_vertex(tmp_path):
-    """文件给了 Translation：每个顶点按它平移后的残差都要在容差内，不只是首点。"""
-    top = _topology(tmp_path, _tilted_seam(0.0))       # 声明等于首点的实测值
-    seam = top.interfaces[1]
-    assert seam.max_gap == pytest.approx(0.75e-5)      # 实测位移离中点最远 0.75e-5
-    assert "最大偏离 7.5e-06" in top.report
-    # 往反方向偏 1.5e-5：与首点实测的差还在容差内，按它平移的残差却是 3.0e-5
-    message = _rejected(tmp_path, _tilted_seam(-1.5e-5))
-    assert "Zone 1 / seam" in message and "Translation=[13.999985, 0.0, 0.0]" in message
-    assert "最大残差 3.000e-05" in message
-    message = _rejected(tmp_path, _tilted_seam(0.0, -1.5e-5))    # 只有反向记录偏了
-    assert "Zone 2 / seam" in message and "最大残差 3.000e-05" in message
-
-
-def _offset_cut(offset, forward, backward):
-    """two_blocks 的副本：切口两侧的 x 相差 ``offset``，两条记录都带 Periodic_t，
-    ``Translation`` 分别写成 ``forward``、``backward``（None 表示不写）。"""
-    zones = two_blocks()
-    right = zones[1]
-    x = np.array(right.coords["Axx"])
-    x[:, :, 0] += offset
-    zones[1] = replace(right, coords=dict(right.coords, Axx=x))
-    for zone, translation in (("Zone 1", forward), ("Zone 2", backward)):
-        if translation is not None:
-            zones = _with_record(zones, zone, "cut",
-                                 periodic=dict(PERIODIC, Translation=translation))
-    return zones
-
-
-def test_seam_verdict_does_not_depend_on_zone_order(tmp_path):
-    """实测位移 1.4e-5、容差 1.8e-5，两条记录分别声明 2e-5 和 0：各自与实测的残差
-    都合格，但两条声明彼此矛盾。正序、逆序都要拒绝，理由相同。"""
-    zones = _offset_cut(1.4e-5, (2e-5, 0.0, 0.0), (0.0, 0.0, 0.0))
-    for order in (zones, zones[::-1]):
-        message = _rejected(tmp_path, order)
-        assert "Zone 1 / cut" in message and "Zone 2 / cut" in message
-        assert "Translation 不一致" in message
-
-
-def test_near_zero_seam_is_judged_by_the_measured_shift_not_the_declaration(tmp_path):
-    """位移只有 1.4e-5（不超过容差）的接缝，两条声明彼此一致也放行不了：坐标其实重合。"""
-    zones = _offset_cut(1.4e-5, (2e-5, 0.0, 0.0), (-2e-5, 0.0, 0.0))
-    message = _rejected(tmp_path, zones)
-    assert "Zone 1 / cut" in message and "平移量约为零" in message
-
-
-def test_seam_whose_shift_overflows_is_rejected(tmp_path):
-    zones = seam_blocks()
-    moved = []
-    for zone, column, value in zip(zones, (0, 7), (-1.5e308, 1.5e308)):
-        coords = dict(zone.coords, Axx=np.array(zone.coords["Axx"]))
-        coords["Axx"][:, :, column] = value          # 只动周期接缝那一面的 x
-        moved.append(replace(zone, coords=coords))
-    zones = _seam(_seam(moved, "Zone 1", **PERIODIC), "Zone 2", **PERIODIC)
-    with np.errstate(over="ignore", invalid="ignore"):       # 故意让坐标差溢出
-        message = _rejected(tmp_path, zones)
-    assert "Zone 1 / seam" in message and "坐标差溢出" in message
-
-
-def _varying_seam(low, high, forward=None, backward=None):
-    """two_blocks 的副本：把中间的切口当成周期接缝，实测位移沿 j 从 ``low`` 线性变到
-    ``high``。Zone 2 的记录倒写，所以两条记录的首点是不同的物理顶点。两条记录的
-    ``Translation`` 是 ``forward``、``backward``，None 表示不写。"""
-    zones = two_blocks()
-    right = zones[1]
-    x = np.array(right.coords["Axx"])
-    x[:, :, 0] += low + (high - low) * np.arange(7)[:, None] / 6.0
-    zones[1] = replace(right, coords=dict(right.coords, Axx=x))
-    zones = _with_record(zones, "Zone 1", "cut", periodic=_periodic_with(forward))
-    return _with_record(zones, "Zone 2", "cut", periodic=_periodic_with(backward),
-                        point_range=((1, 7, 7), (1, 1, 1)),
-                        point_range_donor=((8, 7, 7), (8, 1, 1)))
-
-
-def _periodic_with(translation):
-    periodic = dict(PERIODIC)
-    if translation is not None:
-        periodic["Translation"] = translation
-    return periodic
-
-
-def test_seam_verdict_is_the_same_whatever_the_zone_order(tmp_path):
-    """判据只用整面上的对称量：实测位移的中点和半个跨度。换 zone 的先后、记录怎么
-    倒写，都不变（容差 1.8e-5）。"""
-    wide = _varying_seam(1.4e-5, 2.4e-5)        # 半个跨度 0.5e-5 合格，中点 1.9e-5 不算近零
-    for order in (wide, wide[::-1]):
-        seam, = _topology(tmp_path, order).interfaces
-        assert seam.max_gap == pytest.approx(0.5e-5, rel=1e-6)
-    narrow = _varying_seam(1.0e-5, 1.6e-5)      # 中点 1.3e-5，算近零
-    for order in (narrow, narrow[::-1]):
-        message = _rejected(tmp_path, order)
-        assert "平移量约为零" in message
-
-
-def test_seam_report_does_not_depend_on_which_declaration_comes_first(tmp_path):
-    """两条声明都合格但略有差异：报告的最大偏离是实测的半个跨度，不随声明变。"""
-    zones = _varying_seam(1.4e-5, 2.4e-5, forward=(1.9e-5, 0.0, 0.0),
-                          backward=(-2.3e-5, 0.0, 0.0))
-    for order, declared in ((zones, 1.9e-5), (zones[::-1], -2.3e-5)):
-        seam, = _topology(tmp_path, order).interfaces
-        assert seam.max_gap == pytest.approx(0.5e-5, rel=1e-6)
-        assert seam.translation[0] == pytest.approx(declared)   # 平移量跟着前一条记录的方向
-
-
-def test_seam_with_a_huge_constant_shift_stays_finite(tmp_path):
-    """实测位移恒为 1e308 时中点也要算得出来：“最小值加最大值”会溢出，所以先减后除。
-    报告里的平移量用 Python 的 round，它在这么大的数上也不溢出（Astra 第 20 轮）。"""
-    def seam_zones(forward, backward):
-        """两条记录都带 Periodic_t；``Translation`` 是 ``forward``、``backward``，None 不写。"""
-        zones = _with_record(_offset_cut(1e308, None, None), "Zone 1", "cut",
-                             periodic=_periodic_with(forward))
-        return _with_record(zones, "Zone 2", "cut", periodic=_periodic_with(backward))
-
-    huge = (1e308, 0.0, 0.0)
-    for forward, backward in ((None, None), (huge, None), (None, (-1e308, 0.0, 0.0))):
-        top = _topology(tmp_path, seam_zones(forward, backward))
-        seam, = top.interfaces
-        assert (seam.translation.tolist(), seam.max_gap) == ([1e308, 0.0, 0.0], 0.0)
-        assert "平移（供体减接收）(1e+308, 0.0, 0.0)" in top.report
-
-
-SEAM_REASONS = ("平移量约为零", "不是常向量", "不一致", "不符", "坐标差溢出", "非有限值")
-
-
-def _exact_seam(values):
-    """two_blocks 的副本，把切口当周期接缝。接收面（Zone 1 的 i+）的 x 置 0，供体面
-    （Zone 2 的 i−）的 x 置成 ``values`` (k, j)，于是实测位移逐位等于 ``values``，
-    可以把判据逼到容差的边界上。Zone 2 的记录倒写。"""
-    left, right = two_blocks()
-    x_left, x_right = np.array(left.coords["Axx"]), np.array(right.coords["Axx"])
-    x_left[:, :, 7] = 0.0
-    x_right[:, :, 0] = values
-    zones = [replace(left, coords=dict(left.coords, Axx=x_left)),
-             replace(right, coords=dict(right.coords, Axx=x_right))]
-    zones = _with_record(zones, "Zone 1", "cut", periodic=dict(PERIODIC))
-    return _with_record(zones, "Zone 2", "cut",
-                        point_range=((1, 7, 7), (1, 1, 1)),
-                        point_range_donor=((8, 7, 7), (8, 1, 1)),
-                        periodic=dict(PERIODIC))
-
-
-def _seam_verdict(tmp_path, zones):
-    """接缝的结论：("放行", 平移量, 最大偏离) 或 ("拒绝", 原因)。"""
-    try:
-        seam, = _topology(tmp_path, zones).interfaces
-    except CgnsError as exc:
-        return ("拒绝",) + (next(word for word in SEAM_REASONS if word in str(exc)),)
-    return "放行", seam.translation.copy(), seam.max_gap
-
-
-@pytest.mark.parametrize("low, high", [
-    (5.2e-6, 3.08e-5),        # 中点恰好等于容差 1.8e-5（Astra 第 21 轮的反例）
-    (1.0e-5, 2.6e-5),         # 中点也恰好等于容差
-    (0.0, 3.6e-5),            # 同上，跨度到容差的边界
-    (1.79e-5, 1.81e-5),       # 中点在容差上，位移几乎是常量
-    (1.4e-5, 2.4e-5),         # 中点 1.9e-5，比容差大，放行
-    (1.0e-5, 1.6e-5),         # 中点 1.3e-5，近零
-], ids=["恰好等于容差", "恰好等于容差 2", "跨度到边界", "容差上的常量", "略大于容差", "近零"])
-def test_seam_verdict_at_the_tolerance_edge_does_not_depend_on_zone_order(
-        tmp_path, low, high):
-    """中点恰好压在容差上时，换 zone 的先后结论也要相同。中点按“最小值的一半加最大值的
-    一半”算：除以 2 和取负在浮点里都是精确的，加法对正负号对称，所以换序后中点恰好只差
-    符号。按“最小值加半个跨度”算时两者会差最后一位，一边等于容差、另一边略大，
-    结论就变了（Astra 第 21 轮）。"""
-    values = np.full((7, 7), low)
-    values[3, 3] = high
-    zones = _exact_seam(values)
-    forward, backward = _seam_verdict(tmp_path, zones), _seam_verdict(tmp_path, zones[::-1])
-    if forward[0] == "放行":
-        assert backward[0] == "放行"
-        assert np.array_equal(backward[1], -forward[1])      # 平移量恰好只差符号
-        assert backward[2] == forward[2]
-    else:
-        assert backward == forward
+    assert "周期要留在同一个块内" in message
 
 
 def test_cut_coordinate_mismatch_is_rejected_with_max_gap(tmp_path):
@@ -686,30 +433,6 @@ def test_split_bc_faces_merge_or_reject(tmp_path):
     message = _rejected(tmp_path, zones)
     assert "Zone 1 的 j- 面上边条段的类型不同" in message
     assert "BCWall Jlo a" in message and "BCFarfield Jlo b" in message
-
-
-def test_cut_and_seam_on_one_face_is_rejected(tmp_path):
-    left = block("Zone 1", 8, 13, 7)
-    low = block("Zone 2", 8, 7, 7, origin=(7.0, 0.0, 0.0))
-    far = block("Zone 3", 8, 7, 7, origin=(7.0, 36.0, 0.0))
-    cut_low, from_low = cut_pair(left, low, ((8, 1, 1), (8, 7, 7)), WHOLE,
-                                 name="cut lo")
-    upper = ((8, 7, 1), (8, 13, 7))
-    zones = [
-        replace(left, bcs=outer_bcs(8, 13, 7, ("Ilo", "BCInflow")), connections=(
-            cut_low,
-            ConnSpec("seam hi", "Zone 3", upper, WHOLE,
-                     periodic=dict(PERIODIC, Translation=(0.0, 24.0, 0.0))))),
-        replace(low, bcs=outer_bcs(8, 7, 7, high=("Ihi", "BCOutflow")),
-                connections=(from_low,)),
-        replace(far, bcs=outer_bcs(8, 7, 7, high=("Ihi", "BCOutflow")),
-                connections=(
-                    ConnSpec("seam hi", "Zone 1", WHOLE, upper,
-                             periodic=dict(PERIODIC, Translation=(0.0, -24.0, 0.0))),)),
-    ]
-    message = _rejected(tmp_path, zones)
-    assert "Zone 1 的 i+ 面上普通接口段与周期接口段并存" in message
-    assert "Zone 1 / cut lo" in message and "Zone 1 / seam hi" in message
 
 
 @pytest.mark.parametrize("rng", [((1, 1, 1), (3, 3, 3)), ((1, 1, 1), (3, 1, 1)),

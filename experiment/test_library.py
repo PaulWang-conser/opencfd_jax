@@ -5,6 +5,7 @@ jisen 2026-11-27 定的：在自己的 Python 里 ``import oj``，读 ``input.js
 
 锁五件事：
   1. ``load`` 读配置、连带读网格，给出网格信息；配置有错时，报的错和命令行的一样、带出处。
+     配置可以给 ``input.json`` 的路径，也可以直接给同样结构的字典，相对路径按当前目录。
   2. 不传边界函数：库每一步交出的流场，和命令行存下的 ``b0`` 逐位相同；从头算和续算都比。
   3. ``steps`` 交出的步号、时间和检查点对得上；最后一步等于 ``run`` 的返回值；一步都没走时
      ``steps`` 什么都不交出，``run`` 返回起点的流场（和检查点里的那一份在阈值内相同：读回时有一次
@@ -118,6 +119,73 @@ def test_load_reports_errors_like_the_command_line(tmp_path, capsys):
         assert cli.value.code == 2
         kind = "配置错误" if isinstance(library.value, runtime_config.ConfigError) else "初始化错误"
         assert capsys.readouterr().err.splitlines() == [f"{kind}：{library.value}"], what
+        with pytest.raises(type(library.value)) as given:            # 同一份配置写成字典：消息相同
+            oj.load(cfg)
+        assert str(given.value) == str(library.value), what
+
+
+# ---- 1b. 配置写成字典 ----
+
+def test_load_takes_the_config_as_a_dict(tmp_path, capsys):
+    """配置直接写成字典，结构和 input.json 相同：解析出的参数和读文件的只差配置的出处
+    （``config_path`` 是路径还是空、``config_dict``），算一步的结果逐位相同，启动信息里
+    ``config=`` 那一项写 ``dict``。"""
+    from_file = _load(tmp_path, _config(tmp_path / "out"), "file")
+    from_dict = oj.load(_config(tmp_path / "out"))
+    assert from_file.args.config_path and not from_file.args.config_dict
+    assert from_dict.args.config_path is None and from_dict.args.config_dict
+    origin = {"config_path", "config_dict"}
+    assert {k: v for k, v in vars(from_dict.args).items() if k not in origin} == {
+        k: v for k, v in vars(from_file.args).items() if k not in origin}
+    capsys.readouterr()
+    support.same_bits(oj.run(from_dict), oj.run(from_file))
+    assert "config=dict" in capsys.readouterr().out
+
+
+def test_a_multiblock_config_too_can_be_a_dict(tmp_path, capsys):
+    case = oj.load(_multiblock_config(tmp_path / "dict"))
+    assert case.setup is not None and case.state is None
+    capsys.readouterr()
+    fields = oj.run(case)
+    assert sorted(fields) == ["blk-i0j0k0", "blk-i1j0k0"]
+    assert "config=dict" in capsys.readouterr().out
+
+
+def test_relative_paths_in_a_dict_are_taken_from_the_current_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(REPO)                 # 字典里的相对路径按当前目录解析
+    cfg = _config(str(tmp_path / "out"), **{
+        "mesh.file": SOURCE.relative_to(REPO).as_posix(),
+        "boundary.inflow_profile": CONST.relative_to(REPO).as_posix()})
+    case = oj.load(cfg)
+    assert (case.args.mesh, case.args.inflow_profile) == (str(SOURCE), str(CONST))
+    monkeypatch.chdir(tmp_path)             # 换了目录，同一个字典就找不到网格了
+    with pytest.raises(runtime_config.ConfigError) as info:
+        oj.load(cfg)
+    message = str(info.value)
+    assert "mesh.file 指向的文件不存在" in message and str(tmp_path / SOURCE.relative_to(REPO)) in message
+
+
+def test_a_dict_config_must_be_a_dict_at_the_top(tmp_path):
+    with pytest.raises(runtime_config.ConfigError) as info:
+        oj.load([_config(tmp_path / "out")])
+    assert str(info.value) == "配置字典的顶层必须是对象，得到 list"
+
+
+class _FsPath:
+    """只实现了文件系统协议的路径对象，不是 pathlib.Path。"""
+
+    def __init__(self, path):
+        self._path = str(path)
+
+    def __fspath__(self):
+        return self._path
+
+
+def test_load_takes_any_path_like_object(tmp_path):
+    """凡是有 ``__fspath__`` 的都当路径读（sol 第 5 轮：起先 ``str()`` 把它转成了一串不是
+    路径的文字）。"""
+    case = oj.load(_FsPath(_write(tmp_path, _config(tmp_path / "out"), "case")))
+    assert case.args.config_path == str(tmp_path / "case.json")
 
 
 # ---- 2、3. 不传边界函数：和命令行逐位相同 ----
@@ -552,13 +620,13 @@ def test_a_script_and_a_boundary_function_do_the_same_thing(tmp_path, monkeypatc
 
 
 def test_a_block_with_only_interfaces_never_calls_the_boundary_function():
-    """AE4 补（sol 第 4 轮）：per3 是 3×3×3 的全周期立方体，27 块的六面全是接口——
-    块间的普通切口和最外侧的周期接缝——没有物理面：物理准备整块跳过，边界函数一次
-    也不跑，挂了和不挂的末态逐位相同。"""
+    """AE4 补（sol 第 4 轮）：box27 的中心块六面全是切口，没有物理面：物理准备整块
+    跳过，边界函数一次也不跑。其余 26 块各带远场面，每步各跑一次。"""
     from opencfd_jax.src import multiblock
 
-    built = support.blocks("per3")
-    assert all(not block.faces for block in built.blocks)
+    built = support.blocks("box27")
+    center = next(block for block in built.blocks if not block.faces)
+    assert center.name == "blk-i1j1k1"
     seen = []
 
     def spy(q, info):
@@ -568,11 +636,12 @@ def test_a_block_with_only_interfaces_never_calls_the_boundary_function():
     plain = multiblock.solve_step(
         multiblock.compile_blocks(built, (576.0, 576.0, 576.0)),     # 25×25×25 的等价单块
         {block.name: block.cons0 for block in built.blocks}, DT)
-    attached = multiblock.attach_boundaries(built, support.topology("per3"), spy)
+    attached = multiblock.attach_boundaries(built, support.topology("box27"), spy)
     trace = multiblock.solve_step(
         multiblock.compile_blocks(attached, (576.0, 576.0, 576.0)),
         {block.name: block.cons0 for block in attached.blocks}, DT)
-    assert seen == []                              # 没有物理面，回调一次也不跑
+    assert seen == [multiblock._window_kji(block.window)
+                    for block in built.blocks if block.faces]      # 没有物理面的块不跑
     for block in built.blocks:                     # 挂了和不挂逐位相同
         support.same_bits(np.asarray(trace.final[block.name]),
                           np.asarray(plain.final[block.name]))

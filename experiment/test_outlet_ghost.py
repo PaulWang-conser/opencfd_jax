@@ -249,8 +249,8 @@ def test_multiblock_copy_fills_each_segment_and_keeps_interface_slots(outlet_gho
                     np.broadcast_to(point[:, :, face, :], ghosts[:, :, face, :].shape))
             else:                                    # keep：保持原值（初始是零）
                 np.testing.assert_array_equal(ghosts[:, :, face, :], 0.0)
-            seam = slice(LAP + nj, LAP + nj + LAP) if name == "blk-rlo" else slice(0, LAP)
-            np.testing.assert_array_equal(ghosts[:, LAP:LAP + nk, seam, :], 0.0)
+            cut = slice(LAP + nj, LAP + nj + LAP) if name == "blk-rlo" else slice(0, LAP)
+            np.testing.assert_array_equal(ghosts[:, LAP:LAP + nk, cut, :], 0.0)
         for table in built.tables:                   # 接收槽 = 供体块对应的内点
             it = table.interface
             np.testing.assert_array_equal(

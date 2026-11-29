@@ -312,12 +312,13 @@ def test_multiblock_flux_scale_missing(tmp_path, capsys):
 
 @needs_mesh
 def test_multiblock_flux_scale_filled_per_block(tmp_path, capsys):
-    """按 50×20×20 的那一块填的参考尺度，i 向的分量太小。"""
-    path = _config_of(tmp_path, support.mesh_path("xyz8"), {"numerics.flux_scale": None})
+    """按某一块的尺寸填的参考尺度：x2 的右块 50×40×40 个顶点算出 1521 1911 1911，j 向的
+    分量比左块 51×40×40 要求的 1950 小。"""
+    path = _config_of(tmp_path, support.mesh_path("x2"), {"numerics.flux_scale": None})
     line = one_line(startup(capsys, "--config", str(path), "--out-dir", str(tmp_path / "out"),
-                            "--flux-scale", "361", "931", "931"))
+                            "--flux-scale", "1521", "1911", "1911"))
     head = ("配置错误：flux_scale（命令行 --flux-scale，JSON numerics.flux_scale）："
-            "在 i 向的分量 361 小于按块 ")
+            "在 j 向的分量 1911 小于按块 ")
     assert line.startswith(head) and line.endswith("不能按某一块的尺寸填（命令行给的）")
 
 

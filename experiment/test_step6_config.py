@@ -117,7 +117,7 @@ def test_released_multiblock_config_returns_topology_and_prints_report(tmp_path,
     setup = multiblock.enter(_resolve(tmp_path))
     assert [zone.name for zone in setup.topology.zones] == ["blk-i0j0k0", "blk-i1j0k0"]
     assert setup.flux_scale == (1521.0, 3861.0, 3861.0)
-    assert "接口对 1 个（普通切口 1 个" in capsys.readouterr().out
+    assert "接口对 1 个（都是普通切口）" in capsys.readouterr().out
 
 
 def test_command_line_can_switch_off_a_viscous_json(tmp_path):
@@ -189,12 +189,13 @@ def test_flux_scale_must_be_given_and_finitely_positive(tmp_path):
 
 
 def test_flux_scale_filled_from_one_block_is_rejected(tmp_path):
-    args = _resolve(tmp_path, {"numerics.flux_scale": [361, 931, 931]},
-                    mesh=support.mesh_path("xyz8"))     # 按 50×20×20 的那一块填的
+    # x2 的右块 50×40×40 个顶点算出 (39×39, 49×39, 49×39)：j、k 向比左块 51×40×40 要求的 1950 小
+    args = _resolve(tmp_path, {"numerics.flux_scale": [1521, 1911, 1911]},
+                    mesh=support.mesh_path("x2"))
     with pytest.raises(ConfigError) as info:
         multiblock.enter(args)
     message = str(info.value)
-    assert "blk-i0j0k0" in message and "361" in message and "400" in message
+    assert "blk-i0j0k0" in message and "1911" in message and "1950" in message
 
 
 def test_flux_scale_outside_the_multiblock_path_is_rejected(tmp_path):

@@ -1,4 +1,4 @@
-"""第六步的验收（U6）：五个验收网格与等价单块逐阶段一致。
+"""第六步的验收（U6）：三个验收网格与等价单块逐阶段一致。
 
 两边都用验收初场（R16），都关粘性项，各跑两个整步。单块走正式入口的装配，多块
 走求解函数，各块的内区按旁记拼回全局再比。比较项：三个 RK 阶段的 du、准备之前
@@ -36,7 +36,7 @@ import step6_support as support  # noqa: E402
 
 DT = 1e-4
 STEPS = 2
-PRESETS = ("x2", "y2", "z2", "xyz8", "t3")
+PRESETS = ("x2", "y2", "t3")
 pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
 
 
@@ -50,7 +50,7 @@ def _window(entry):
 
 
 def _neighbourhood(preset, layers=LAP):
-    """接口邻域：离任何一条内部切口或周期接缝不超过 ``layers`` 个顶点的全局点。"""
+    """接口邻域：离任何一条内部切口不超过 ``layers`` 个顶点的全局点。"""
     note = support.sidecar(preset)
     shape = note["global_vertices"][::-1]                     # (Nk, Nj, Ni)
     start = {b["name"]: b["start"] for b in note["blocks"]}
@@ -122,12 +122,11 @@ def _shared(preset):
     start = {b["name"]: b["start"] for b in support.sidecar(preset)["blocks"]}
     out = []
     for pair in support.topology(preset).interfaces:
-        if pair.kind == multiblock.CUT:
-            out.append(SimpleNamespace(
-                name_a=pair.zone, name_b=pair.donor_zone,
-                a=(slice(None),) + _grid(pair.point_range, (LAP,) * 3),
-                b=(slice(None),) + _grid(pair.point_range_donor, (LAP,) * 3),
-                whole=(slice(None),) + _grid(pair.point_range, start[pair.zone])))
+        out.append(SimpleNamespace(
+            name_a=pair.zone, name_b=pair.donor_zone,
+            a=(slice(None),) + _grid(pair.point_range, (LAP,) * 3),
+            b=(slice(None),) + _grid(pair.point_range_donor, (LAP,) * 3),
+            whole=(slice(None),) + _grid(pair.point_range, start[pair.zone])))
     return out
 
 
@@ -159,7 +158,7 @@ def chain():
 
 @pytest.fixture(scope="module")
 def runs(chain):
-    """五个验收网格各自两个整步的记录。"""
+    """三个验收网格各自两个整步的记录。"""
     out = {}
     for preset in PRESETS:
         initial = support.split_field(
@@ -191,7 +190,7 @@ def test_acceptance_field_violates_the_boundary_conditions(chain):
     assert changed[:, 0, :, :].any()         # 壁面 j=0
 
 
-# ---- 五个网格逐阶段对照 ----
+# ---- 三个网格逐阶段对照 ----
 
 def test_staged_reference_matches_the_whole_step_jit(chain):
     inner = chain.state.desc.grid.inner()

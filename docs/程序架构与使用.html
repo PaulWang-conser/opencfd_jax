@@ -1,0 +1,796 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenCFD-JAX：程序架构与使用</title>
+<style>
+  :root { --ink:#1f2933; --dim:#52606d; --line:#d9e2ec; --bg:#f7f9fb; --card:#ffffff;
+          --accent:#1f6feb; --warn:#b45309; --ok:#15803d; --bad:#b91c1c; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",system-ui,sans-serif;
+         color:var(--ink); background:var(--bg); line-height:1.75; font-size:15px; }
+  header { background:#0f2a4a; color:#fff; padding:36px 48px 28px; }
+  header h1 { margin:0 0 6px; font-size:26px; font-weight:600; }
+  header p { margin:4px 0; color:#cfe0f5; max-width:900px; }
+  header .meta { font-size:13px; color:#9fb8d4; margin-top:12px; }
+  header code { background:rgba(255,255,255,.12); color:#fff; }
+  .wrap { display:flex; align-items:flex-start; max-width:1400px; margin:0 auto; }
+  nav { position:sticky; top:0; width:250px; flex:none; padding:24px 12px 40px 24px; max-height:100vh; overflow:auto;
+        font-size:13px; }
+  nav a { display:block; color:var(--dim); text-decoration:none; padding:3px 8px; border-left:2px solid transparent; }
+  nav a:hover { color:var(--accent); }
+  nav a.part { margin-top:10px; color:var(--ink); font-weight:600; border-left-color:var(--accent); }
+  main { flex:1; min-width:0; padding:24px 48px 40px 24px; max-width:1000px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:22px 28px; margin-bottom:22px; }
+  h2 { font-size:20px; margin:0 0 14px; padding-bottom:8px; border-bottom:1px solid var(--line); font-weight:600; }
+  h3 { font-size:16px; margin:22px 0 8px; font-weight:600; }
+  p { margin:8px 0; }
+  table { border-collapse:collapse; width:100%; margin:10px 0; font-size:13.5px; }
+  th, td { border:1px solid var(--line); padding:6px 10px; text-align:left; vertical-align:top; }
+  th { background:#eef3f8; font-weight:600; }
+  code { font-family:Consolas,"Cascadia Mono",Menlo,monospace; font-size:13px; background:#eef3f8; padding:1px 5px; border-radius:3px; }
+  pre { background:#0f2a4a; color:#e6eef7; padding:14px 16px; border-radius:6px; overflow:auto; font-size:13px; line-height:1.6; }
+  pre code { background:none; padding:0; color:inherit; }
+  .note, .warn, .ok { border-left:4px solid var(--accent); background:#f0f6ff; padding:10px 14px; margin:12px 0; border-radius:0 6px 6px 0; }
+  .warn { border-color:var(--warn); background:#fff8ec; }
+  .ok  { border-color:var(--ok); background:#f0fbf4; }
+  .flow { display:flex; flex-wrap:wrap; align-items:stretch; gap:6px; margin:14px 0; }
+  .flow .step { flex:1 1 150px; border:1px solid var(--line); border-radius:6px; padding:10px 12px; background:#fbfcfe; font-size:13px; }
+  .flow .step b { display:block; margin-bottom:4px; }
+  .flow .step small { color:var(--dim); }
+  .arrow { align-self:center; color:var(--dim); font-size:18px; }
+  .two { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  .card { border:1px solid var(--line); border-radius:6px; padding:12px 14px; background:#fbfcfe; font-size:13.5px; }
+  .card > b { display:block; margin-bottom:4px; }
+  ul, ol { padding-left:22px; margin:6px 0; }
+  li { margin:3px 0; }
+  .tree { font-family:Consolas,Menlo,monospace; font-size:13px; background:#fbfcfe; border:1px solid var(--line);
+          border-radius:6px; padding:12px 16px; line-height:1.6; white-space:pre; overflow:auto; }
+  .tree i { color:var(--dim); font-style:normal; }
+  footer { text-align:center; color:var(--dim); font-size:12.5px; padding:20px; }
+  @media (max-width:900px) { nav { display:none; } main { padding:16px; } .two { grid-template-columns:1fr; } }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>OpenCFD-JAX：程序架构与使用</h1>
+  <p>把 OpenCFD-SCU（CUDA）移植到 JAX 的可压缩流动求解器。用法只有一条主线：写一个 Python 脚本，<code>import oj</code>，把配置写在脚本里，要改边界就写一个边界函数，算完把流场拿回来。</p>
+  <p class="meta">分支 feat/step2-boundary，基于提交 <code>4d90a26</code> 之后的未提交改动 · 2026-11-29</p>
+</header>
+
+<div class="wrap">
+<nav>
+  <a class="part" href="#glance">0 一眼看出能做什么</a>
+  <a class="part" href="#start">1 写一个脚本就算</a>
+  <a class="part" href="#boundary">2 设置特殊边界</a>
+  <a class="part" href="#steps">3 一步一步算，接着算</a>
+  <a class="part" href="#config">4 配置的七组</a>
+  <a class="part" href="#multi">5 多块网格</a>
+  <a class="part" href="#script">6 特殊边界脚本（不走库时）</a>
+  <a class="part" href="#layout">7 目录里有什么</a>
+  <a class="part" href="#flow">8 一次运行从头到尾</a>
+  <a class="part" href="#concepts">9 几个核心概念</a>
+  <a class="part" href="#paths">10 单块与多块两条路</a>
+  <a class="part" href="#modules">11 模块地图</a>
+  <a class="part" href="#cli">12 不用库的时候：命令行</a>
+  <a class="part" href="#cgns">13 用自己的 CGNS 网格</a>
+  <a class="part" href="#restart">14 续算与检查点</a>
+  <a class="part" href="#dev">15 改程序的人要知道的</a>
+  <a class="part" href="#status">16 现状、限制与遗留</a>
+  <a class="part" href="#glossary">17 术语</a>
+</nav>
+
+<main>
+
+<section id="glance">
+<h2>0 一眼看出：能做什么，不能做什么</h2>
+<div class="two">
+  <div class="card"><b>能做到</b>
+    <ul>
+      <li>在自己的 Python 里 <code>import oj</code>：配置直接写成字典，边界写成函数，算完拿回流场。单块、多块网格都行。</li>
+      <li>四个内置算例（Sod 激波管、Taylor–Green 涡、Poiseuille 槽道、平板边界层），和配 CGNS 网格的算例 <code>external_flow</code>。</li>
+      <li>无粘和粘性（CD6 / CD8 中心差分），层流。</li>
+      <li>八种无粘格式：UP7、NND2、WENO5、WENO7、WENO7-SYMBO、OMP6-1/2/3。</li>
+      <li>固定步长的三阶 Runge–Kutta 推进；存检查点，从检查点续算。</li>
+      <li>单块和多块的结构 CGNS 网格；多块的结果和等价的整块对得上，挂了边界函数也对得上。</li>
+      <li>出口两种做法：原码的 <code>keep</code>，或零梯度 <code>copy</code>。</li>
+      <li>启动时报告对流 CFL 数。</li>
+    </ul>
+  </div>
+  <div class="card"><b>做不到，或有限制</b>
+    <ul>
+      <li>湍流模型：只算层流。</li>
+      <li>自适应步长：步长必须显式给、固定。</li>
+      <li>非结构网格、重叠网格、块间带轴交换的连接。</li>
+      <li>跨块的周期：周期必须留在同一个块内，两个对应的周期面分属两块的网格直接拒绝。</li>
+      <li>对称面（<code>BCSymmetryPlane</code>）、<code>BCWallViscous*</code>、单块网格的一个面分几段。</li>
+      <li>随时间变的边界函数：以后加在 <code>info.t</code> 上。</li>
+      <li>边界函数改接口面旁边的鬼胞：权限固定不开放。</li>
+      <li><code>WENO7-SYMBO</code> 配 CGNS 网格：既有的未完成项，单块多块一样跑不了。</li>
+    </ul>
+  </div>
+</div>
+<div class="note"><b>两条要记住的边界</b>
+多块路径只放行 <code>external_flow</code> 算例，并且必须给参考尺度 <code>flux_scale</code>。
+多块的验收覆盖：<code>WENO7</code> + FP64 配无粘、CD6、CD8 验得全；其余格式和 FP32 只验了无粘两步。</div>
+</section>
+
+<section id="start">
+<h2>1 写一个脚本就算</h2>
+<p>库已经装好（Windows 的 <code>.venv</code> 和 WSL 的 <code>/root/venv-jax</code> 各一份，可编辑的安装：仓库里改了代码，<code>import oj</code> 立刻用新的）。要重装时：</p>
+<pre><code>uv pip install --python D:/Desktop/ocfd2jax/.venv/Scripts/python.exe --no-deps -e D:/Desktop/ocfd2jax/opencfd_jax
+/root/venv-jax/bin/pip install --no-deps -e /mnt/d/Desktop/ocfd2jax/opencfd_jax</code></pre>
+
+<h3>一个脚本，从头到尾</h3>
+<p>在工作区根目录 <code>D:\Desktop\ocfd2jax</code> 下存成 <code>run.py</code>，<code>python run.py</code>：</p>
+<pre><code>import oj
+
+case = oj.load({
+    "case": {"name": "external_flow"},
+    "mesh": {"format": "cgns", "file": "opencfd_jax/Grid/testcgnstest.cgns"},
+    "boundary": {"aoa": 0.0, "aoss": 0.0, "wall_temperature": 1.0,
+                 "inflow_profile": "opencfd_jax/Grid/testcgnstest-inlet-const.dat"},
+    "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
+    "numerics": {"scheme": "WENO7", "viscous": True, "vis_order": "CD8"},
+    "time": {"dt": 0.0001, "end_time": 0.0001, "end_step": 1},
+    "output": {"dir": "output", "kstep_show": 1, "kstep_save": 1},
+})
+field = oj.run(case)
+print(field.shape, field.dtype)      # (5, 40, 40, 100) float64</code></pre>
+<p>这就是全部：配置是一个字典，结构和 <code>input.json</code> 相同；<code>oj.load</code> 读配置、读网格、校验；<code>oj.run</code> 从头算到尾，把最终的流场交回来。</p>
+
+<h3>拿回来的是什么</h3>
+<p>一个 NumPy 数组，形状 <code>(5, nk, nj, ni)</code>：第一根轴依次是 ρ、u、v、w、T，后面三根是 k、j、i，<b>只有内区</b>，没有鬼胞。多块网格按 zone 名给每块一个同样的数组（第 5 节）。</p>
+
+<h3>跑的时候会看到什么</h3>
+<pre><code>case=external_flow grid=100x40x40 (ni/nj/nk) scheme=WENO7 viscous=True vis-order=CD8 precision=float64 Re=1000.0 Ama=0.1 Ref_T=288.15 Pr=0.7 metrics=on dt-mode=fixed(0.0001) out-prefix=testcgnstest config=dict
+cfl_convective: i=0.01089 j=0.1 k=0.013 max=0.1
+0.000100 of ( step 1 ), wall 3.57s, avg(rho*E) = 1.7905151339e+02, nan = False
+done: t=0.0001, steps=1, wall=4.14s
+(5, 40, 40, 100) float64</code></pre>
+<p>第一行是启动信息，末尾的 <code>config=dict</code> 说配置是字典给的（读文件时这里是文件路径）。第二行是对流 CFL 数，只报告，程序不改步长。之后每个显示步一行诊断。检查点照 <code>output</code> 那一组写，和命令行运行写的是同一种文件。</p>
+
+<h3>配置写错了</h3>
+<p>不退出，抛 <code>ConfigError</code>（配置阶段）或 <code>SetupError</code>（初始化阶段），消息就是命令行写的那一行去掉开头的类别。例如 <code>aoa</code> 给了字符串：</p>
+<pre><code>ConfigError: boundary_aoa（JSON boundary.aoa）：boundary.aoa 需要数值，得到 str（JSON 给的）</code></pre>
+<p>消息里"boundary_aoa"是参数名，"JSON boundary.aoa"是键的位置，字典里照这个路径找就行。</p>
+</section>
+
+<section id="boundary">
+<h2>2 设置特殊边界</h2>
+<p>常规的边界处理（入口、壁面、远场、出口、周期）做完以后，想再改一些点，就写一个函数交给 <code>oj.run</code> 或 <code>oj.steps</code>：</p>
+<pre><code>field = oj.run(case, boundary=my_boundary)</code></pre>
+
+<h3>最小的例子</h3>
+<pre><code>import oj
+
+
+def my_boundary(q, info):
+    """把入口外面四层鬼胞里的密度固定成 2。"""
+    return q.at[(0, *info.ghosts("i-"))].set(2.0)
+
+
+case = oj.load({...})                          # 同第 1 节
+plain = oj.run(case)                           # 不改边界
+touched = oj.run(case, boundary=my_boundary)   # 改了边界
+print(abs(touched - plain).max())              # 3.9e-05</code></pre>
+<p>这个例子可以检查：两份流场相比，内区最大的差是 3.9e-5；密度差得最多的地方在紧挨入口的第二列（i = 1），入口那一列（i = 0）的密度不变，因为入口面每个子步都按剖面重写；从第 14 列起只剩舍入误差。什么也不改的函数（<code>lambda q, info: q</code>）和不传逐位相同。</p>
+
+<h3>函数拿到什么</h3>
+<table>
+<tr><th style="width:30%">名字</th><th>是什么</th></tr>
+<tr><td><code>q</code></td><td>带鬼胞的守恒量，<code>(5, nk+8, nj+8, ni+8)</code>：ρ、ρu、ρv、ρw、ρE；空间轴依次是 k、j、i</td></tr>
+<tr><td><code>info.ni/nj/nk</code>、<code>info.lap</code></td><td>内区的点数；鬼胞的层数，4</td></tr>
+<tr><td><code>info.coords</code></td><td><code>{"x","y","z"}</code>，内区各点的物理坐标，形状 <code>(nk, nj, ni)</code></td></tr>
+<tr><td><code>info.faces</code></td><td>六面各是什么边条，比如 <code>{"i-": "inflow", "j-": "wall", "k+": "periodic"}</code>；多块里和邻居相接的面记作 <code>"interface"</code></td></tr>
+<tr><td><code>info.inner</code></td><td>内区的位置</td></tr>
+<tr><td><code>info.ghosts(面)</code></td><td>那个面外面四层鬼胞的位置</td></tr>
+<tr><td><code>info.edge(面)</code></td><td>紧挨着那个面的一层内点，也就是边界点</td></tr>
+<tr><td><code>info.position</code></td><td>多块：本块在等价整块里的窗口 <code>((k0,k1),(j0,j1),(i0,i1))</code>。单块、或旁记没记位置时是 <code>None</code></td></tr>
+</table>
+<p><code>inner</code>、<code>ghosts</code>、<code>edge</code> 给的都是三根空间轴上的切片，直接用在 <code>q</code> 上：<code>q[0, *info.ghosts("i-")]</code>。<code>coords</code> 没有鬼胞，用普通的下标取，比如远场那层边界点的 x 是 <code>info.coords["x"][:, info.nj - 1, :]</code>。</p>
+
+<h3>两个实际的写法</h3>
+<p>下面两个都在五块的多块网格（第 5 节）上跑过，和整块的结果对得上。写法上有一处要分清：<b>按物理坐标分区的，不用知道自己在哪一块；按下标分区的，要用 <code>info.position</code> 把本块下标换成整块里的下标。</b></p>
+
+<p><b>入射激波：</b>远场面（j+）上，x 大于落点的边界点改成激波后的状态（ρ=1.2、u=0.9、T=1.1），其余保持。这是按坐标分区的。</p>
+<pre><code>import jax.numpy as jnp
+from opencfd_jax.src.cases import physical_params
+
+cv = physical_params(case.args).Cv          # 定容比热，由配置里的物性算出；这份配置下是 178.571
+x_shock = 100.84                             # 激波落点，取在两个格点之间
+
+
+def incident_shock(q, info):
+    if info.faces.get("j+") != "farfield":  # 没有远场面的块，什么都不改
+        return q
+    after = jnp.array([1.2, 1.2 * 0.9, 0.0, 0.0, 1.2 * (cv * 1.1 + 0.5 * 0.9 ** 2)])
+    x = info.coords["x"][:, info.nj - 1, :]  # 远场那层边界点的 x，(nk, ni)
+    edge = (slice(None), *info.edge("j+"))
+    return q.at[edge].set(jnp.where((x &gt; x_shock)[None, :, None, :],
+                                    after[:, None, None, None], q[edge]))</code></pre>
+<p>守恒量的顺序是 ρ、ρu、ρv、ρw、ρE，能量是 <code>ρ·(Cv·T + ½|u|²)</code>，所以要先算出 <code>Cv</code>。单块也可以从 <code>case.state.case["params"]</code> 里拿物性。</p>
+
+<p><b>壁面射流：</b>壁面（j-）上，整块里 i 下标落在 [20, 45) 里的边界点，法向速度给成 0.05，其余保持。这是按下标分区的，这一段跨过一块切口，落在两块上。多块上要有带位置的旁记（拼整块的工具会配），<code>info.position</code> 才不是空；没有旁记时按本块下标写，每块各出一段。</p>
+<pre><code>import jax.numpy as jnp
+import numpy as np
+
+
+def wall_jet(q, info):
+    if info.faces.get("j-") != "wall":
+        return q
+    first = 0 if info.position is None else info.position[2][0]   # 本块在整块里的 i 起点
+    whole = np.arange(first, first + info.ni)                     # 这层边界点的整块 i 下标
+    edge = (2, *info.edge("j-"))                                  # 守恒量 ρv 在壁面那层上
+    on = ((whole &gt;= 20) &amp; (whole &lt; 45))[None, :]
+    return q.at[edge].set(jnp.where(on, 0.05 * q[0][edge[1:]], q[edge]))</code></pre>
+
+<h3>约定</h3>
+<ul>
+  <li>签名固定 <code>boundary(q, info)</code>，返回同样形状的数组。里面只能做数组运算，不能读写文件、不能按数值分支：它被编译进右端项。</li>
+  <li>每个子步的常规边界处理之后调用。常规处理该写的都写完了，它只改它要改的。整步结束以后程序还会做一次准备，所以交出来的流场里，边界点上留的就是函数最后写的值。</li>
+  <li>多块里每个块各调用一次，<code>info</code> 按块给；没有物理面的块不调用。</li>
+  <li>同一次运行里不能再用配置里的特殊边界脚本（第 6 节）。</li>
+  <li>现在不带时间。以后加在 <code>info.t</code> 上，不用改写好的函数。</li>
+</ul>
+
+<h3>改哪里有用，改哪里没用</h3>
+<table>
+<tr><th style="width:34%">改的位置</th><th>效果</th></tr>
+<tr><td>任何物理面的边界点那一层（<code>info.edge(面)</code>）</td><td>有用，直接进右端项。上面两个例子改的都是这里。</td></tr>
+<tr><td>入口、周期、出口外面的鬼胞</td><td>有用，会被模板读到。</td></tr>
+<tr><td>远场外面的鬼胞</td><td>无粘时没用；粘性打开时有一点用。</td></tr>
+<tr><td>壁面外面的鬼胞</td><td>没用。那里的鬼胞不进内区的计算，壁面旁用单侧差分。</td></tr>
+<tr><td>接口面旁边的鬼胞（多块）</td><td>没用，窗口外，改了被丢弃。</td></tr>
+</table>
+
+<h3>多块里的权限</h3>
+<p><b>只能改本块物理面的窗口：面上边界点一层，加外面的鬼胞。</b>窗口外的改动丢弃，改了等于没改。</p>
+<ul>
+  <li>接口面旁边的鬼胞永远在窗口外：它每个 RK 阶段从邻居的内点交换过来，改了会被覆盖。</li>
+  <li>切口层，也就是物理面和切口相交的那条线，两块各存一份。它归<b>靠前的那块</b>写（切口是它的 i+、j+ 或 k+ 面）；靠后那块改了等于没改，它那份由程序在每个 RK 阶段准备好以后从靠前的那块同步过来。想让切口层取某个值，在靠前的那块上写，或者两边写同一个值。</li>
+  <li>读没有限制：<code>q</code> 是整块的数组，窗口外的值也读得到。注意接口旁边的鬼胞是上一轮交换写进来的，不是本阶段刚换的。</li>
+</ul>
+<div class="ok"><b>验收过</b>上面两条（远场的入射激波、壁面的射流）在五块的多块网格上，同一个函数交给五块和交给拼出来的整块，从同一份检查点起步各走两步，每一步的末态在四层里（全域、接口邻域、物理边界带、其余）都在阈值内；比的是原始变量 ρ、u、v、w、T，容差的算法和多块验收的同一套。无粘、粘性 CD8 各验了一遍。故意写错的两种写法（远场那条只在一块上生效、壁面那条拿本块下标当整块下标）都被对照抓到。见 <code>experiment/test_multiblock_real.py</code>。</div>
+<p>精度是按算例设的全局开关。库在交出结果以前、抛错以后都会把它还成你自己的设置，所以交错推进两种精度的算例也不串。</p>
+</section>
+
+<section id="steps">
+<h2>3 一步一步算，接着算</h2>
+<p><code>oj.steps</code> 一步一步算，每算完一步交出 <code>(步号, 时间, 流场)</code>：</p>
+<pre><code>for step, t, field in oj.steps(case, boundary=my_boundary):
+    print(step, t, field.shape)      # 每一步的流场，留住它不受下一步的影响</code></pre>
+<p>交出去的流场已经换成了原始变量，是独立的一份，可以放心存下来。一步都没走（起点已经在终点）时什么都不交出，<code>oj.run</code> 返回起点的流场。</p>
+
+<h3>从检查点接着算</h3>
+<p>配置里给 <code>time.restart</code>，指向一张检查点（第 14 节），就从那一步接着算：</p>
+<pre><code>case = oj.load({
+    ...,
+    "time": {"dt": 0.0001, "end_step": 4, "restart": "output/testcgnstest-istep-00000002.npz"},
+})
+field = oj.run(case)                  # 走第 3、4 步</code></pre>
+<p>步号和时间从检查点接着算，其余配置以这一次为准。启动时核对网格：算例名，每个 zone 的名字和顶点数；对不上报配置错误。</p>
+
+<h3>同一个 case 可以反复用</h3>
+<p><code>oj.run(case)</code>、<code>oj.steps(case)</code> 调几次都行，每次都从同一个起点出发；挂不挂边界函数、挂哪个，可以各试各的。</p>
+</section>
+
+<section id="config">
+<h2>4 配置的七组</h2>
+<p>配置就是交给 <code>oj.load</code> 的那个字典，结构和 <code>input.json</code> 相同。读文件也行：<code>oj.load("input.json")</code>。</p>
+<table>
+<tr><th style="width:13%">组</th><th>字段</th></tr>
+<tr><td><code>case</code></td><td><code>name</code>，配 CGNS 网格时写 <code>external_flow</code>；内置平板另用 <code>inflow_profile</code>、<code>p_grad</code>、<code>forcing_work</code>、<code>plate_x0</code>、<code>plate_x1</code>、<code>plate_h</code></td></tr>
+<tr><td><code>mesh</code></td><td><code>format</code>（builtin 或 cgns，只给 file 时自动推断）、<code>file</code></td></tr>
+<tr><td><code>boundary</code></td><td><code>aoa</code>、<code>aoss</code>、<code>wall_temperature</code>、<code>outlet_ghost</code>。<code>inflow_profile</code>：网格有入口面时必给</td></tr>
+<tr><td><code>physics</code></td><td><code>Re</code>、<code>Ama</code>、<code>ref_t</code>、<code>pr</code>、<code>tw</code></td></tr>
+<tr><td><code>numerics</code></td><td><code>scheme</code>、<code>vis_order</code>、<code>viscous</code>、<code>weno_tv</code>（只有 WENO7-SYMBO 用）、<code>flux_scale</code>（多块必给，单块不能给）</td></tr>
+<tr><td><code>time</code></td><td><code>dt</code>（必给）、<code>end_time</code>、<code>end_step</code>、<code>restart</code></td></tr>
+<tr><td><code>output</code></td><td><code>dir</code>、<code>kstep_show</code>、<code>kstep_save</code></td></tr>
+</table>
+<p>顶层另有两个单值字段：<code>precision</code>（<code>fp64</code> 缺省，或 <code>fp32</code>）和 <code>specificboundary</code>（特殊边界脚本名，第 6 节）。</p>
+
+<h3>写字典和写 JSON 的两处不同</h3>
+<ul>
+  <li>布尔值写 <code>True</code>、<code>False</code>（JSON 里是 <code>true</code>、<code>false</code>）。</li>
+  <li>相对路径按<b>当前目录</b>解析，也就是你运行脚本时所在的目录；读文件时按文件所在的目录。拿不准就写绝对路径。</li>
+</ul>
+<p>校验是同一套：字段名写错、类型不对、取值不在范围里、文件不在、字段不适用于这个算例，都报配置错误，消息里带着键的位置。</p>
+
+<h3>每个字段取什么</h3>
+<table>
+<tr><th style="width:26%">字段</th><th>取值</th></tr>
+<tr><td><code>scheme</code></td><td>无粘格式，缺省 UP7。多块上验得最全的是 WENO7。</td></tr>
+<tr><td><code>viscous</code>、<code>vis_order</code></td><td>开粘性；导数的阶数 CD6 或 CD8。</td></tr>
+<tr><td><code>dt</code></td><td>固定步长，必给，正的有限数。</td></tr>
+<tr><td><code>end_time</code>、<code>end_step</code></td><td>谁先到就停。</td></tr>
+<tr><td><code>kstep_show</code>、<code>kstep_save</code></td><td>每隔几步打印、存盘，都要是正整数。</td></tr>
+<tr><td><code>Re</code>、<code>Ama</code>、<code>ref_t</code>、<code>pr</code></td><td>物性：雷诺数、马赫数、参考温度（K）、普朗特数。</td></tr>
+<tr><td><code>aoa</code>、<code>aoss</code></td><td>自由来流的方向，单位度，缺省 0。</td></tr>
+<tr><td><code>wall_temperature</code></td><td>壁温，无量纲，网格有壁面时必给。</td></tr>
+<tr><td><code>outlet_ghost</code></td><td><code>keep</code>（原码的做法，缺省）或 <code>copy</code>（零梯度），见第 13 节。</td></tr>
+</table>
+</section>
+
+<section id="multi">
+<h2>5 多块网格</h2>
+<p>多块比单块多两样：一份<b>旁记</b>，就是网格旁边的同名 JSON，记着等价整块的尺寸和各块的位置；一组<b>参考尺度</b> <code>flux_scale</code>。两样都由拼整块的工具一次给齐。以五块、拼起来 300×50×50 的 <code>Grid/Multi/Multiblock.cgns</code> 为例。</p>
+
+<h3>第一步：拼整块、配旁记</h3>
+<p>在仓库根目录 <code>opencfd_jax/</code> 下：</p>
+<pre><code>python Grid/assemble_single.py --mesh Grid/Multi/Multiblock.cgns --out-dir D:/work/multiblock</code></pre>
+<p>它做三件事，都写进 <code>--out-dir</code>，不往网格原来的目录里写：</p>
+<ol>
+  <li>把各块拼成一个整块 <code>Multiblock-single.cgns</code>。拼得出来，说明各块确实是按下标面切开的一个长方体，共享的顶点两份坐标逐位相同；拼不出来会报错说原因。</li>
+  <li>把多块网格复制一份 <code>Multiblock.cgns</code>，旁边写旁记 <code>Multiblock.json</code>。<b>程序只认网格旁边的同名旁记，所以多块要拿这份副本跑。</b></li>
+  <li>打印多块运行要填的参考尺度。300×50×50 对应 <code>2401 14651 14651</code>。</li>
+</ol>
+
+<h3>第二步：写脚本</h3>
+<pre><code>import oj
+
+case = oj.load({
+    "case": {"name": "external_flow"},
+    "mesh": {"format": "cgns", "file": "D:/work/multiblock/Multiblock.cgns"},
+    "boundary": {"aoa": 0.0, "aoss": 0.0, "wall_temperature": 1.0},
+    "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
+    "numerics": {"scheme": "WENO7", "viscous": True, "vis_order": "CD8",
+                 "flux_scale": [2401, 14651, 14651]},
+    "time": {"dt": 0.00001, "end_step": 2},
+    "output": {"dir": "D:/work/multiblock/output", "kstep_show": 1, "kstep_save": 2},
+})
+fields = oj.run(case)
+for name, field in fields.items():
+    print(name, field.shape)</code></pre>
+<p><code>run</code> 和 <code>steps</code> 按 zone 名交出每块的流场：</p>
+<pre><code>blk-4 (5, 50, 50, 76)
+blk-5 (5, 50, 50, 104)
+blk-7 (5, 50, 50, 32)
+blk-6-split-1 (5, 50, 43, 91)
+blk-6-split-2 (5, 50, 8, 91)</code></pre>
+<p>每块都只有内区；相邻两块共用的那一层顶点各有一份，两份在阈值内一致（不逐位相同，差在 1e-16 量级）。要把它们拼回整块，用 <code>opencfd_jax.src.io.assemble(旁记, 各块流场)</code>。边界函数照第 2 节写，交给 <code>run</code> 或 <code>steps</code> 就行，每块各调用一次。</p>
+<p>这张网格的入口是 <code>BCFarfield</code>，所以不写 <code>inflow_profile</code>。网格里有 <code>BCInflow</code> 面时才写，行数是整块 j 方向的点数。</p>
+
+<h3>参考尺度怎么取</h3>
+<p>WENO 的 ε 要按等价整块的顶点数换算。把等价整块的顶点数记作 (Ni, Nj, Nk)，第 axis 个分量是其余两轴 (N−1) 的乘积。它<b>不是</b>某一块的尺寸：按某一块填，接口上的面值会差出 2×10⁻⁵。拼整块的工具会把这三个数打印出来，照抄就行。校验只拦得住明显填小的，所以别猜。100×40×40 对应 <code>1521 3861 3861</code>。</p>
+
+<h3>多块认什么样的网格</h3>
+<ul>
+  <li>一个 <code>CGNSBase_t</code>，所有 zone 都是三维 <code>Structured</code>。</li>
+  <li>块与块之间用 <code>GridConnectivity1to1_t</code> 相接，<code>Transform</code> 是 (1,2,3)：低侧面接高侧面。一个面可以分几段，分别接不同的邻居；两个方向各写一条记录。</li>
+  <li>周期留在块内：同轴正负成对的 <code>BCSymmetryPolar</code>，或同块相对整面的 1to1 自连接（不带 <code>Periodic_t</code>）。周期方向被切开、两个对应的周期面分属两块的，读取器直接拒绝。</li>
+  <li>每个面元恰好被一条边条或一段连接覆盖。</li>
+</ul>
+<p>校验通过后打印一份接口报告：每个接口对的两侧块、面、范围、对应点数和最大坐标差。</p>
+
+<h3>启动时报告 CFL 数</h3>
+<pre><code>cfl_convective: i=0.000109633 j=0.001 k=9.8e-05 max=0.001</code></pre>
+<p>这是对流 CFL 数，和右端项用同一套度量算，直角网格上就是 dt·(|u|+c)/Δx。算的是初场或检查点内区的状态。只报告，程序不改步长。</p>
+</section>
+
+<section id="script">
+<h2>6 特殊边界脚本（不走库时）</h2>
+<p>走库的时候，边界写成函数直接交给 <code>run</code> 或 <code>steps</code>（第 2 节），用不着这一节。用命令行运行、又要在常规处理之后再改一些点，才用脚本。三个步骤：</p>
+<p>一、脚本放在 <code>src/special_boundaries/</code> 下，别的位置不认。例如新建 <code>demo.py</code>：</p>
+<pre><code>from types import SimpleNamespace
+
+
+def build_special_boundary(case):
+    """把 i- 侧四层鬼胞里的密度固定成 2。"""
+
+    def bc_apply(q):
+        return q.at[0, :, :, :4].set(2.0)
+
+    return SimpleNamespace(name="demo", bc_apply=bc_apply)</code></pre>
+<p>二、在配置顶层写上脚本名：<code>"specificboundary": "demo.py"</code>。命令行是 <code>--specificboundary demo.py</code>。</p>
+<p>三、其余照常运行。</p>
+<h3>约定</h3>
+<ul>
+  <li>入口固定是 <code>build_special_boundary(case)</code>。它返回一个对象，<code>name</code> 是字符串，<code>bc_apply</code> 是回调。</li>
+  <li>回调拿到的是带鬼胞的守恒量数组，返回同样形状的数组。里面只能做数组运算。</li>
+  <li>脚本和 <code>plate</code>、<code>channel</code> 算例互斥。配 CGNS 网格的 <code>external_flow</code> 能挂，单块多块都可以；内置的 <code>sod</code>、<code>tg</code> 照旧能挂。</li>
+  <li>带脚本的运行能续算，但不保证和不中断的运行在阈值内一致，启动时会提示一句。</li>
+  <li>脚本以求解器进程的权限运行。<code>src/special_boundaries/</code> 里只能放自己看过、信得过的脚本。</li>
+</ul>
+<h3>多块上怎么写</h3>
+<p>多块按块调用，写法多一个参数：</p>
+<ul>
+  <li><code>build_special_boundary(case)</code> 拿到的 <code>case</code> 里多一个 <code>"blocks"</code>，是 <code>{块名: 网格信息}</code>，网格信息和库的 <code>info</code> 是同一种；另有一个 <code>"params"</code>，是物性。</li>
+  <li>回调要写成 <code>bc_apply(q, info)</code>。每个块、每个子步各调用一次，<code>q</code> 和 <code>info</code> 都是本块的。</li>
+  <li>权限和库的边界函数相同：只许改本块物理面的窗口。单参的 <code>bc_apply(q)</code>、返回形状不对，在多块上都拒绝。</li>
+  <li>没有物理面的块不调回调。</li>
+</ul>
+</section>
+
+<section id="layout">
+<h2>7 目录里有什么</h2>
+<div class="tree">D:\Desktop\ocfd2jax\               <i>工作区根目录，脚本在这里运行</i>
+├─ AGENTS.md                        <i>工作规则：怎么对齐、送审前先问</i>
+└─ opencfd_jax\                     <i>git 仓库</i>
+   ├─ oj.py                         <i>库入口：import oj</i>
+   ├─ pyproject.toml                <i>打包配置，发行名 openjaxYUM</i>
+   ├─ src\                          <i>求解器本体，27 个文件，约 9400 行</i>
+   │  ├─ README.md                  <i>主文档：流程、格式、边界、多块、库，共 12 章</i>
+   │  ├─ input.json                 <i>标准配置样例</i>
+   │  └─ special_boundaries\        <i>特殊边界脚本只能放这里</i>
+   ├─ Grid\                         <i>网格工具</i>
+   │  ├─ split_cgns.py              <i>把单块网格切开，生成多块和旁记</i>
+   │  ├─ assemble_single.py         <i>把多块拼回整块，配旁记、算参考尺度</i>
+   │  ├─ make_cgns_fixture.py       <i>生成单块测试网格</i>
+   │  ├─ override_cgns_bc.py        <i>复制一份网格并改边条类型</i>
+   │  ├─ download_cgns_samples.py   <i>下载 CGNS 官方样例</i>
+   │  └─ Multi\                     <i>你的多块网格，只读、不入库</i>
+   ├─ experiment\                   <i>验收测试与对拍脚本</i>
+   │  ├─ test_*.py                  <i>验收测试，入库</i>
+   │  ├─ *_support.py               <i>测试共用的装配、比较工具</i>
+   │  ├─ cases\*.json               <i>各种算例的配置样例</i>
+   │  └─ compare_*.py               <i>和原码对拍的脚本</i>
+   ├─ docs\
+   │  ├─ plans\                     <i>每一步的计划、决定和实施记录</i>
+   │  └─ boundary_scheme_notes.md   <i>边界带公式的原码核对笔记</i>
+   ├─ tests\                        <i>早期测试，只在本地，不入库</i>
+   └─ outputest\                    <i>运行产物</i></div>
+<p>想找"某一步在哪个文件里做"，看 <code>src/README.md</code> 第 10 章"文件导航"；想知道某个功能当初为什么这么做，看 <code>docs/plans/</code> 里对应日期的计划文档。</p>
+</section>
+
+<section id="flow">
+<h2>8 一次运行从头到尾</h2>
+<p>不管是脚本里的 <code>oj.run</code> 还是命令行，一次运行都走同一条路：</p>
+<div class="flow">
+  <div class="step"><b>读配置</b>字典、JSON 文件或命令行<small>runtime_config.py</small></div>
+  <div class="arrow">→</div>
+  <div class="step"><b>判路径</b>文件里有几个 zone？<small>multiblock.enter</small></div>
+  <div class="arrow">→</div>
+  <div class="step"><b>准备</b>读网格、建算例、装配、编译<small>init · main.start · multiblock.start</small></div>
+  <div class="arrow">→</div>
+  <div class="step"><b>推进</b>一个整步一个整步往前算<small>main.advance · multiblock.advance</small></div>
+  <div class="arrow">→</div>
+  <div class="step"><b>存盘</b>每个保存步写一个检查点<small>io.save_checkpoint</small></div>
+</div>
+
+<h3>每一步在哪个文件</h3>
+<table>
+<tr><th style="width:4%">步</th><th style="width:20%">做什么</th><th style="width:34%">文件与函数</th><th>说明</th></tr>
+<tr><td>1</td><td>读配置，设精度</td><td>命令行：<code>main.main</code>；库：<code>library.load</code>。<code>runtime_config</code>、<code>config</code></td><td>默认 FP64，<code>fp32</code> 关掉 x64。精度在建任何数组之前设好。</td></tr>
+<tr><td>2</td><td>核对输入文件、建输出目录</td><td><code>main.main</code>、<code>library.load</code></td><td>文件不在、目录建不出来，报一行配置错误。</td></tr>
+<tr><td>3</td><td>判断走单块还是多块</td><td><code>multiblock.enter</code></td><td>给了网格、没指定 <code>--cgns-zone</code>、文件里不止一个 zone，就走多块。多块在这一步做放行校验和拓扑校验。</td></tr>
+<tr><td>4</td><td>建算例</td><td>单块：<code>init.prepare</code>、<code>cases.build_case</code><br>多块：<code>multiblock.build_blocks</code></td><td>建网格、物性、初场、六面的边条、边界执行器。CGNS 网格在这一步读。</td></tr>
+<tr><td>5</td><td>编译右端项</td><td>单块：<code>main.build_rhs</code><br>多块：<code>multiblock.compile_blocks</code></td><td>JAX 把"准备 → 右端项 → RK 组合"编成函数。先用起点空跑一步，把编译期的错和第一步的错分开。</td></tr>
+<tr><td>6</td><td>报告 CFL、打启动信息</td><td><code>solver.convective_cfl</code></td><td>按初场或检查点算。只报告，不改步长。</td></tr>
+<tr><td>7</td><td>推进</td><td>单块：<code>main.advance</code><br>多块：<code>multiblock.advance</code></td><td>见第 9 节"一个时间整步里发生什么"。</td></tr>
+<tr><td>8</td><td>诊断与存盘</td><td><code>ana.diagnostic_line</code>、<code>io.save_checkpoint</code></td><td>每个显示步打一行，每个保存步写一个 NPZ。</td></tr>
+</table>
+
+<h3>报错分三种</h3>
+<table>
+<tr><th style="width:22%">类别</th><th style="width:34%">长什么样</th><th>什么时候</th></tr>
+<tr><td>命令行解析不了</td><td>argparse 的用法说明</td><td>不认识的选项、缺值。只有命令行有，库不经过这一步。</td></tr>
+<tr><td>配置错误 / 初始化错误</td><td>命令行只往 stderr 写一行，退出码 2：<br><code>配置错误：&lt;出处&gt;：&lt;原因&gt;（JSON 给的）</code><br>库抛 <code>ConfigError</code>、<code>SetupError</code>，消息一字不差</td><td>配置字段不对、文件不存在、网格没通过校验、多块不放行、续算的检查点对不上。</td></tr>
+<tr><td>运行期错误</td><td>带 traceback：<br><code>运行期错误（时间推进）：case=… step=… 原始异常=…</code></td><td>进入计算以后：装配右端项、预热、推进、存盘。库和命令行一样，抛 <code>RuntimeExecutionError</code>。</td></tr>
+</table>
+<p>"出处"写成 <code>参数名（命令行 --选项，JSON 键）</code>，原因后面注明这个值是命令行给的还是 JSON 给的。配置写成字典时，"JSON 键"就是字典里的路径，"JSON 给的"就是字典里给的。</p>
+</section>
+
+<section id="concepts">
+<h2>9 几个核心概念</h2>
+
+<h3>推进的是什么量</h3>
+<p>主循环始终推进五个守恒变量，顺序固定：ρ、ρu、ρv、ρw、ρE。速度、压力、温度都是要用的时候从这五个量临时算出来的。边界函数拿到的 <code>q</code> 是守恒量，<code>oj.run</code> 交回来的流场是原始变量。<b>检查点里存的也是原始变量</b>ρ、u、v、w、T，只有内区。</p>
+
+<h3>数组长什么样</h3>
+<p>完整数组形状是 <code>(5, nk+8, nj+8, ni+8)</code>。三根空间轴依次是 k、j、i，i 最快。每个方向两头各有 <b>4 层鬼胞</b>（<code>LAP=4</code>），给高阶模板和边界处理用；中间的 <code>(nk, nj, ni)</code> 是物理内区，只有内区存盘。</p>
+<pre><code>变量轴：  0=ρ  1=ρu  2=ρv  3=ρw  4=ρE
+数组：    q[变量, k, j, i]        形状 (5, nk+8, nj+8, ni+8)
+内区：    q[:, 4:4+nk, 4:4+nj, 4:4+ni]
+交回：    (5, nk, nj, ni) 的 ρ、u、v、w、T</code></pre>
+<div class="warn"><b>最容易写错的地方</b>下标里 j 在 i 前面，k 在最前面。<code>q[0, 4, 4, 4]</code> 是内区的第一个点，k、j、i 三个方向都是第 0 个。</div>
+
+<h3>一个时间整步里发生什么</h3>
+<p>时间推进是三阶 SSP Runge–Kutta，三个子步：</p>
+<pre><code>Q*     = Qn   + dt·L(Qn)
+Q**    = 3/4·Qn + 1/4·[Q*   + dt·L(Q*)]
+Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
+<p>每个子步的右端项 L(Q) 按固定顺序组装：</p>
+<div class="flow">
+  <div class="step"><b>0 准备</b><code>execution.prepare(q)</code><small>写边界点 → 填鬼层 → 回调</small></div>
+  <div class="arrow">→</div>
+  <div class="step"><b>1 无粘</b><code>inviscid_rhs</code><small>通量分裂、界面重构、作差</small></div>
+  <div class="arrow">→</div>
+  <div class="step"><b>2 粘性</b><code>viscous_rhs</code><small>需要时才算</small></div>
+  <div class="arrow">→</div>
+  <div class="step"><b>3 源项</b><code>apply_forcing</code><small>体积力</small></div>
+</div>
+<p>边界只在"准备"这一步走一遍，RK 的两个函数不碰边界。步长固定，最后一步按终止时间截短。整步结束以后再做一次准备，交出来的末态就是准备过的。</p>
+
+<h3>边界处理的三层分工</h3>
+<table>
+<tr><th style="width:16%">层</th><th style="width:20%">谁做</th><th>做什么</th></tr>
+<tr><td>1 边界点</td><td><code>write_faces</code></td><td>入口：边界点和外面四层鬼胞都写成剖面值。壁面：写壁面点，无滑移、等温。远场：最外面一层内点写成自由来流。出口和周期不写。</td></tr>
+<tr><td>2 鬼层</td><td><code>fill_faces</code></td><td>周期：从对侧内区复制。入口和出口：保持原值。壁面和远场：清零。</td></tr>
+<tr><td>3 回调</td><td>你的边界函数或脚本</td><td>常规处理都做完以后，改它要改的地方。回调最后写，所以不会被常规处理盖掉。</td></tr>
+</table>
+<p>这个顺序是原码 <code>OCFD_bc()</code> 的口径：它只在六个块边界面赋值，没被赋值的鬼胞保留初始值。</p>
+</section>
+
+<section id="paths">
+<h2>10 单块与多块两条路</h2>
+<p>两条路共用配置、网格读取、右端项、RK 组合和存盘，只在"谁来做准备和交换"上分开。走哪一条由 <code>oj.load</code> 按网格里的 zone 数决定，脚本不用管。</p>
+<div class="two">
+  <div class="card"><b>单块路径</b>
+    <ul>
+      <li><code>init.prepare</code> 建算例，<code>main.start</code> 准备，<code>main.advance</code> 推进。</li>
+      <li>右端项是 <code>execution.prepare</code> 加 <code>rk3_step</code>，整步编成一个 jit。</li>
+      <li>参考尺度不用给，程序按网格尺寸自己算。</li>
+      <li>数值结果必须逐位不变。这是移植的底线，所有回归都守着它。</li>
+    </ul>
+  </div>
+  <div class="card"><b>多块路径</b>
+    <ul>
+      <li><code>multiblock.enter</code> 判定与校验，<code>multiblock.start</code> 装配编译，<code>multiblock.advance</code> 推进。</li>
+      <li>每个 RK 阶段：各块准备 → 全块同步交换鬼胞 → 各块算右端项 → RK 组合。整步结束后再做一次带交换的准备。</li>
+      <li>必须给参考尺度 <code>flux_scale</code>；有入口面时必须有旁记。</li>
+      <li>验收标准：和等价的整块在阈值内一致。</li>
+    </ul>
+  </div>
+</div>
+
+<h3>多块里一个块的三种面</h3>
+<table>
+<tr><th style="width:18%">面的归类</th><th style="width:50%">是什么</th><th>谁写它旁边的鬼胞</th></tr>
+<tr><td>物理面</td><td>壁面、远场、出口、入口。本块自己按边条写。</td><td>常规边条，同单块</td></tr>
+<tr><td>块内周期面</td><td>一块自己的两个面周期相对。</td><td>周期复制，同单块</td></tr>
+<tr><td>接口面</td><td>和邻居相接的 1to1 面，也叫切口。两侧是同一个物理点，两块各存一份。</td><td>每个 RK 阶段从邻居的内点交换过来</td></tr>
+</table>
+
+<h3>挂了回调时，切口层怎么管</h3>
+<p>切口两侧是同一个物理点的两份副本。两块的回调都改它，就会出现两个值。约定是：</p>
+<ul>
+  <li>切口层归<b>靠前的那块</b>写，切口是它的 i+、j+ 或 k+ 面。靠后那块的窗口里没有切口层，它改了等于没改。</li>
+  <li>每个 RK 阶段各块准备好以后、交换以前，程序把靠前那块的值同步给其余副本。两块始终是一份状态，切口处守恒。</li>
+  <li>一个点同时落在几个方向的切口上时（T 形接头的交叉点），所有副本连成一组，只选一个源：优先选有写权的副本，再按窗口起点。</li>
+  <li>这一步同步只在挂了边界函数或脚本时才有。不挂回调的多块结果和以前一样。</li>
+</ul>
+
+<h3>粘性打开时多出来什么</h3>
+<p>算完无粘右端项以后：各块用同一份准备且交换过的状态算粘性通量 <code>Ev</code> → 全块同步交换一次 <code>Ev</code> → 各块对换过的 <code>Ev</code> 求导累加。单块的 <code>viscous_rhs</code> 就是这两段的顺序组合。</p>
+</section>
+
+<section id="modules">
+<h2>11 模块地图</h2>
+<p><code>src/</code> 下 27 个文件，按职责分层。行数用来看重头在哪。</p>
+
+<h3>入口与配置</h3>
+<table>
+<tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
+<tr><td><code>main.py</code></td><td>507</td><td>正式入口。<code>main</code> 解析参数、分发出错；<code>run</code> 判路径；单块的 <code>start</code>（准备）和 <code>advance</code>（推进）；<code>build_rhs</code> 把准备、无粘、粘性、源项组装成一个函数。</td></tr>
+<tr><td><code>library.py</code></td><td>173</td><td>库接口 <code>load</code>、<code>run</code>、<code>steps</code>；精度按算例设、用完就还。</td></tr>
+<tr><td><code>runtime_config.py</code></td><td>600</td><td>读 <code>input.json</code> 或配置字典、校验、和命令行合并、推导输出前缀；报错时写清出处。</td></tr>
+<tr><td><code>init.py</code></td><td>149</td><td>单块的初始状态组装 <code>prepare</code>；特殊边界脚本的加载。</td></tr>
+<tr><td><code>config.py</code>、<code>errors.py</code></td><td>28、16</td><td>精度开关；三类异常 <code>ConfigError</code>、<code>SetupError</code>、<code>RuntimeExecutionError</code>。</td></tr>
+</table>
+
+<h3>算例与网格</h3>
+<table>
+<tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
+<tr><td><code>cases.py</code></td><td>596</td><td>算例注册表和初值；物性 <code>physical_params</code>；把 CGNS 的六面改成可执行的边条，壁面等温、远场关带；入口剖面和自由来流的校验。</td></tr>
+<tr><td><code>mesh_cgns.py</code></td><td>764</td><td>读 CGNS/HDF5：坐标、边条、1to1 连接；翻译成程序的网格描述。带 <code>Periodic_t</code> 的连接在这里拒绝。</td></tr>
+<tr><td><code>mesh.py</code>、<code>mesh_data.py</code></td><td>296、405</td><td>曲线坐标的度量，即雅可比；单块网格和六面边界的只读描述 <code>BlockMesh</code>。</td></tr>
+<tr><td><code>fields.py</code>、<code>axes.py</code></td><td>51、80</td><td>数组布局和 <code>Grid</code>；i、j、k 方向的命名与尺寸工具。</td></tr>
+<tr><td><code>inflow.py</code></td><td>78</td><td>读 OCFD 1D 入口剖面文件。</td></tr>
+<tr><td><code>plate.py</code>、<code>channel.py</code>、<code>blasius.py</code>、<code>exact_riemann.py</code></td><td>36–134</td><td>内置算例的专用边界与基准：平板、槽道、Blasius 相似解、Sod 精确解。</td></tr>
+</table>
+
+<h3>数值</h3>
+<table>
+<tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
+<tr><td><code>schemes.py</code></td><td>720</td><td>Steger–Warming 通量分裂；七种界面重构格式；边界带上的单侧与降阶通量公式。格式登记在 <code>SOLVE_SCHEMES</code>。</td></tr>
+<tr><td><code>solver.py</code></td><td>354</td><td>无粘右端项 <code>inviscid_rhs</code>；SSP-RK3 组合；对流 CFL 数。</td></tr>
+<tr><td><code>viscous.py</code></td><td>381</td><td>CD6 / CD8 导数、粘性应力和能量通量、通量散度；粘性通量 <code>Ev</code> 的鬼胞规则。</td></tr>
+<tr><td><code>boundary.py</code></td><td>1019</td><td>统一边界层：鬼胞填充、壁面镜像、<code>Ev</code> 规则；边界执行器 <code>BoundaryExecution</code>；给边界函数的 <code>MeshInfo</code>。</td></tr>
+</table>
+
+<h3>多块</h3>
+<table>
+<tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
+<tr><td><code>multiblock.py</code></td><td>1851</td><td>最大的模块。拓扑校验 <code>build_topology</code>；交换表 <code>build_exchange_tables</code>；装配 <code>build_blocks</code>；编译 <code>compile_blocks</code>；推进 <code>solve_step</code>、<code>start</code>、<code>advance</code>；挂回调 <code>attach_boundaries</code>、<code>attach_script_boundaries</code>；切口层同步 <code>build_sync_tables</code>；放行校验 <code>enter</code>。</td></tr>
+</table>
+
+<h3>输出与对比</h3>
+<table>
+<tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
+<tr><td><code>io.py</code></td><td>342</td><td>检查点的读写；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
+<tr><td><code>ana.py</code></td><td>24</td><td>每个显示步的一行诊断。</td></tr>
+<tr><td><code>compare.py</code>、<code>infile.py</code></td><td>438、94</td><td>和原码对拍：读原码的 dump 文本和 in 文件，逐场比较。</td></tr>
+</table>
+</section>
+
+<section id="cli">
+<h2>12 不用库的时候：命令行</h2>
+<p>命令行适合现成的算例、批量的对照。求解器的命令都在<b>工作区根目录</b> <code>D:\Desktop\ocfd2jax</code> 下运行，不是仓库目录。包名是 <code>opencfd_jax.src</code>。</p>
+
+<h3>跑一个内置算例</h3>
+<pre><code>python -m opencfd_jax.src.main --case sod --ni 256 --scheme UP7 --dt 1e-3 --end-time 0.2</code></pre>
+<p>结果写到当前目录的 <code>output/</code>，每个保存步一个文件：<code>output/sod-istep-00000050.npz</code>、<code>…00000100.npz</code>……</p>
+
+<h3>用配置文件跑</h3>
+<p>仓库里带了一份标准配置 <code>src/input.json</code>：CGNS 单板网格、WENO7 加 CD8 粘性、走一步。它的内容和第 1 节的字典一样，只是写成了 JSON。</p>
+<pre><code>python -m opencfd_jax.src.main --config opencfd_jax/src/input.json</code></pre>
+<p>命令行上的参数可以覆盖 JSON 里的同名项。看全部参数：</p>
+<pre><code>python -m opencfd_jax.src.main --help</code></pre>
+<p>优先级是：程序默认值 → JSON → 命令行。"是不是命令行显式给的"只看参数有没有出现在命令行上，不比较数值。要关掉 JSON 里的布尔项，用 <code>--no-viscous</code>、<code>--no-weno-tv</code>。</p>
+
+<h3>在 WSL 的 GPU 上跑</h3>
+<p>命令一样，只把 Python 换成 <code>/root/venv-jax/bin/python</code>。GPU 上第一次编译慢（plate 的 CGNS 网格约 15 秒），之后每步约 0.05 秒。GPU 和 CPU 的结果不逐位相同，差在舍入量级。脚本里用库时也是换这一个解释器。</p>
+<pre><code>cd /mnt/d/Desktop/ocfd2jax
+/root/venv-jax/bin/python -m opencfd_jax.src.main --config opencfd_jax/src/input.json</code></pre>
+
+<h3>最常用的命令行参数</h3>
+<table>
+<tr><th style="width:34%">参数</th><th>含义</th></tr>
+<tr><td><code>--case</code></td><td><code>sod</code> / <code>tg</code> / <code>poiseuille</code> / <code>plate</code> 是内置网格；<code>external_flow</code> 配 CGNS，单块多块都是它</td></tr>
+<tr><td><code>--config</code></td><td>一份 input.json</td></tr>
+<tr><td><code>--mesh</code>、<code>--cgns-zone</code></td><td>CGNS 文件；只读其中一个 zone 时给后者</td></tr>
+<tr><td><code>--scheme</code></td><td>无粘格式，缺省 UP7</td></tr>
+<tr><td><code>--dt</code></td><td>固定步长，<b>必给</b>，正的有限数</td></tr>
+<tr><td><code>--end-time</code>、<code>--end-step</code></td><td>谁先到就停</td></tr>
+<tr><td><code>--viscous</code>、<code>--vis-order</code></td><td>开粘性；CD6 或 CD8</td></tr>
+<tr><td><code>--Re --Ama --ref-t --pr</code></td><td>物性</td></tr>
+<tr><td><code>--kstep-show</code>、<code>--kstep-save</code></td><td>每隔几步打印、存盘，都要是正整数</td></tr>
+<tr><td><code>--restart</code></td><td>从这张检查点续算</td></tr>
+<tr><td><code>--out-dir</code></td><td>输出目录，缺省 <code>output</code></td></tr>
+<tr><td><code>--flux-scale SX SY SZ</code></td><td>多块必给的三轴参考尺度</td></tr>
+<tr><td><code>--inflow-profile</code>、<code>--outlet-ghost</code></td><td>入口剖面文件；出口 keep 或 copy</td></tr>
+<tr><td><code>--fp32</code>、<code>--fp64</code></td><td>精度，缺省 FP64</td></tr>
+</table>
+<p>JSON 里相对路径按 JSON 所在的目录解析，命令行的按当前目录。</p>
+</section>
+
+<section id="cgns">
+<h2>13 用自己的 CGNS 网格</h2>
+<p>自己导出的网格（Pointwise 导出的也行）算例名写 <code>external_flow</code>，单块多块都是它。边条分两处写：<b>CGNS 文件说每个面是什么类型，配置说来流、剖面、壁温各取什么值。</b></p>
+
+<h3>程序认的边条</h3>
+<table>
+<tr><th style="width:28%">CGNS 里的类型</th><th style="width:11%">当作</th><th style="width:31%">怎么赋值</th><th>配置里要给什么</th></tr>
+<tr><td><code>BCInflow</code></td><td>入口</td><td>边界点和外面四层鬼胞都写成剖面上的值</td><td><code>boundary.inflow_profile</code>，必给</td></tr>
+<tr><td><code>BCWall</code></td><td>壁面</td><td>壁面点按无滑移、等温写；壁面旁四层用单侧差分</td><td><code>boundary.wall_temperature</code>，必给</td></tr>
+<tr><td><code>BCFarfield</code></td><td>远场</td><td>最外面一层内点写成自由来流</td><td><code>aoa</code>、<code>aoss</code>，不给就是 0</td></tr>
+<tr><td><code>BCOutflow</code>、<code>BCExtrapolate</code>、<code>BCOutflowSubsonic</code></td><td>出口</td><td>不赋值，缺省 keep</td><td><code>outlet_ghost</code>，可以不给</td></tr>
+<tr><td><code>BCOutflowSupersonic</code></td><td>无反射出口</td><td>紧贴该面的内点沿该方向只累加一半分裂通量差</td><td>不用给</td></tr>
+<tr><td><code>BCSymmetryPolar</code>，同轴正负成对</td><td>周期</td><td>鬼胞拷对面内区的值</td><td>不用给</td></tr>
+</table>
+
+<h3>导出时程序会查的几件事</h3>
+<ul>
+  <li>每个面都要有边条盖满，类型不能是空的。可以直接写在边条上，也可以用 Family。</li>
+  <li>物理面在法向至少 7 个点。壁面只能放在 j 方向的两个面上。周期必须同轴成对。</li>
+  <li>不认的类型启动时报错：<code>BCWallViscous*</code>、<code>BCSymmetryPlane</code>，以及 <code>BCInflow</code> 以外的 <code>BCInflow*</code>。</li>
+</ul>
+
+<h3>自由来流</h3>
+<p>密度 1、温度 1、速度大小 1，都是无量纲的。方向由两个角定，单位是度，缺省 0：<code>u = cos(aoa)·cos(aoss)</code>，<code>v = sin(aoa)</code>，<code>w = cos(aoa)·sin(aoss)</code>。攻角大于 0 往 +y 偏，侧滑角大于 0 往 +z 偏。两个角都是 0，就是沿 x 的来流。</p>
+<p>两个角管两处：远场面的状态，和流场初始化。<b>它们不控制入口。</b>入口面的值来自剖面文件，方向由文件里的 u、v 给。</p>
+
+<h3>入口剖面</h3>
+<p>整张网格里只要有 <code>BCInflow</code> 面，就必须给剖面文件；没有入口面就不能给，给了也报错。文件是文本：第一行是表头，不读；后面每行五个数 <code>y rho u v T</code>，用空格或逗号分开；行数必须等于整张网格 j 方向的点数，程序不插值；w 取 0。多块上，有入口面的块按旁记里自己的位置取剖面的行。</p>
+
+<h3>出口</h3>
+<p>缺省的 <code>keep</code> 是原码的做法：出口外面不赋值，鬼胞保持原值，external_flow 的初场里是零。<code>copy</code> 是零梯度：四层鬼胞取紧挨着的那层内点。它只改状态的鬼胞，粘性通量的出口鬼胞照旧清零。<b>两种做法在出口附近的结果差别很大</b>，做定量对照时要留意选的是哪种。</p>
+</section>
+
+<section id="restart">
+<h2>14 续算与检查点</h2>
+<p>每个保存步写一个检查点，到达终止时间的那一步也写。文件名是 <code>&lt;前缀&gt;-istep-&lt;至少八位步号&gt;.npz</code>。前缀取自网格文件名，没给网格就用算例名。</p>
+<h3>检查点里有什么</h3>
+<table>
+<tr><th style="width:20%">键</th><th>内容</th></tr>
+<tr><td><code>b0</code>、<code>b1</code>…</td><td>每块一个数组：原始变量 ρ、u、v、w、T，形状 <code>(5, nk, nj, ni)</code>，只有内区。单块只有 <code>b0</code>。</td></tr>
+<tr><td><code>_meta</code></td><td>时间、步号、步长、算例、格式、物性，粘性开关和阶数、精度、网格</td></tr>
+<tr><td><code>_blocks</code></td><td>多块才有：等价整块的顶点数，每块的 zone 名、尺寸和起止下标</td></tr>
+</table>
+<h3>怎么续算</h3>
+<p>配置里 <code>time.restart</code>，命令行 <code>--restart 检查点</code>。步号和时间从检查点接着算，其余配置以这一次为准。启动时只核对网格：算例名，每个 zone 的名字和顶点数；对不上报一行配置错误。多块的检查点只能从多块的运行续算。</p>
+<p>读回用 <code>io.load_checkpoint(path)</code>，返回 <code>(meta, 块清单, 各块数组)</code>；多块拼回整块用 <code>io.assemble</code>。</p>
+<h3>什么时候续算结果对得上</h3>
+<p>两边是同一套数值配置，走过的步长序列相同。末步会按剩余时间截短，所以要用终止步数在保存步切开，不要靠终止时间。带特殊边界脚本或边界函数的运行不保证，启动时会提示。</p>
+</section>
+
+<section id="dev">
+<h2>15 改程序的人要知道的</h2>
+<h3>测试怎么跑</h3>
+<p>CPU，在仓库目录 <code>opencfd_jax/</code> 下，约 20 分钟：</p>
+<pre><code>python -m pytest . -q</code></pre>
+<p>GPU，在工作区根目录下，约 55 分钟：</p>
+<pre><code>XLA_PYTHON_CLIENT_PREALLOCATE=false /root/venv-jax/bin/python -m pytest opencfd_jax -q -p no:cacheprovider</code></pre>
+<p>测试里有十几处另起进程跑命令行入口。显存紧的机器上，跑以前关掉 JAX 的显存预分配（上面的环境变量），否则父进程把显存占满、子进程起不来。两边的全量不要同时跑，会把内存挤爆。</p>
+<p>规矩：每做完一步，CPU 和 GPU 各跑一遍全量，先后单独跑，全绿才进下一步。</p>
+
+<h3>测试和数据的分层</h3>
+<table>
+<tr><th style="width:30%">东西</th><th style="width:16%">入不入库</th><th>说明</th></tr>
+<tr><td><code>experiment/test_*.py</code></td><td>入库</td><td>验收测试，随代码一起走。</td></tr>
+<tr><td><code>tests/</code></td><td>不入库</td><td>早期测试，只在本地。</td></tr>
+<tr><td><code>Grid/step6_meshes/</code></td><td>不入库</td><td>验收用的合成网格，<code>python Grid/split_cgns.py</code> 重新生成。</td></tr>
+<tr><td><code>Grid/Multi/</code></td><td>不入库</td><td>你的多块网格，只读。不在时 <code>test_multiblock_real.py</code> 跳过。</td></tr>
+<tr><td><code>experiment/step49_*</code></td><td>不入库</td><td>历史实验产物，几百 MB。</td></tr>
+</table>
+
+<h3>验收是怎么比的</h3>
+<ul>
+  <li><b>单块逐位不变</b>：改了任何共用的代码，单块路径的结果必须一个比特都不变。</li>
+  <li><b>多块对整块</b>：阈值写在 <code>experiment/step6_support.py</code>，每个守恒量的容差是相对容差 1e-11 乘自身最大值，加绝对容差 1e-13 乘参考场五个分量的最大值。比较分四层：全域、接口邻域、物理边界带、其余。</li>
+  <li><b>库对命令行</b>：同一台设备上，每步每块逐位相同。</li>
+  <li><b>边界函数对整块</b>：同一个函数交给多块和整块，四层里在阈值内；再故意写错几种，确认对照抓得到。</li>
+  <li><b>CPU 对 GPU</b>：不逐位相同，差在舍入量级，按阈值比。</li>
+</ul>
+
+<h3>文档在哪</h3>
+<ul>
+  <li><code>src/README.md</code>：主文档，12 章，流程、格式、边界、多块、库、和原码对拍、文件导航。</li>
+  <li><code>docs/plans/</code>：每一步的计划文档。里面有目标、定下的决定、验收例子和实施记录。想知道"为什么这么设计"，先看这里。</li>
+  <li><code>docs/boundary_scheme_notes.md</code>：边界带公式的原码核对笔记。</li>
+  <li><code>Grid/CGNS多块网格说明.md</code>：CGNS 格式要点，和程序对多块网格的检查。</li>
+  <li><code>AGENTS.md</code>（工作区根目录）：工作规则。有分叉先对齐；送审前先问。</li>
+</ul>
+</section>
+
+<section id="status">
+<h2>16 现状、限制与遗留</h2>
+<h3>现状</h3>
+<p>提交 <code>4d90a26</code> 在分支 <code>feat/step2-boundary</code> 上，没有推送。此后有三件事做完了、还没提交：跨块周期接缝全局拒绝，<code>oj.load</code> 接受配置字典，五块网格上的两条边界函数验收。全量测试的结果记在 <code>docs/plans/2026-11-28-001-multiblock-openup-plan.md</code> 的文末。</p>
+
+<h3>多块的验收覆盖到哪</h3>
+<table>
+<tr><th style="width:40%">组合</th><th>验收到什么程度</th></tr>
+<tr><td>WENO7 + FP64，无粘、CD6、CD8</td><td>两个整步的四层对照，合成网格和五块网格都验了；出口 keep 和 copy 都验了。</td></tr>
+<tr><td>UP7、NND2、WENO5、OMP6-1/2/3</td><td>各验了无粘两步对整块。</td></tr>
+<tr><td>FP32</td><td>WENO7 无粘两步，容差放宽。</td></tr>
+<tr><td>边界函数和脚本</td><td>合成网格上验了权限、切口层同步、对整块；五块网格上验了远场的入射激波和壁面的射流两条，无粘、粘性 CD8 各一遍，对整块。</td></tr>
+</table>
+
+<h3>遗留</h3>
+<ol>
+  <li><b>入射激波用例本身。</b>机制验过了，物理的用例（真实的激波后状态、和原码或解析解对拍）没写。</li>
+  <li><b>多块的 case 上没有直接给物性。</b>边界函数里要用定容比热时，目前用 <code>physical_params(case.args)</code> 算。</li>
+  <li><b>和原码对比</b>（计划里的 N 组）。没动。</li>
+  <li><b>边界函数不带时间。</b>以后加在 <code>info.t</code> 上。</li>
+  <li><b>其余格式和 FP32 配粘性</b>，在多块上没逐一验。</li>
+  <li><b><code>poiseuille</code> 配 CGNS 网格挂脚本</b>：能挂上，没验收。</li>
+  <li><b><code>WENO7-SYMBO</code> 配 CGNS 度量</b>：既有的未完成项，ε 等没按尺度换算。</li>
+</ol>
+</section>
+
+<section id="glossary">
+<h2>17 术语</h2>
+<table>
+<tr><th style="width:22%">词</th><th>意思</th></tr>
+<tr><td>原码 / OCFD</td><td>被移植的 OpenCFD-SCU，CUDA 写的那个。</td></tr>
+<tr><td>zone</td><td>CGNS 文件里的一个结构网格块。程序里叫"块"。</td></tr>
+<tr><td>内区</td><td>数组里真正是物理点的部分，不包括鬼胞。</td></tr>
+<tr><td>鬼胞</td><td>内区两头各 4 层的额外点，给模板和边界处理用，不存盘。</td></tr>
+<tr><td>边界点</td><td>紧挨着某个面的那一层内点。</td></tr>
+<tr><td>整步</td><td>推进一个 dt，含三个 RK 子步。</td></tr>
+<tr><td>准备（prepare）</td><td>每个子步开头做的边界处理：写边界点、填鬼层、调回调。</td></tr>
+<tr><td>右端项</td><td>L(Q)，无粘加粘性加源项。RK 用它组合出下一步。</td></tr>
+<tr><td>边界函数</td><td>你写的 <code>boundary(q, info)</code>，在每个子步的常规边界处理之后调用。</td></tr>
+<tr><td>边条</td><td>CGNS 文件里写在面上的边界类型，如 BCWall、BCFarfield。</td></tr>
+<tr><td>物理面</td><td>块上有边条的面，由本块自己写。</td></tr>
+<tr><td>接口面 / 切口</td><td>块与块相接的面。两侧是同一个物理点，两块各存一份；旁边的鬼胞靠交换。</td></tr>
+<tr><td>切口层</td><td>物理面和切口相交的那条线上的点，两块各有一份，归靠前的那块写。</td></tr>
+<tr><td>旁记</td><td>多块网格旁边的同名 JSON，记等价整块的尺寸和各块的位置。</td></tr>
+<tr><td>参考尺度（flux_scale）</td><td>三个数，WENO 的 ε 按它换算，取法见第 5 节。</td></tr>
+<tr><td>放行校验</td><td>多块启动前核对配置，不在放行范围里的在读坐标之前报错。</td></tr>
+<tr><td>四层验收</td><td>多块对整块时分四个区域比：全域、接口邻域、物理边界带、其余。</td></tr>
+<tr><td>检查点</td><td>每个保存步写出的 NPZ，内容见第 14 节。</td></tr>
+</table>
+</section>
+
+</main>
+</div>
+
+<footer>OpenCFD-JAX · 程序架构与使用 · 2026-11-29</footer>
+
+</body>
+</html>

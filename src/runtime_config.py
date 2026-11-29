@@ -175,9 +175,9 @@ def blame(sources, name: str, reason: str, case: str | None = None) -> str:
 
 @dataclass
 class Config:
-    """一份已校验的 JSON 配置。"""
+    """一份已校验的配置。从 JSON 文件读来的，``path`` 是那个文件；直接给出的字典没有路径。"""
 
-    path: Path
+    path: Path | None
     values: dict[str, Any] = field(default_factory=dict)
     sources: dict[str, str] = field(default_factory=dict)
 
@@ -403,8 +403,23 @@ def load_config(path: str | os.PathLike[str],
         raise ConfigError(f"读 JSON 配置：{config_path}：读不了：{exc}") from exc
     if not isinstance(raw, dict):
         raise ConfigError(f"读 JSON 配置：{config_path}：顶层必须是对象")
+    return _checked_config(raw, config_path.resolve().parent, case, config_path)
 
-    directory = config_path.resolve().parent
+
+def config_from_dict(raw: Any) -> Config:
+    """校验一份直接给出的配置字典，结构和 ``input.json`` 相同，相对路径按当前目录解析。
+
+    库的 ``oj.load`` 收字典时走这里，配置可以直接写在脚本里，不用另存一个 JSON 文件。
+    校验和报错与读文件的是同一套。
+    """
+    if not isinstance(raw, dict):
+        raise ConfigError(f"配置字典的顶层必须是对象，得到 {type(raw).__name__}")
+    return _checked_config(raw, Path.cwd().resolve(), None, None)
+
+
+def _checked_config(raw: dict[str, Any], directory: Path, case: str | None,
+                    path: Path | None) -> Config:
+    """校验 ``raw``（顶层已是对象）：逐字段查类型和取值域，路径按 ``directory`` 解析。"""
     values: dict[str, Any] = {}
     sources: dict[str, str] = {}
     declared: dict[str, str] = {}          # 参数名 → 先读到的 JSON 键；一个参数两个键时用
@@ -476,7 +491,7 @@ def load_config(path: str | os.PathLike[str],
             f"case.name 必须是 {', '.join(CASE_NAMES)} 之一，得到 {values['case']!r}"))
 
     _semantic_checks(values, sources, case or "sod")
-    return Config(path=config_path, values=values, sources=sources)
+    return Config(path=path, values=values, sources=sources)
 
 
 def derive_prefix(mesh_file: str | None, case_name: str) -> str:
@@ -572,6 +587,14 @@ def resolve_args(explicit: Mapping[str, Any], config: Config | None,
     sources["out_prefix"] = "mesh.file" if merged.get("mesh") else "case.name"
 
     ns = argparse.Namespace(**merged)
-    ns.config_path = str(config.path) if config is not None else None
+    ns.config_path = str(config.path) if config is not None and config.path is not None else None
+    ns.config_dict = config is not None and config.path is None
     ns.config_sources = sources
     return ns
+
+
+def config_origin(args) -> str:
+    """启动信息里 ``config=`` 那一项：配置文件的路径；配置是字典给的写 ``dict``；都没有
+    （纯命令行）写 ``cli``。"""
+    path = getattr(args, "config_path", None)
+    return path or ("dict" if getattr(args, "config_dict", False) else "cli")

@@ -1,17 +1,17 @@
-"""第七步的第二层验收：五个合成小网格上的线性场（U4）。
+"""第七步的第二层验收：四个合成小网格上的线性场（U4）。
 
-锁五件事：
-  1. 五个合成小网格放上线性场，一步的粘性右端项与各自的等价单块在阈值内一致。各块内区
+锁四件事：
+  1. 四个合成小网格放上线性场，一步的粘性右端项与各自的等价单块在阈值内一致。各块内区
      的坐标与等价单块上对应下标的坐标逐位相同（``step7_support.windows`` 核对）。
   2. 接口邻域、物理边界带、其余三块分开比，都在阈值内；哪一块非空且不满，就比哪一块。
   3. 常数来流：多块与等价单块在阈值内一致，不断言为零。物理面的状态鬼胞是清零或镜像
-     的，紧挨物理面的内区点粘性右端项不为零。零值断言放在全周期的 per3 上。
-  4. CD6：两块切口的小网格编译时传阶数 6，多块与等价单块在阈值内一致。线性场上 CD6 和
+     的，紧挨物理面的内区点粘性右端项不为零。
+  3. CD6：两块切口的小网格编译时传阶数 6，多块与等价单块在阈值内一致。线性场上 CD6 和
      CD8 的导数都精确，分不出阶数传没传对，所以这一条用验收初场；并确认 CD6 和 CD8 的
      单块参考在它上面确有可测的差别。
-  5. 判别力：只把 Ev 的交换换成恒等，守恒量的交换照旧，阶梯网格上的差远超阈值。
+  4. 判别力：只把 Ev 的交换换成恒等，守恒量的交换照旧，阶梯网格上的差远超阈值。
 
-前两条、第三条和第五条对 CD8、CD6 各验一遍（CD6 是补尾巴 C1 加的）。比较项是多块第一步
+前两条、第三条和第四条对 CD8、CD6 各验一遍（CD6 是补尾巴 C1 加的）。比较项是多块第一步
 的粘性分项（``trace.viscous[0]``，各块内区拼回等价单块）和单块在起点上的粘性右端项。
 阈值用第六步的 ``step6_support.compare``。
 """
@@ -97,23 +97,6 @@ def test_constant_free_stream_matches_without_being_asserted_zero(key, vis_order
     got = _back(built, step7.windows(built, state), trace)
     assert np.any(want[1:5] != 0.0)                 # 物理面旁不为零，所以不拿零当标准
     support.compare(want, got, f"{NAMES[KEYS.index(key)]}的常数来流")
-
-
-@pytest.mark.parametrize("vis_order", ORDERS)
-def test_viscous_terms_are_zero_for_a_constant_field_on_the_fully_periodic_mesh(vis_order):
-    item = step7.preset("per3")
-    kernels = multiblock.compile_blocks(item.built, item.scale,
-                                        vis_order=multiblock.CD_ORDER[vis_order])
-    trace, = multiblock.solve(
-        kernels, DT, 1, initial=step7.states_from_field(item.built, step7.free_stream))
-    interiors = [support.interiors(item.built, trace.viscous[stage]) for stage in range(3)]
-    for stage, part in enumerate(interiors):
-        for name, value in part.items():
-            if stage == 0:
-                assert np.all(value == 0.0), name       # 常数场本身的粘性右端项恰好是零
-            else:
-                # 无粘项对常数场有 1.6e-12 的舍入，之后的阶段态不再是逐位的常数
-                assert np.all(np.abs(value) <= 1e-18), (name, stage)
 
 
 # ---- 4. CD6 ----

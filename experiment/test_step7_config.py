@@ -121,12 +121,12 @@ def test_cd6_without_viscosity_is_still_released(tmp_path):
 # ---- 3. 粘性打开时别的不放行配置照旧拦住 ----
 
 @pytest.mark.parametrize("overrides, argv, text, kind", [
-    ({"numerics.flux_scale": [361, 931, 931]}, (), "blk-i0j0k0", ConfigError),
+    ({"numerics.flux_scale": [1521, 1911, 1911]}, (), "blk-i0j0k0", ConfigError),
 ], ids=["参考尺度按某一块填"])
 def test_other_unreleased_settings_are_still_rejected_with_viscosity_on(
         tmp_path, overrides, argv, text, kind):
     mesh = (step6._broken_mesh(tmp_path) if kind is SetupError
-            else support.mesh_path("xyz8"))        # 按 50×20×20 的那一块填的
+            else support.mesh_path("x2"))         # 按右块 50×40×40 填的尺度，j 向比左块要求的 1950 小
     with pytest.raises(kind) as info:
         multiblock.enter(step6._resolve(
             tmp_path, {"numerics.viscous": True, **overrides}, argv, mesh=mesh))

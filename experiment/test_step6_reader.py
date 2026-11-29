@@ -3,8 +3,9 @@
 锁四件事：
   1. 单 zone 文件用 ``read_cgns_zones`` 读，结果与 ``read_cgns_zone(validate=False)``
      逐个相同：名字、尺寸、坐标、边条、连接；
-  2. 多 zone 文件按文件顺序返回，名字里的连续空格原样保留；``Periodic_t`` 的三个
-     数组读进连接记录，缺的记为不存在；没有 ``Transform`` 节点时按 identity；
+  2. 多 zone 文件按文件顺序返回，名字里的连续空格原样保留；没有 ``Transform`` 节点时
+     按 identity；带 ``Periodic_t`` 的连接（跨块的周期接缝，或同块自连接带了它）在
+     读取器就拒绝；
   3. ``GridConnectivity_t``、带正厚度的 ``Rind``、多个 Base、非 Structured 的 zone
      各自被拒绝并点名；``zone_metadata`` 不读坐标，也不挑文件结构；
   4. ``Grid/make_cgns_fixture.py`` 的多 zone 写入函数写出的文件读回后，坐标、
@@ -13,8 +14,10 @@
 
 import shutil
 import sys
+from dataclasses import replace
 from pathlib import Path
 
+import h5py
 import numpy as np
 import pytest
 
@@ -58,7 +61,6 @@ def _assert_same_zone(a, b):
         assert (ca.name, ca.donor_zone, ca.point_range, ca.point_range_donor,
                 ca.transform) == (cb.name, cb.donor_zone, cb.point_range,
                                   cb.point_range_donor, cb.transform)
-        assert ca.periodic == cb.periodic
 
 
 # ---- 1. 单 zone 文件读得一样 ----
@@ -88,31 +90,78 @@ def test_zones_come_in_file_order_with_original_names(tmp_path):
     assert [zone.coords["Axx"].shape for zone in zones] == [(4, 5, 6), (3, 4, 5)]
 
 
-def test_periodic_arrays_are_read_and_missing_ones_recorded(tmp_path):
-    ranges = (((6, 1, 1), (6, 4, 3)), ((1, 1, 1), (1, 4, 3)))
-    full = {"RotationCenter": (0.25, 0.5, 0.75),
-            "RotationAngle": (0.0, 0.0, 0.0),
-            "Translation": (0.0, 0.0, 3.0)}
-    conns = [ConnSpec("full", "Zone 2", *ranges, periodic=full),
-             ConnSpec("part", "Zone 2", *ranges,
-                      periodic={"Translation": (0.0, 0.0, 3.0)}),
-             ConnSpec("bare", "Zone 2", *ranges, periodic={}),
-             ConnSpec("plain", "Zone 2", *ranges)]
-    path = tmp_path / "periodic.cgns"
+CROSS_SEAM = ("Zone 1/cut 带 Periodic_t，是跨块的周期接缝；不支持，周期要留在同一个块内"
+              "（BCSymmetryPolar 同轴正负成对，或同块的 1to1 自连接）")
+SELF_WITH_PERIODIC = ("Zone 1/self 是同块自连接却带 Periodic_t；"
+                      "块内周期直接写 1to1 自连接，不带 Periodic_t")
+PERIODIC_RANGES = (((6, 1, 1), (6, 4, 3)), ((1, 1, 1), (1, 4, 3)))
+TRANSLATION = {"Translation": (0.0, 0.0, 3.0)}
+
+
+def test_periodic_connection_is_rejected_by_the_reader(tmp_path):
+    """带 ``Periodic_t`` 的连接读取器就拒，消息点名那条连接：跨块的说它是周期接缝，
+    同块自连接的说块内周期不带它。"""
+    path = tmp_path / "cross.cgns"
     build_multizone(path, [
-        block("Zone 1", 6, 4, 3, connections=conns), block("Zone 2", 5, 4, 3)])
-    full_conn, part, bare, plain = mesh_cgns.read_cgns_zones(path)[0].connections
-    assert full_conn.periodic is not None
-    np.testing.assert_array_equal(full_conn.periodic.rotation_center, [0.25, 0.5, 0.75])
-    np.testing.assert_array_equal(full_conn.periodic.rotation_angle, [0.0, 0.0, 0.0])
-    np.testing.assert_array_equal(full_conn.periodic.translation, [0.0, 0.0, 3.0])
-    assert part.periodic is not None
-    np.testing.assert_array_equal(part.periodic.translation, [0.0, 0.0, 3.0])
-    assert part.periodic.rotation_center is None
-    assert part.periodic.rotation_angle is None
-    assert bare.periodic is not None
-    assert bare.periodic == mesh_cgns.CgnsPeriodic(None, None, None)
-    assert plain.periodic is None
+        block("Zone 1", 6, 4, 3, connections=[
+            ConnSpec("cut", "Zone 2", *PERIODIC_RANGES, periodic=TRANSLATION)]),
+        block("Zone 2", 5, 4, 3)])
+    with pytest.raises(CgnsError) as info:
+        mesh_cgns.read_cgns_zones(path)
+    assert str(info.value) == CROSS_SEAM
+    path = tmp_path / "self.cgns"
+    build_multizone(path, [
+        block("Zone 1", 6, 4, 3, connections=[
+            ConnSpec("self", "Zone 1", *PERIODIC_RANGES, periodic=TRANSLATION)])])
+    with pytest.raises(CgnsError) as info:
+        mesh_cgns.read_cgns_zones(path)
+    assert str(info.value) == SELF_WITH_PERIODIC
+
+
+def test_periodic_node_is_recognized_by_its_label_wherever_it_hangs(tmp_path):
+    """节点按 label 认，不按名字：``Periodic_t`` 不在标准位置（直接挂在连接下）、
+    名字也不叫 Periodic 的，照样拒。"""
+    path = tmp_path / "direct.cgns"
+    build_multizone(path, [
+        block("Zone 1", 6, 4, 3, connections=[ConnSpec("cut", "Zone 2", *PERIODIC_RANGES)]),
+        block("Zone 2", 5, 4, 3)])
+    with h5py.File(path, "a") as f:
+        node = f["Base/Zone 1/ZoneGridConnectivity/cut"]
+        node.create_group("shift").attrs["label"] = np.bytes_("Periodic_t")
+    with pytest.raises(CgnsError) as info:
+        mesh_cgns.read_cgns_zones(path)
+    assert str(info.value) == CROSS_SEAM
+
+
+def test_containers_are_found_by_type_not_by_name(tmp_path):
+    """边条和连接的容器按类型找，不看名字（CGNS 允许 ZoneGridConnectivity_t 不止一个、
+    名字不固定）：容器改了名、连接分在两个容器里，照样都读到；藏在改名容器里的周期连接
+    照样拒（sol 第 5 轮）。"""
+    left, right = _two_blocks()
+    self_pair = (ConnSpec("self k-", "Zone 1", ((1, 1, 1), (6, 5, 1)), ((1, 1, 4), (6, 5, 4))),
+                 ConnSpec("self k+", "Zone 1", ((1, 1, 4), (6, 5, 4)), ((1, 1, 1), (6, 5, 1))))
+    path = tmp_path / "renamed.cgns"
+    build_multizone(path, [replace(left, connections=left.connections + self_pair), right])
+    with h5py.File(path, "a") as f:
+        zone = f["Base/Zone 1"]
+        zone.move("ZoneBC", "BCs")                       # 改名，类型标记还在
+        zone.move("ZoneGridConnectivity", "Connectivity1")
+        second = zone.create_group("Connectivity2")
+        second.attrs["label"] = np.bytes_("ZoneGridConnectivity_t")
+        zone.move("Connectivity1/self k+", "Connectivity2/self k+")
+    zone, _ = mesh_cgns.read_cgns_zones(path)
+    assert [bc.name for bc in zone.bcs] == ["Jlo"]
+    assert [conn.name for conn in zone.connections] == ["cut", "self k-", "self k+"]
+
+    periodic = [replace(left, connections=(
+        replace(left.connections[0], periodic=TRANSLATION),)), right]
+    path = tmp_path / "periodic-renamed.cgns"
+    build_multizone(path, periodic)
+    with h5py.File(path, "a") as f:
+        f["Base/Zone 1"].move("ZoneGridConnectivity", "Connectivity1")
+    with pytest.raises(CgnsError) as info:
+        mesh_cgns.read_cgns_zones(path)
+    assert str(info.value) == CROSS_SEAM
 
 
 def test_connection_without_transform_node_reads_identity(tmp_path):
@@ -322,11 +371,7 @@ def _zero_based(rng):
 
 def test_writer_round_trip_is_bitwise(tmp_path):
     conns = [ConnSpec("cut", "Zone 2", ((6, 1, 1), (6, 5, 4)),
-                      ((1, 1, 1), (1, 4, 3))),
-             ConnSpec("seam", "Zone 2", ((1, 1, 4), (6, 5, 4)),
-                      ((1, 1, 1), (5, 4, 1)),
-                      periodic={"RotationAngle": (0.0, 0.0, 0.0),
-                                "Translation": (0.0, 0.0, 3.0)})]
+                      ((1, 1, 1), (1, 4, 3)))]
     zones = [
         block("Zone 1", 6, 5, 4, bcs=[
             ("Jlo", "BCWall", ((1, 1, 1), (6, 1, 4))),
@@ -351,8 +396,3 @@ def test_writer_round_trip_is_bitwise(tmp_path):
             (c.name, c.donor, _zero_based(c.point_range),
              _zero_based(c.point_range_donor), (1, 2, 3))
             for c in spec.connections]
-    seam = read[0].connections[1].periodic
-    np.testing.assert_array_equal(seam.translation, [0.0, 0.0, 3.0])
-    np.testing.assert_array_equal(seam.rotation_angle, [0.0, 0.0, 0.0])
-    assert seam.rotation_center is None
-    assert read[0].connections[0].periodic is None

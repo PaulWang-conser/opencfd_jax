@@ -11,7 +11,7 @@
      写的检查点只核对了算例名和 N，其余提示没核对；
   5. 多块的检查点给单块运行、检查点坏了、场放不进这一次的内区，都报一行初始化错误；
   6. JSON 的 ``time.restart`` 相对路径按 JSON 所在目录解析；文件不存在在配置阶段报错；
-  7. 多块续算（U4）：粘性 CD8 的 t3、per3 和关闭粘性的 x2，续算那一步的各阶段量与不中断的
+  7. 多块续算（U4）：粘性 CD8 的 t3、box27 和关闭粘性的 x2，续算那一步的各阶段量与不中断的
      第二步在阈值内一致；正式入口“跑一步再续一步”；拦住块数、名字、尺寸的改变；单块的
      检查点给多块运行、坏文件，都报初始化错误。
 
@@ -480,7 +480,8 @@ def _multiblock_second_step(name, viscous, tmp_path):
     """不中断的第二步，与从检查点续出来的第二步。续算的起点走正式的恢复函数
     ``multiblock._restart``：读盘、核对网格、各块以自己的 cons0 为底换内区。"""
     preset = step7.preset(name)
-    built, params = preset.built, step7.reference().case["params"]
+    state = step7.box_reference() if name == "box27" else step7.reference()
+    built, params = preset.built, state.case["params"]
     kernels = multiblock.compile_blocks(
         built, preset.scale, multiblock.CD_ORDER["CD8"] if viscous else None)
     one = multiblock.solve_step(kernels, preset.initial, DT)
@@ -492,9 +493,9 @@ def _multiblock_second_step(name, viscous, tmp_path):
     return built, plain, multiblock.solve_step(kernels, start, DT)
 
 
-@pytest.mark.parametrize("name", ["t3", "per3"])
+@pytest.mark.parametrize("name", ["t3", "box27"])
 def test_multiblock_restart_step_matches_the_uninterrupted_stages(tmp_path, name):
-    """粘性 CD8 的 t3、per3：续算那一步各块内区的三个阶段右端项、粘性分项、准备态、q1、
+    """粘性 CD8 的 t3、box27：续算那一步各块内区的三个阶段右端项、粘性分项、准备态、q1、
     q2、末态，与不中断的第二步在阈值内一致。只比内区。"""
     built, plain, again = _multiblock_second_step(name, True, tmp_path)
     _compare_stages(built, plain, again, name, viscous=True)

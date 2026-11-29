@@ -5,10 +5,10 @@
     放系统临时目录），``sidecar`` 读旁记，``topology`` 读入并做拓扑校验，
     ``blocks`` 装配各块，``kernels`` 编求解函数；``reassemble`` 按旁记把各块拼回
     全局，``split_field`` 反过来把全局的场切给各块；
-  - 等价的单块：``reference`` 和 ``periodic_reference`` 是单块参考，``external_flow_args``
+  - 等价的单块：``reference`` 和 ``box_reference`` 是单块参考，``external_flow_args``
     和 ``run_args`` 给运行参数，``formal_step`` 和 ``formal_trace`` 走正式入口；
     ``acceptance_state`` 是验收初场，``compare`` 按阈值比较（阈值见 ``RTOL``）；
-  - 合成小网格的构造（``block``、``two_blocks``、``seam_blocks``、``t_blocks``），以及
+  - 合成小网格的构造（``block``、``two_blocks``、``t_blocks``），以及
     几个测试共用的小函数（``same_bits``、``with_record``、``interiors``）。
 
 合成网格的三个方向间距不同（i 向 1、j 向 2、k 向 3），每个块又是均匀的长
@@ -151,9 +151,11 @@ def external_flow_args(mesh) -> argparse.Namespace:
 
 
 def run_args(preset: str, **changes) -> argparse.Namespace:
-    """预设网格的多块运行参数：在 ``external_flow_args`` 上给出参考尺度，再按需要改几项。"""
+    """预设网格的多块运行参数：在 ``external_flow_args`` 上给出参考尺度（plate 一族和
+    box27 各按自己等价单块的顶点数），再按需要改几项。"""
     base = vars(external_flow_args(mesh_path(preset)))
-    return argparse.Namespace(**{**base, "flux_scale": FLUX_SCALE, **changes})
+    scale = BOX_SCALE if preset == "box27" else FLUX_SCALE
+    return argparse.Namespace(**{**base, "flux_scale": scale, **changes})
 
 
 def reference():
@@ -164,22 +166,29 @@ def reference():
     return _BUILT["single"]
 
 
-def periodic_reference():
-    """per3 的等价单块：25×25×25 的全周期立方体，直接补坐标、算度量。"""
-    if "periodic" not in _BUILT:
-        from types import SimpleNamespace
-        from Grid.split_cgns import periodic_source
-        from opencfd_jax.src import mesh
-        zone = periodic_source()
-        coords = {key: mesh.pad_coords(value, periodic=(True, True, True))
-                  for key, value in zone.coords.items()}
-        metrics = mesh.compute_metrics_from_coords(
-            coords, (1.0, 1.0, 1.0), 6, jac_bound=(1, 1, 1),
-            periodic=(True, True, True))
-        _BUILT["periodic"] = SimpleNamespace(
-            coords=coords, vertex_size=zone.vertex_size,
-            metrics={key: np.asarray(value) for key, value in metrics.items()})
-    return _BUILT["periodic"]
+def box_single() -> Path:
+    """box27 的等价单块网格文件：25×25×25 的立方体写成六个面全是 ``BCFarfield`` 的单 zone。"""
+    if "box-single" not in _BUILT:
+        from Grid.make_cgns_fixture import ZoneSpec, build_multizone
+        from Grid.split_cgns import box_source
+        source = box_source()
+        path = MESH_DIR / "box27-single.cgns"
+        if not path.exists():
+            MESH_DIR.mkdir(parents=True, exist_ok=True)
+            bcs = tuple((bc.name, bc.bc_type,
+                         tuple(tuple(v + 1 for v in end) for end in bc.point_range))
+                        for bc in source.bcs)        # 写文件用 1-based 闭区间
+            build_multizone(path, [ZoneSpec(name="Zone 1", coords=source.coords, bcs=bcs)])
+        _BUILT["box-single"] = path
+    return _BUILT["box-single"]
+
+
+def box_reference():
+    """box27 的等价单块，走正式入口的装配（同 ``reference``：无粘、WENO7）。"""
+    if "box" not in _BUILT:
+        from opencfd_jax.src import init
+        _BUILT["box"] = init.prepare(external_flow_args(box_single()))
+    return _BUILT["box"]
 
 
 def blocks(preset: str):
@@ -193,6 +202,7 @@ def blocks(preset: str):
 
 
 FLUX_SCALE = (1521.0, 3861.0, 3861.0)      # plate 100×40×40 的全局参考尺度
+BOX_SCALE = (576.0, 576.0, 576.0)          # box27 的立方体 25×25×25 的全局参考尺度
 DOMAIN = (10.0, 4.0, 3.0)                  # plate 的物理域：x、y、z 的长度
 
 
@@ -366,11 +376,11 @@ def outer_bcs(ni, nj, nk, low=None, high=None,
     return tuple(bcs)
 
 
-def cut_pair(a, b, recv, give, name="cut", transform=None, periodic=None):
+def cut_pair(a, b, recv, give, name="cut", transform=None):
     """``a`` 的范围 ``recv`` 接 ``b`` 的范围 ``give``，返回两条互逆的方向记录
     （给 ``a`` 的在前）。范围是 1-based 闭区间。"""
-    return (ConnSpec(name, b.name, recv, give, transform, periodic),
-            ConnSpec(name, a.name, give, recv, transform, periodic))
+    return (ConnSpec(name, b.name, recv, give, transform),
+            ConnSpec(name, a.name, give, recv, transform))
 
 
 WHOLE = ((1, 1, 1), (1, 7, 7))        # 8×7×7 的块在 i−、i+ 上的整面
@@ -386,25 +396,6 @@ def two_blocks():
                     connections=(to_right,)),
             replace(right, bcs=outer_bcs(8, 7, 7, high=("Ihi", "BCOutflow")),
                     connections=(to_left,))]
-
-
-def seam_blocks():
-    """两块 8×7×7：中间一条普通切口，外侧的两个 i 面是跨块的周期接缝，平移 14。"""
-    left = block("Zone 1", 8, 7, 7)
-    right = block("Zone 2", 8, 7, 7, origin=(7.0, 0.0, 0.0))
-    to_right, to_left = cut_pair(left, right, OUTER, WHOLE)
-    periodic = {"RotationCenter": (0.0, 0.0, 0.0),
-                "RotationAngle": (0.0, 0.0, 0.0)}
-    return [
-        replace(left, bcs=outer_bcs(8, 7, 7), connections=(
-            to_right,
-            ConnSpec("seam", "Zone 2", WHOLE, OUTER,
-                     periodic=dict(periodic, Translation=(14.0, 0.0, 0.0))))),
-        replace(right, bcs=outer_bcs(8, 7, 7), connections=(
-            to_left,
-            ConnSpec("seam", "Zone 1", OUTER, WHOLE,
-                     periodic=dict(periodic, Translation=(-14.0, 0.0, 0.0))))),
-    ]
 
 
 def t_blocks():

@@ -1,8 +1,8 @@
 """第七步的 Ev 交换（U2）。
 
 锁六件事：
-  1. Ev 按第六步的交换表搬，12 个平面一起搬：普通切口和周期接缝的四种取法逐层核对，
-     T 形的两段各取自己的供体；
+  1. Ev 按第六步的交换表搬，12 个平面一起搬：普通切口的两种取法逐层核对，T 形的
+     两段各取自己的供体；
   2. 表的先后不影响 Ev 的交换结果；jit 路径与急切路径逐位相同；
   3. 写进接收槽的 Ev 与供体内区对应点逐位相同，内区不动，表以外的鬼胞不动；
   4. 关闭、CD6、CD8 三种编译结果互不串用；
@@ -15,9 +15,8 @@ Ev 数组的轴序是 (平面, k, j, i)。平面的排法见 ``viscous.viscous_f
 三个计算方向各四个，依次是三个动量方向的粘性通量和能量通量。合成小网格见
 ``step7_support.SYNTHETIC``。
 
-第 5 条的抽样存在 ``experiment/step7_inviscid_samples.npz``：五个验收网格从验收初场出发
-跑两步，取三个阶段的右端项、q1、q2 和两步的末态；全周期的 per3 只跑一步，取第一步的
-右端项、q1 和末态。各块含鬼胞的数组展平后每隔 ``STRIDE`` 个取一个。本文件既负责算这些
+第 5 条的抽样存在 ``experiment/step7_inviscid_samples.npz``：三个验收网格从验收初场
+出发跑两步，取三个阶段的右端项、q1、q2 和两步的末态。各块含鬼胞的数组展平后每隔 ``STRIDE`` 个取一个。本文件既负责算这些
 抽样，也负责核对。
 """
 
@@ -45,9 +44,8 @@ import step7_support as step7  # noqa: E402
 DT = 1e-4
 SAMPLES = REPO / "experiment" / "step7_inviscid_samples.npz"
 STRIDE = 379                 # 抽样间隔
-PRESETS = ("x2", "y2", "z2", "xyz8", "t3")
+PRESETS = ("x2", "y2", "t3")
 FIELDS = ("du0", "du1", "du2", "q1", "q2", "final1", "final2")
-PERIODIC_FIELDS = ("du0", "q1", "final1")
 pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
 
 _same = support.same_bits
@@ -79,21 +77,17 @@ def _swap(built, fluxes):
             multiblock.exchange(built.tables, fluxes).items()}
 
 
-def test_twelve_planes_follow_the_four_mappings():
-    built = step7.synthetic("seam")             # 两块 8×7×7：中间切口，外侧周期接缝
+def test_twelve_planes_follow_the_two_mappings_of_a_cut():
+    built = step7.synthetic("two")              # 两块 8×7×7：中间一条普通切口
     after = _swap(built, _fluxes(built))
     one, two = after["Zone 1"], after["Zone 2"]    # 内区 k、j 是 4..10，i 是 4..11
     planes = np.arange(12)[:, None, None]
     k, j = np.meshgrid(np.arange(7), np.arange(7), indexing="ij")
     for r in range(1, 5):
-        # 普通切口：接收块的低侧面接供体的高侧面，取 n-1-r
+        # 接收块的低侧面接供体的高侧面，取 n-1-r
         assert np.array_equal(two[:, 4:11, 4:11, 4 - r], _code(0, planes, 7 - r, j, k)), r
-        # 普通切口：接收块的高侧面接供体的低侧面，取 r
+        # 接收块的高侧面接供体的低侧面，取 r
         assert np.array_equal(one[:, 4:11, 4:11, 11 + r], _code(1, planes, r, j, k)), r
-        # 周期接缝：接收块的低侧面接供体的高侧面，取 n-r
-        assert np.array_equal(one[:, 4:11, 4:11, 4 - r], _code(1, planes, 8 - r, j, k)), r
-        # 周期接缝：接收块的高侧面接供体的低侧面，取 r-1
-        assert np.array_equal(two[:, 4:11, 4:11, 11 + r], _code(0, planes, r - 1, j, k)), r
 
 
 def test_each_segment_of_a_split_face_brings_its_own_donor():
@@ -176,24 +170,24 @@ def _pick(value):
 
 
 def _samples(preset):
-    """粘性关闭时求解函数的输出抽样。per3 只取第一步的量，就只跑一步。
+    """粘性关闭时求解函数的输出抽样：从验收初场跑两步。
 
     返回 ({字段/块名: 抽样}, 算出它们的设备)。设备在取回主机以前看。
     """
     item = step7.preset(preset)
     kernels = multiblock.compile_blocks(item.built, item.scale)
-    traces = multiblock.solve(kernels, DT, 1 if preset == "per3" else 2, initial=item.initial)
+    traces = multiblock.solve(kernels, DT, 2, initial=item.initial)
     on = support.computed_on(next(iter(traces[0].final.values())))
     whole = {"du0": traces[0].du[0], "du1": traces[0].du[1], "du2": traces[0].du[2],
              "q1": traces[0].q1, "q2": traces[0].q2, "final1": traces[0].final}
     if len(traces) > 1:
         whole["final2"] = traces[1].final
-    fields = PERIODIC_FIELDS if preset == "per3" else FIELDS
+    fields = FIELDS
     return {f"{preset}/{field}/{name}": _pick(value)
             for field in fields for name, value in whole[field].items()}, on
 
 
-@pytest.mark.parametrize("preset", (*PRESETS, "per3"))
+@pytest.mark.parametrize("preset", PRESETS)
 def test_viscous_off_matches_the_samples(preset):
     """和 CPU 上存下的抽样比：在 CPU 上算的逐位相同，在 GPU 上算的在验收的阈值内。"""
     with np.load(SAMPLES) as data:

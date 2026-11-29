@@ -1,4 +1,4 @@
-"""第七步的第一层验收：五个验收网格打开粘性，与等价单块逐阶段一致（U6）。
+"""第七步的第一层验收：三个验收网格打开粘性，与等价单块逐阶段一致（U6）。
 
 两边都用验收初场，都打开粘性，各跑两个整步。粘性导数的阶数 CD8、CD6 各验一遍（CD6 是
 补尾巴 C1 加的）。单块走正式入口的装配，每个阶段的粘性分项用 ``viscous_rhs`` 在同一阶段
@@ -93,7 +93,7 @@ def _chain(vis_order):
 
 
 def _runs(vis_order):
-    """五个验收网格各自两个整步的记录。起点是验收初场按旁记切给各块。"""
+    """三个验收网格各自两个整步的记录。起点是验收初场按旁记切给各块。"""
     if vis_order not in _solved:
         _solved[vis_order] = {
             preset: multiblock.solve(_kernels(preset, vis_order), DT, STEPS,
@@ -102,7 +102,7 @@ def _runs(vis_order):
     return _solved[vis_order]
 
 
-# ---- 五个网格逐阶段对照 ----
+# ---- 三个网格逐阶段对照 ----
 
 @pytest.mark.parametrize("vis_order", ORDERS)
 @pytest.mark.parametrize("preset", PRESETS)

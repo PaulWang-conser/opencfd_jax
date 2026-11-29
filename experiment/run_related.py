@@ -1,0 +1,86 @@
+"""按主题只跑一组测试。平时用它；全量两遍（CPU、GPU）留到一批改动做完、送审或提交以前跑。
+
+用法（仓库根目录 opencfd_jax/ 下）：
+    python experiment/run_related.py                   # 列出各组和它们含的测试文件数
+    python experiment/run_related.py reader            # 跑一组
+    python experiment/run_related.py reader config     # 跑几组
+    python experiment/run_related.py all               # 全量（CPU，约 20 分钟）
+    python experiment/run_related.py library -x -k dict    # 其余参数原样转给 pytest
+
+组按主题分，每个测试文件只属于一个组：
+
+  reader      读 CGNS、拓扑校验、切网格和拼整块的工具（mesh_cgns.py、multiblock.py 的
+              build_topology、Grid/ 下的工具）。不跑求解器，最快。
+  config      配置解析、命令行入口和报错（runtime_config.py、main.py 的参数部分）。
+  library     import oj 的 load、run、steps，边界函数和特殊边界脚本（library.py、oj.py）。
+              含 jisen 的五块网格。
+  multiblock  多块求解：装配、交换、粘性、存盘续算、其他格式和精度（multiblock.py）。
+  single      单块路径：网格、边界、格式、粘性、内置算例，含 tests/ 下的早期测试。
+
+改了谁都用的模块（config.py、errors.py、boundary.py、main.py 的推进部分），或者拿不准
+属于哪一组时，跑 all。新加测试文件要归到一组里，有测试盯着（test_run_related.py）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+TOPICS = ("reader", "config", "library", "multiblock", "single")
+
+
+def _experiment(stems: str) -> list[str]:
+    """experiment 下的测试文件；``stems`` 是去掉 test_ 前缀和 .py 后缀的名字，空格分开。"""
+    return [f"experiment/test_{stem}.py" for stem in stems.split()]
+
+
+GROUPS = {
+    "reader": _experiment("step4_cgns_reader step4_cgns_adapter step6_reader step6_topology "
+                          "step6_meshes assemble_single freestream_inlet"),
+    "config": _experiment("step3_config step3_5_axes step8_config tails_a case_spec cfl_report "
+                          "run_related"),
+    "library": _experiment("library specificboundary multiblock_real"),
+    "multiblock": _experiment("step6_blocks step6_config step6_exchange step6_run step6_acceptance "
+                              "step7_config step7_exchange step7_linear step7_step step7_acceptance "
+                              "step8_format step8_restart outlet_ghost multiblock_schemes"),
+    "single": _experiment("step1_mesh step2_boundary external_flow metrics_goldstandard "
+                          "nonreflecting_outlet step4_cgns_run step4n_farfield step4p_halo_contract "
+                          "step49_frozen step49_plate check_step0 step6_baseline step7_baseline "
+                          "step7_split tails_e")
+              + sorted(f"tests/{path.name}" for path in (REPO / "tests").glob("test_*.py")),
+}
+GROUPS["all"] = [name for topic in TOPICS for name in GROUPS[topic]]
+
+
+def every() -> list[str]:
+    """仓库里现有的全部测试文件（相对仓库根目录），experiment 的在前。"""
+    return [f"{folder}/{path.name}" for folder in ("experiment", "tests")
+            for path in sorted((REPO / folder).glob("test_*.py"))]
+
+
+def main(argv=None) -> int:
+    """命令行入口；返回 pytest 的退出码。"""
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("groups", nargs="*", default=[],
+                        help="组名（reader、config、library、multiblock、single、all）；不给就只列出来")
+    args, passthrough = parser.parse_known_args(argv)
+    unknown = [name for name in args.groups if name not in GROUPS]
+    if unknown:
+        parser.error(f"没有这些组：{unknown}；有的是 {', '.join(GROUPS)}")
+    if not args.groups:
+        for name, files in GROUPS.items():
+            print(f"{name:10s} {len(files):2d} 个测试文件")
+        return 0
+    chosen = []
+    for name in args.groups:
+        chosen += [file for file in GROUPS[name] if file not in chosen]
+    files = [file for file in chosen if (REPO / file).exists()]      # tests/ 只在本地
+    print(f"{len(files)} 个测试文件：{' '.join(args.groups)}")
+    return subprocess.run([sys.executable, "-m", "pytest", "-q", *files, *passthrough], cwd=REPO).returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

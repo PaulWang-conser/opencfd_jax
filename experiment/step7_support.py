@@ -4,12 +4,12 @@
 这里直接用它们。第七步多出来的部分放在这里：
 
   - 打开粘性的配置和单块参考：``viscous_args``；``reference`` 是验收网格的源，
-    ``periodic_reference`` 是 per3 的等价单块；``viscous_stage`` 算单块一个阶段的粘性分项；
+    ``box_reference`` 是 box27 的等价单块；``viscous_stage`` 算单块一个阶段的粘性分项；
   - 起点状态和初场：``acceptance_on``、``acceptance_start``、``states_from_field``，
-    ``preset`` 把一个验收网格（或 per3）的块、参考尺度、起点放在一起；
+    ``preset`` 把一个验收网格（或 box27）的块、参考尺度、起点放在一起；
   - 含鬼胞数组上的掩码：``outside``、``corner``、``face_ghost``、``received``。判断块角的
     鬼胞有没有被读到、接口交换写到了哪里时用；
-  - 五个合成小网格（``SYNTHETIC``、``synthetic``）和它们各自的等价单块（``single``），
+  - 四个合成小网格（``SYNTHETIC``、``synthetic``）和它们各自的等价单块（``single``），
     线性场和常数来流（``linear_field``、``free_stream``），把各块拼回等价单块用的旁记
     （``windows``）和接口邻域（``near_interfaces``）；
   - “故意不换 Ev”用的交换函数（``exchange_without_ev``）。
@@ -34,8 +34,8 @@ from opencfd_jax.src.mesh import COORD_KEYS as COORDS  # noqa: E402
 
 _BUILT: dict = {}            # 缓存：打开粘性的单块参考、各预设的块和起点、合成网格的文件
 
-PERIODIC_SCALE = (576.0, 576.0, 576.0)      # per3 的等价单块是 25×25×25
-PERIODIC_DOMAIN = (24.0, 48.0, 72.0)        # 它的边长：25 个顶点，间距 (1, 2, 3)
+BOX_SCALE = support.BOX_SCALE               # box27 的等价单块是 25×25×25
+BOX_DOMAIN = (24.0, 48.0, 72.0)            # 它的名义边长：验收初场的波长尺度
 
 
 # ---- 打开粘性的单块 ----
@@ -58,26 +58,12 @@ def reference(vis_order: str = "CD8"):
     return _BUILT[("viscous", vis_order)]
 
 
-def periodic_reference(vis_order: str = "CD8"):
-    """per3 的等价单块，粘性打开：25×25×25 的全周期立方体，走正式入口的装配。
-
-    把立方体写成六个面全是 ``BCSymmetryPolar`` 的单 zone，与第六步的同名测试做法相同。
-    """
-    if ("periodic", vis_order) not in _BUILT:
-        from Grid.split_cgns import periodic_source
+def box_reference(vis_order: str = "CD8"):
+    """box27 的等价单块，粘性打开：25×25×25 的全远场立方体，走正式入口的装配。"""
+    if ("box", vis_order) not in _BUILT:
         from opencfd_jax.src import init
-        source = periodic_source()
-        n, = set(source.vertex_size)
-        bcs = []
-        for axis, letter in enumerate("IJK"):
-            for sign in ("lo", "hi"):
-                lo, hi = [1, 1, 1], [n, n, n]
-                lo[axis] = hi[axis] = 1 if sign == "lo" else n
-                bcs.append((f"{letter}{sign}", "BCSymmetryPolar", (tuple(lo), tuple(hi))))
-        path = _written(support.MESH_DIR / "step7-periodic.cgns", [
-            _zone("Zone 1", source.coords, bcs)])
-        _BUILT[("periodic", vis_order)] = init.prepare(viscous_args(path, vis_order))
-    return _BUILT[("periodic", vis_order)]
+        _BUILT[("box", vis_order)] = init.prepare(viscous_args(support.box_single(), vis_order))
+    return _BUILT[("box", vis_order)]
 
 
 def viscous_stage(state, prepared):
@@ -137,17 +123,17 @@ def acceptance_start(preset: str) -> dict:
 
 
 def preset(name: str):
-    """验收网格（或 per3）的三样东西：装配好的块 ``built``、参考尺度 ``scale``、从验收
+    """验收网格（或 box27）的三样东西：装配好的块 ``built``、参考尺度 ``scale``、从验收
     初场出发的起点 ``initial``。每个预设只做一次。
 
-    per3 是全周期的立方体，没有 plate 那样的源网格：参考尺度取 25×25×25 的等价单块，
+    box27 是全远场的立方体，没有 plate 那样的源网格：参考尺度取 25×25×25 的等价单块，
     初场按各块自己的坐标取。
     """
     if ("preset", name) not in _BUILT:
         built = support.blocks(name)
-        if name == "per3":
-            scale, initial = PERIODIC_SCALE, states_from_field(
-                built, acceptance_on(PERIODIC_DOMAIN))
+        if name == "box27":
+            scale, initial = BOX_SCALE, states_from_field(
+                built, acceptance_on(BOX_DOMAIN))
         else:
             scale, initial = support.FLUX_SCALE, acceptance_start(name)
         _BUILT[("preset", name)] = SimpleNamespace(built=built, scale=scale, initial=initial)
@@ -199,15 +185,13 @@ def received(built, name: str, face: str | None = None) -> np.ndarray:
     return out
 
 
-# ---- 五个合成小网格和它们的等价单块 ----
+# ---- 四个合成小网格和它们的等价单块 ----
 
 # 标识 → (显示名, 各块的构造, 等价单块的顶点数 (Ni, Nj, Nk), 外表面的 i−、i+ 两面)。
 # 最后一项是 None 的两个网格六面全是远场；其余的外表面是 j− 壁面、j+ 远场、k± 块内周期。
 SYNTHETIC = {
     "two": ("两块切口", support.two_blocks, (15, 7, 7),
             (("Ilo", "BCInflow"), ("Ihi", "BCOutflow"))),
-    "seam": ("周期接缝", support.seam_blocks, (15, 7, 7),
-             (("Ilo", "BCSymmetryPolar"), ("Ihi", "BCSymmetryPolar"))),
     "tee": ("T 形", support.t_blocks, (15, 13, 7),
             (("Ilo", "BCInflow"), ("Ihi", "BCOutflow"))),
     "stair": ("阶梯", support.stair_blocks, (13, 13, 13), None),

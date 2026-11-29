@@ -2,8 +2,7 @@
 
 锁五件事：
   1. 常数场的接口鬼胞从供体的内区取来，表以外的鬼胞不动；线性场的界面导数与单块一致；
-  2. 四种取法逐层核对：普通切口接低侧供体、接高侧供体，周期接缝接低侧供体、接高侧
-     供体；部分面的两段各取到自己的供体；两侧一同倒写的连接与正写相同；
+  2. 切口的两种取法逐层核对：接低侧供体、接高侧供体；部分面的两段各取到自己的供体；两侧一同倒写的连接与正写相同；
   3. 接口段的遍历顺序不影响结果，逐位相同；
   4. T 形共线处只有拥有者写入；审计导出两个候选，第一步时逐位相同；
   5. 交换不改动任何内区的值，棱角处的鬼胞也不动；
@@ -35,7 +34,7 @@ for path in (REPO, REPO / "experiment"):
 
 import step6_support as support  # noqa: E402
 import step7_support as step7  # noqa: E402
-from step6_support import (seam_blocks, stair_blocks, strip_blocks, t_blocks,  # noqa: E402
+from step6_support import (stair_blocks, strip_blocks, t_blocks,  # noqa: E402
                            two_blocks)
 
 COORDS = support.COORDS
@@ -145,23 +144,19 @@ def test_linear_field_keeps_the_single_block_derivative_across_a_cut():
     np.testing.assert_allclose(block[window], single[window], rtol=1e-12, atol=1e-12)
 
 
-# ---- 2. 四种取法、部分面、两侧倒写 ----
+# ---- 2. 切口的取法、部分面、两侧倒写 ----
 
-def test_four_mappings_on_cuts_and_seams(tmp_path):
-    built = _build(tmp_path, seam_blocks())        # 两块 8×7×7：中间切口，外侧周期接缝
+def test_two_mappings_on_a_cut(tmp_path):
+    built = _build(tmp_path, two_blocks())         # 两块 8×7×7：中间一条普通切口
     assert [block.name for block in built.blocks] == ["Zone 1", "Zone 2"]
     after = _swap(built, _states(built))
     one, two = after["Zone 1"], after["Zone 2"]    # 内区 k、j 是 4..10，i 是 4..11
     k, j = np.meshgrid(np.arange(7), np.arange(7), indexing="ij")
     for r in range(1, 5):
-        # 普通切口：接收块的低侧面接供体的高侧面，取 n-1-r
+        # 接收块的低侧面接供体的高侧面，取 n-1-r
         assert np.array_equal(two[4:11, 4:11, 4 - r], _code(0, 7 - r, j, k)), r
-        # 普通切口：接收块的高侧面接供体的低侧面，取 r
+        # 接收块的高侧面接供体的低侧面，取 r
         assert np.array_equal(one[4:11, 4:11, 11 + r], _code(1, r, j, k)), r
-        # 周期接缝：接收块的低侧面接供体的高侧面，取 n-r
-        assert np.array_equal(one[4:11, 4:11, 4 - r], _code(1, 8 - r, j, k)), r
-        # 周期接缝：接收块的高侧面接供体的低侧面，取 r-1
-        assert np.array_equal(two[4:11, 4:11, 11 + r], _code(0, r - 1, j, k)), r
 
 
 def test_partial_face_segments_read_their_own_donor(tmp_path):
@@ -290,8 +285,8 @@ def _assert_one_writer(top, built):
         assert np.array_equal(np.unique(slots, axis=1), np.unique(wanted, axis=1)), (name, side)
 
 
-MESHES = [two_blocks(), seam_blocks(), t_blocks(), stair_blocks(), strip_blocks()]
-MESH_NAMES = ["两块切口", "周期接缝", "T 形", "阶梯", "一格宽的条带"]
+MESHES = [two_blocks(), t_blocks(), stair_blocks(), strip_blocks()]
+MESH_NAMES = ["两块切口", "T 形", "阶梯", "一格宽的条带"]
 
 
 def _built(tmp_path, zones):
@@ -329,14 +324,14 @@ def test_independent_check_notices_tables_that_are_missing_or_stray(tmp_path):
     来去两张表都没了、多出一张挂在别的面上的表，都要报出来，而且报的是那个面。
     挂错的面要用物理面（Zone 1 的 j- 是壁面）：挂到另一个接口面上时，这条断言会
     因为那个面上多写了槽才通过，验不到它自己。"""
-    top, built = _built(tmp_path, seam_blocks())     # 两个接口：切口、周期接缝
+    top, built = _built(tmp_path, two_blocks())      # 一个接口：切口，来去两张表
     _assert_one_writer(top, built)
     tables = built.tables
     with pytest.raises(AssertionError, match=r"\[\('Zone 2', 'i-'\)\], \[\]\)"):
-        _assert_one_writer(top, replace(built, tables=(tables[0], *tables[2:])))  # 少了切口的回程
+        _assert_one_writer(top, replace(built, tables=tables[:1]))   # 少了切口的一个方向
     with pytest.raises(AssertionError,
                        match=r"\[\('Zone 1', 'i\+'\), \('Zone 2', 'i-'\)\], \[\]\)"):
-        _assert_one_writer(top, replace(built, tables=tables[2:]))            # 少了整个切口
+        _assert_one_writer(top, replace(built, tables=()))           # 整个接口的表都没了
     stray = replace(tables[0], interface=replace(tables[0].interface, side="j-"))
     with pytest.raises(AssertionError, match=r"\(\[\], \[\('Zone 1', 'j-'\)\]\)"):
         _assert_one_writer(top, replace(built, tables=tables + (stray,)))

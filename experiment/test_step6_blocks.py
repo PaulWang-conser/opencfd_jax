@@ -2,8 +2,8 @@
 
 锁五件事：
   1. 各块内区的十个度量与等价单块在同一全局点的度量逐位相同；
-  2. 接口旁的鬼胞：普通切口旁的坐标是供体从共享层向内的四层、度量是供体的内区
-     度量；周期接缝旁的坐标直接环绕、度量是本端最近内点的值；都与单块逐位相同；
+  2. 接口旁的鬼胞：切口旁的坐标是供体从共享层向内的四层、度量是供体的内区度量，
+     都与单块逐位相同；
   3. 物理面旁的坐标和度量鬼胞与单块逐位相同，规则按等价单块的轴长选；
   4. 每块的 faces 只含物理面和块内周期面，执行器带着壁温、入口和远场；块的
      ``prepare`` 作用在单块状态的对应区域上，结果与单块逐位相同；
@@ -32,11 +32,11 @@ for path in (REPO, REPO / "experiment"):
     sys.path.insert(0, str(path))
 
 import step6_support as support  # noqa: E402
-from Grid.split_cgns import periodic_source  # noqa: E402
+from Grid.split_cgns import box_source  # noqa: E402
 from opencfd_jax.src.boundary import LAP  # noqa: E402
 
 COORDS = support.COORDS
-PLATE_PRESETS = [preset for preset in support.PRESETS if preset != "per3"]
+PLATE_PRESETS = [preset for preset in support.PRESETS if preset != "box27"]
 pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
 
 
@@ -82,8 +82,8 @@ def single():
 
 
 def _source_coords(preset):
-    if preset == "per3":
-        return periodic_source().coords
+    if preset == "box27":
+        return box_source().coords
     return mesh_cgns.read_cgns_zone(support.SOURCE, validate=False).coords
 
 
@@ -91,7 +91,7 @@ def _source_coords(preset):
 
 @pytest.mark.parametrize("preset", support.PRESETS)
 def test_block_interior_metrics_match_the_single_block_bitwise(preset, single):
-    reference = support.periodic_reference() if preset == "per3" else single[0].desc
+    reference = support.box_reference().desc if preset == "box27" else single[0].desc
     note = support.sidecar(preset)
     for block in support.blocks(preset).blocks:
         for key in METRIC_KEYS:
@@ -117,25 +117,9 @@ def test_cut_ghost_metrics_come_from_the_donor_interior():
     assert not np.array_equal(ghost, np.broadcast_to(last[:, None, :], ghost.shape))
 
 
-def test_seam_ghosts_match_the_single_periodic_end(single):
-    desc, padded = single[0].desc, single[1]
-    low, high = (support.blocks("z2")[name] for name in ("blk-i0j0k0", "blk-i0j0k1"))
-    inside = (slice(4, 44), slice(4, 104))
-    for key in COORDS:                              # 坐标直接环绕
-        _same(low.coords[key][(slice(0, 4),) + inside], padded[key][(slice(0, 4),) + inside], key)
-        _same(high.coords[key][(slice(24, 28),) + inside], padded[key][(slice(44, 48),) + inside], key)
-    for key in METRIC_KEYS:                         # 度量复制本端最近内点的值
-        own = np.asarray(low.metrics[key])
-        _same(own[(slice(0, 4),) + inside], np.broadcast_to(own[(4,) + inside], (4, 40, 100)), key)
-        _same(own[(slice(0, 4),) + inside], np.asarray(desc.metrics[key])[(slice(0, 4),) + inside], key)
-        own = np.asarray(high.metrics[key])
-        _same(own[(slice(24, 28),) + inside], np.broadcast_to(own[(23,) + inside], (4, 40, 100)), key)
-        _same(own[(slice(24, 28),) + inside], np.asarray(desc.metrics[key])[(slice(44, 48),) + inside], key)
-
-
 @pytest.mark.parametrize("preset", support.PRESETS)
 def test_interface_ghost_coordinates_follow_the_mapping(preset):
-    """普通切口旁是供体从共享层向内的四层，周期接缝旁是从端点向内的四层。
+    """切口旁是供体从共享层向内的四层。
 
     期望值直接取自源网格在同一全局下标上的坐标。
     """
@@ -143,7 +127,6 @@ def test_interface_ghost_coordinates_follow_the_mapping(preset):
     source = _source_coords(preset)
     start = {b["name"]: b["start"] for b in note["blocks"]}
     stop = {b["name"]: b["stop"] for b in note["blocks"]}
-    whole = note["global_vertices"]
     for table in built.tables:
         it = table.interface
         axis, low = side_axis(it.side), it.side.endswith("-")
@@ -151,10 +134,7 @@ def test_interface_ghost_coordinates_follow_the_mapping(preset):
         local = [i - LAP, j - LAP, k - LAP]          # 按计算轴 (i, j, k) 的块内下标
         size = stop[it.zone][axis] - start[it.zone][axis]
         r = (LAP - table.slots[2 - axis]) if low else (table.slots[2 - axis] - LAP - size + 1)
-        if it.kind == multiblock.SEAM:
-            depth = whole[axis] - r if low else r - 1
-        else:
-            depth = start[it.zone][axis] - r if low else stop[it.zone][axis] - 1 + r
+        depth = start[it.zone][axis] - r if low else stop[it.zone][axis] - 1 + r
         whole_index = [local[a] + start[it.zone][a] for a in range(3)]
         whole_index[axis] = depth                    # 法向直接给全局下标
         gk, gj, gi = whole_index[2], whole_index[1], whole_index[0]
@@ -221,8 +201,9 @@ def test_block_faces_hold_only_physical_and_in_block_periodic_sides(preset):
             assert face.kind == want
 
 
-def test_center_block_of_the_periodic_mesh_has_no_faces():
-    center = support.blocks("per3")["blk-i1j1k1"]
+def test_center_block_of_the_box_mesh_has_no_faces():
+    """box27 的中心块六面全是切口：没有物理面，边界带全关。"""
+    center = support.blocks("box27")["blk-i1j1k1"]
     assert center.faces == ()
     assert center.execution.mode == "generic" and center.execution.band == (0,) * 6
 

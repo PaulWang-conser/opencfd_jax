@@ -47,7 +47,7 @@ from Grid.split_cgns import _replace  # noqa: E402
 from opencfd_jax.src import mesh_cgns, multiblock  # noqa: E402
 from opencfd_jax.src.axes import SIDES, side_axis  # noqa: E402
 from opencfd_jax.src.mesh import COORD_KEYS  # noqa: E402
-from opencfd_jax.src.multiblock import CUT, PERIODIC_FACE  # noqa: E402
+from opencfd_jax.src.multiblock import PERIODIC_FACE  # noqa: E402
 from opencfd_jax.src.solver import scales_from_sizes  # noqa: E402
 
 DEFAULT_MESH = HERE / "Multi" / "Multiblock.cgns"
@@ -163,9 +163,6 @@ def _check_no_inner_faces(topology, size, boxes) -> None:
 def assemble(zones) -> Assembled:
     """把读进来的各块（:func:`mesh_cgns.read_cgns_zones` 的结果）拼成整块。"""
     topology = multiblock.build_topology(zones)
-    seams = [it.names[0] for it in topology.interfaces if it.kind != CUT]
-    if seams:
-        raise ValueError("有跨块的周期接缝，拼不成整块：" + "、".join(seams))
     size, boxes = _place(zones, topology)
     _check_no_inner_faces(topology, size, boxes)
     owner = np.zeros((size[2], size[1], size[0]), dtype=np.int32)     # 每个顶点由哪块填（序号加一）

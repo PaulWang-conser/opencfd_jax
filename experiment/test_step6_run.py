@@ -23,7 +23,7 @@ config.enable_x64()
 
 import jax.numpy as jnp  # noqa: E402
 
-from opencfd_jax.src import init, io, main, mesh_cgns, multiblock, solver  # noqa: E402
+from opencfd_jax.src import io, main, mesh_cgns, multiblock, solver  # noqa: E402
 from opencfd_jax.src.errors import SetupError  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -32,8 +32,6 @@ for path in (REPO, REPO / "experiment"):
 
 import step6_support as support  # noqa: E402
 import step7_support as step7  # noqa: E402
-from Grid.make_cgns_fixture import ZoneSpec, build_multizone  # noqa: E402
-from Grid.split_cgns import periodic_source  # noqa: E402
 from step6_support import two_blocks  # noqa: E402
 
 DT = 1e-4
@@ -242,28 +240,18 @@ def test_sidecar_that_cannot_be_read_is_an_error(tmp_path):
 
 # ---- 6. 跳过物理准备、入口、注入初场、比较 ----
 
-def test_center_block_skips_prepare_and_matches_a_periodic_single_block(tmp_path):
-    built = support.blocks("per3")
+def test_center_block_skips_prepare_and_matches_a_farfield_single_block():
+    built = support.blocks("box27")
     kernels = multiblock.compile_blocks(built, (576.0, 576.0, 576.0))   # 25×25×25 的等价单块
     center = kernels.names.index("blk-i1j1k1")
     assert kernels.prepare[center] is None and built.blocks[center].faces == ()
-    # 等价单块走正式入口：把 25×25×25 的立方体写成六个面全是 BCSymmetryPolar 的单 zone
-    source = periodic_source()
-    n, = set(source.vertex_size)
-    bcs = []
-    for axis, letter in enumerate("IJK"):
-        for sign in ("lo", "hi"):
-            lo, hi = [1, 1, 1], [n, n, n]
-            lo[axis] = hi[axis] = 1 if sign == "lo" else n
-            bcs.append((f"{letter}{sign}", "BCSymmetryPolar", (tuple(lo), tuple(hi))))
-    path = tmp_path / "periodic.cgns"
-    build_multizone(path, [ZoneSpec(name="Zone 1", coords=source.coords, bcs=bcs)])
-    state = init.prepare(support.external_flow_args(path))
+    # 等价单块走正式入口：support.box_single() 写的 25×25×25 立方体，六个面全是 BCFarfield
+    state = support.box_reference()
     domain = tuple(float(np.max(value)) for value in state.desc.coords.values())
     start = support.with_field(
         state, lambda coords, params: support.acceptance_state(coords, params, domain))
     formal = support.formal_step(state, start, DT)
-    note = support.sidecar("per3")
+    note = support.sidecar("box27")
     initial = support.split_field(built, note, start[state.desc.grid.inner()])
     trace, = multiblock.solve(kernels, DT, 1, initial=initial)
     center_name = kernels.names[center]
@@ -271,7 +259,7 @@ def test_center_block_skips_prepare_and_matches_a_periodic_single_block(tmp_path
     _same(np.asarray(trace.prepared[0][center_name])[inner],
           np.asarray(initial[center_name])[inner])     # 没有物理准备，内区原样
     back = support.reassemble(note, _interiors(built, trace.final))
-    support.compare(formal[state.desc.grid.inner()], back, "per3")
+    support.compare(formal[state.desc.grid.inner()], back, "box27")
 
 
 def test_main_run_chooses_the_path_by_zone_count(tmp_path):

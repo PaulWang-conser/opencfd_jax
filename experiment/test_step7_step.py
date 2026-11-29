@@ -4,16 +4,15 @@
   1. ``_band`` 按定义对照。它选出内区里紧挨某个侧面的几层，后面的对照靠它定位。
   2. 四处注入都到了会被读的位置。守恒量和 Ev 的对照把 NaN 放在接口面内的鬼胞上，
      度量和坐标的对照放在紧挨接口的内区层上；内区紧挨接口的各层出现 NaN。
-  3. 块角的鬼胞不参与内区的粘性右端项。五个合成小网格上，坐标、度量、守恒量、Ev
+  3. 块角的鬼胞不参与内区的粘性右端项。四个合成小网格上，坐标、度量、守恒量、Ev
      四处分别把块角换成 NaN：内区三个阶段的粘性分项逐位不变；坐标那一处，内区的
      度量逐位不变并且有限。
   4. 每个阶段的粘性分项可以从准备之前的阶段态重算：准备、换守恒量、算 Ev、换 Ev、
      求导，逐位相同；q1、q2 是准备之前的值；整步后的末态只做准备和守恒量交换。
-  5. 求解路径里 Ev 按交换表换过：接收槽上的值与供体内区逐位相同；周期接缝两侧取的
-     是对侧内区按周期映射对应的点。
-  6. 普通切口共有的内区点上，两块各自算出的 Ev 在阈值内一致；T 形共线处拥有者的 Ev
+  5. 求解路径里 Ev 按交换表换过：接收槽上的值与供体内区逐位相同。
+  6. 切口共有的内区点上，两块各自算出的 Ev 在阈值内一致；T 形共线处拥有者的 Ev
      与被让掉的候选一致。
-  7. 六个面全是接口的块（per3 的中心块）跳过物理准备，Ev 的鬼胞全靠交换；跑一步，
+  7. 六个面全是接口的块（box27 的中心块）跳过物理准备，Ev 的鬼胞全靠交换；跑一步，
      各阶段的粘性分项、总项和末态与等价的单块在阈值内一致。
   8. 装配时不给等价单块的全局顶点数（没有旁记的网格），短块物理面旁的坐标鬼层按自己的
      轴长选规则；一个整步的结果与给了全局顶点数时逐位相同。
@@ -63,7 +62,7 @@ CENTRAL = ((0, 0), (0, 0), (0, 0))       # 逐侧的标志全 0：边界带也�
 _DERIVED = {"i": ("Aix", "Aiy", "Aiz", "Asx", "Asy", "Asz"),
             "j": ("Akx", "Aky", "Akz", "Asx", "Asy", "Asz"),
             "k": ("Akx", "Aky", "Akz", "Aix", "Aiy", "Aiz")}
-PRESETS = ("x2", "y2", "z2", "xyz8", "t3")
+PRESETS = ("x2", "y2", "t3")
 pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
 
 _same = support.same_bits
@@ -266,7 +265,7 @@ def test_corner_ghosts_are_never_read_by_the_viscous_terms(key):
 
 # ---- 4. 每个阶段从阶段态重算 ----
 
-@pytest.mark.parametrize("preset", (*PRESETS, "per3"))
+@pytest.mark.parametrize("preset", (*PRESETS, "box27"))
 def test_every_stage_can_be_recomputed_from_the_stage_state(preset):
     item = step7.preset(preset)
     built, initial = item.built, item.initial
@@ -309,9 +308,8 @@ def test_every_stage_can_be_recomputed_from_the_stage_state(preset):
 
 # ---- 5. 求解路径里的 Ev 交换 ----
 
-@pytest.mark.parametrize("key", ["two", "seam"], ids=["两块切口", "周期接缝"])
-def test_the_solve_path_exchanges_ev_through_the_tables(key):
-    built = step7.synthetic(key)
+def test_the_solve_path_exchanges_ev_through_the_tables():
+    built = step7.synthetic("two")
     kernels = _viscous(built)
     trace = multiblock.solve_step(kernels, _start(built), DT, audit=True)
     for stage in range(3):
@@ -321,22 +319,14 @@ def test_the_solve_path_exchanges_ev_through_the_tables(key):
             it = table.interface
             _same(flux[it.zone][(slice(None),) + tuple(table.slots)],
                   flux[it.donor_zone][(slice(None),) + tuple(table.sources)])
-        if key == "seam":                         # 两块 8×7×7：内区 k、j 是 4..10，i 是 4..11
-            one, two = flux["Zone 1"], flux["Zone 2"]
-            for r in range(1, 5):
-                # Zone 1 的低侧面接 Zone 2 的高侧面：第 r 层鬼胞取对端的 i = n-r
-                _same(one[:, 4:11, 4:11, 4 - r], two[:, 4:11, 4:11, 12 - r])
-                # Zone 2 的高侧面接 Zone 1 的低侧面：第 r 层鬼胞取对端的 i = r-1
-                _same(two[:, 4:11, 4:11, 11 + r], one[:, 4:11, 4:11, 3 + r])
 
 
 # ---- 6. 切口两侧的 Ev 一致 ----
 
 @pytest.mark.parametrize("preset", PRESETS)
 def test_both_sides_of_a_cut_compute_the_same_ev(preset):
-    layers = acceptance._shared(preset)            # 每条普通切口一层；周期接缝没有共有的点
-    assert len(layers) == sum(pair.kind == multiblock.CUT
-                              for pair in support.topology(preset).interfaces)
+    layers = acceptance._shared(preset)            # 每条切口一层
+    assert layers and len(layers) == len(support.topology(preset).interfaces)
     item = step7.preset(preset)
     kernels = _viscous(item.built, item.scale)
     trace = multiblock.solve_step(kernels, item.initial, DT, audit=True)
@@ -356,8 +346,8 @@ def test_both_sides_of_a_cut_compute_the_same_ev(preset):
 
 # ---- 7. 六个面全是接口的块 ----
 
-def test_center_block_with_six_interfaces_matches_a_periodic_single_block():
-    item = step7.preset("per3")
+def test_center_block_with_six_interfaces_matches_a_farfield_single_block():
+    item = step7.preset("box27")
     built, initial = item.built, item.initial
     kernels = _viscous(built, item.scale)
     center = kernels.names.index("blk-i1j1k1")
@@ -366,25 +356,25 @@ def test_center_block_with_six_interfaces_matches_a_periodic_single_block():
     assert block.execution.band == (0, 0, 0, 0, 0, 0)      # 六个面都不套单侧公式
     # 中心块的每个内区点离某个面都不超过 4 层：粘性分项处处要读交换来的 Ev 鬼胞
     assert all(min(i, n - 1 - i) <= LAP for n in block.grid.n_inner for i in range(n))
-    state = step7.periodic_reference()
-    start = support.with_field(state, step7.acceptance_on(step7.PERIODIC_DOMAIN))
+    state = step7.box_reference()
+    start = support.with_field(state, step7.acceptance_on(step7.BOX_DOMAIN))
     trace, = multiblock.solve(kernels, DT, 1, initial=initial)
     formal = support.formal_trace(state, start, DT)
-    note, inner = support.sidecar("per3"), state.desc.grid.inner()
+    note, inner = support.sidecar("box27"), state.desc.grid.inner()
     parts = [support.reassemble(note, support.interiors(built, trace.viscous[stage]))
              for stage in range(3)]
     assert np.any(parts[0][1:5] != 0.0)                     # 粘性分项在内区不为零
     for stage in range(3):
         prepared = state.execution.prepare(jnp.asarray(formal.inputs[stage]))
         support.compare(step7.viscous_stage(state, prepared)[inner], parts[stage],
-                        f"per3 第 {stage + 1} 阶段的粘性分项")
+                        f"box27 第 {stage + 1} 阶段的粘性分项")
         support.compare(
             formal.du[stage][inner],
             support.reassemble(note, support.interiors(built, trace.du[stage])),
-            f"per3 第 {stage + 1} 阶段的总项")
+            f"box27 第 {stage + 1} 阶段的总项")
     support.compare(formal.final[inner],
                     support.reassemble(note, support.interiors(built, trace.final)),
-                    "per3 的末态")
+                    "box27 的末态")
 
 
 # ---- 8. 不给全局顶点数的装配 ----

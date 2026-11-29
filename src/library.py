@@ -1,7 +1,8 @@
 """库接口：``load``、``run``、``steps``。
 
 jisen 2026-11-27 定的：在自己的 Python 里 ``import oj``，读 ``input.json`` 和网格，传一个自己写的
-边界函数，算完把流场拿回来。单块和多块网格都能算，边界函数都能传（不带时间，签名固定
+边界函数，算完把流场拿回来。2026-11-29 起配置也可以不写成文件，直接把同样结构的字典交给
+``load``，整个流程都写在脚本里。单块和多块网格都能算，边界函数都能传（不带时间，签名固定
 ``boundary(q, info)``，时间以后加在 ``info.t`` 上，不用改用户写过的函数）；多块按块调用，
 ``run``/``steps`` 按 zone 名交出各块的流场。精度按算例设、用完就还：交出结果的间隙和抛错时，
 调用者的全局精度不变。
@@ -13,9 +14,9 @@ jisen 2026-11-27 定的：在自己的 Python 里 ``import oj``，读 ``input.js
 ``oj.py`` 只从这儿转出 ``load``、``run``、``steps`` 三个名字。
 """
 
+import os
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from pathlib import Path
 
 import numpy as np
 
@@ -61,15 +62,20 @@ def _precision_for(args):
 
 
 def load(config, zone=None) -> Case:
-    """读 ``input.json``，连带读网格，返回一个可以拿去算的对象。
+    """读配置，连带读网格，返回一个可以拿去算的对象。
+
+    ``config`` 是 ``input.json`` 的路径，或者一个结构和它相同的字典——配置直接写在脚本里，
+    不用另存文件。字典里的相对路径按当前目录解析（文件按文件所在的目录）。
 
     多 zone 的文件走多块路径：``enter`` 的放行校验和拓扑校验与命令行同一套，``Case.setup``
     里带着拓扑。只算其中一个 zone 时给 ``zone``，和命令行的 ``--cgns-zone`` 一样走单块路径。
     配置有错时抛 ``ConfigError`` 或 ``SetupError``，消息和命令行的一样，带出处。
     """
-    config = Path(config)
-    args = runtime_config.resolve_args({}, runtime_config.load_config(str(config)),
-                                       main.build_parser().parse_args([]))
+    if isinstance(config, (str, os.PathLike)):       # 路径对象原样交给它：它按 __fspath__ 解析
+        parsed = runtime_config.load_config(config)
+    else:                                   # 其余一律当配置字典校验：传错了类型会点明
+        parsed = runtime_config.config_from_dict(config)
+    args = runtime_config.resolve_args({}, parsed, main.build_parser().parse_args([]))
     if zone is not None:
         args.cgns_zone = zone
     main._validate_input_paths(args)

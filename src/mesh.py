@@ -59,8 +59,8 @@ def compute_metrics_from_coords(coords: dict, dxs, order=6,
     jac_bound=0 的轴，但为了与原码一致仍按 IPERIODIC 填。
 
     side_flags: 每个计算轴一对 (低侧, 高侧) 的 0/1 标志，给出时优先于
-    jac_bound，逐侧决定边界带用不用单侧公式。多块路径用它：普通切口一侧是 0
-    （两侧都是内点，走中心模板），物理面和周期接缝一侧是 1。不给出时行为不变。
+    jac_bound，逐侧决定边界带用不用单侧公式。多块路径用它：切口一侧是 0
+    （两侧都是内点，走中心模板），物理面和块内周期面一侧是 1。不给出时行为不变。
     """
     # 坐标场可能只在一个轴上有变化（如 y=y(j) 给成 (1,ny+2L,1)），先广播成同形
     shape = np.broadcast_shapes(*(np.shape(v) for v in coords.values()))

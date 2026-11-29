@@ -6,8 +6,7 @@
      的一样；多块副本配着这份旁记，求解器读得出等价整块的顶点数。网格不在时跳过。
   2. 第六步的验收网格 x2、t3 拼出来的整块，和切之前的源网格逐点相同，六个面的边条
      也相同。接口的范围两边都倒着写，拼出来的也一样。
-  3. 布局不对时报错：有跨块的周期接缝、块之间不相连、拼出来有缺口、共享点的两份坐标
-     不逐位相同。
+  3. 布局不对时报错：块之间不相连、拼出来有缺口、共享点的两份坐标不逐位相同。
   4. 输出只去指定的工作目录：网格原来的目录里不多出文件；工作目录指到网格自己所在的
      目录时报错。
 """
@@ -36,7 +35,7 @@ for path in (REPO, REPO / "experiment"):
 import step6_support as support  # noqa: E402
 from Grid.assemble_single import assemble, main, write_assembled  # noqa: E402
 from Grid.make_cgns_fixture import ConnSpec, ZoneSpec, build_multizone  # noqa: E402
-from Grid.split_cgns import DEFAULT_SRC, _periodic_axes, preset_blocks, split_zone  # noqa: E402
+from Grid.split_cgns import DEFAULT_SRC, preset_blocks, split_zone  # noqa: E402
 
 JISEN = REPO / "Grid" / "Multi" / "Multiblock.cgns"
 needs_mesh = pytest.mark.skipif(not JISEN.exists(), reason="jisen 的多块网格不在")
@@ -107,7 +106,7 @@ def test_assembling_an_acceptance_mesh_gives_back_the_source_mesh(tmp_path, pres
 
 def test_ranges_written_backwards_on_both_sides_still_line_up(tmp_path):
     zone = mesh_cgns.read_cgns_zone(DEFAULT_SRC, validate=False)
-    specs = split_zone(zone, preset_blocks("x2", zone.vertex_size), _periodic_axes(zone))
+    specs = split_zone(zone, preset_blocks("x2", zone.vertex_size))
     backwards = [replace(spec, connections=tuple(
         replace(conn, point_range=(conn.point_range[1], conn.point_range[0]),
                 point_range_donor=(conn.point_range_donor[1], conn.point_range_donor[0]))
@@ -121,11 +120,6 @@ def test_ranges_written_backwards_on_both_sides_still_line_up(tmp_path):
 
 
 # ---- 3. 布局不对 ----
-
-def test_cross_block_periodic_seams_cannot_be_assembled():
-    with pytest.raises(ValueError, match="周期接缝"):
-        assemble(mesh_cgns.read_cgns_zones(support.mesh_path("per3")))
-
 
 def _slab(i0, i1, j0, j1):
     """一块直角网格的坐标，形状 (8, j1-j0, i1-i0)：三个坐标都是 0.1 乘各自的下标。"""
@@ -200,7 +194,7 @@ def test_internal_physical_faces_are_refused(tmp_path):
     zone = mesh_cgns.read_cgns_zone(DEFAULT_SRC, validate=False)
     blocks = [("blk-a", (0, 51, 0, 21, 0, 40)), ("blk-b", (50, 100, 0, 21, 0, 40)),
               ("blk-c", (0, 51, 20, 40, 0, 40)), ("blk-d", (50, 100, 20, 40, 0, 40))]
-    specs = split_zone(zone, blocks, _periodic_axes(zone))
+    specs = split_zone(zone, blocks)
     out = []
     for spec in specs:
         conns = tuple(c for c in spec.connections if not ({spec.name, c.donor} == {"blk-a", "blk-b"}))

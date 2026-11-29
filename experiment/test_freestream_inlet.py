@@ -39,7 +39,7 @@ for path in (REPO, REPO / "experiment"):
 import step6_support as support  # noqa: E402
 from Grid.assemble_single import write_assembled  # noqa: E402
 from Grid.make_cgns_fixture import ZoneSpec, build_fixture, build_multizone  # noqa: E402
-from Grid.split_cgns import _periodic_axes, split_zone  # noqa: E402
+from Grid.split_cgns import split_zone  # noqa: E402
 
 SOURCE = support.SOURCE                   # 100×40×40，i- 是入口面
 CONST = REPO / "Grid" / "testcgnstest-inlet-const.dat"
@@ -247,7 +247,7 @@ def _split_inlet_mesh(tmp_path):
     blocks = [("blk-llo", (0, 51, 0, 21, 0, 40)), ("blk-lhi", (0, 51, 20, 40, 0, 40)),
               ("blk-r", (50, 100, 0, 40, 0, 40))]
     mesh = tmp_path / "split-inlet.cgns"
-    build_multizone(mesh, split_zone(zone, blocks, _periodic_axes(zone)))
+    build_multizone(mesh, split_zone(zone, blocks))
     return mesh, write_assembled(mesh, tmp_path / "work")
 
 

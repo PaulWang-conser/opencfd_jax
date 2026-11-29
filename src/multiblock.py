@@ -12,8 +12,7 @@
 2. 边条：必须是落在某个侧面上的面片，类型在可执行子集内；
 3. 覆盖表：每个面元恰好被一个来源覆盖，带面积的重叠和缺口都报错；
 4. 面的归类：物理面、接口面、块内周期面，混着的报错；
-5. 尺寸：物理面、周期接缝和块内周期面所在的轴至少 7 个顶点，普通切口的供体
-   在法向至少 5 个。
+5. 尺寸：物理面和块内周期面所在的轴至少 7 个顶点，普通切口的供体在法向至少 5 个。
 
 ``build_blocks`` 把拓扑变成可计算的块：先按交换表把接口旁的坐标换成供体的，
 再算度量（普通切口一侧走中心模板，并把切口旁四层换成供体的内区度量），最后
@@ -57,11 +56,11 @@ from .solver import (cfl_report, convective_cfl, inviscid_rhs, largest_cfl, rk3_
                      rk3_q2, rk3_q3, scales_from_sizes)
 from .viscous import viscous_divergence, viscous_fluxes
 
-CUT, SEAM, SELF = "cut", "seam", "self"     # 接口段的类别：普通切口、跨块周期接缝、块内自连接
+CUT, SELF = "cut", "self"             # 接口的类别：块间的普通切口、块内自连接（周期）
 PHYSICAL, INTERFACE, PERIODIC_FACE = "physical", "interface", "periodic"   # 面的归类
 GEOMETRY_RTOL = 1e-6        # 几何容差：两侧坐标最大绝对值（不小于 1）的相对值
 GEOMETRY_ATOL = 1e-12       # 几何容差的下限
-MIN_FACE_VERTICES = 7       # 物理面、周期接缝、块内周期面所在的轴：度量的单侧带
+MIN_FACE_VERTICES = 7       # 物理面、块内周期面所在的轴：度量的单侧带
 MIN_DONOR_VERTICES = 5      # 普通切口的供体在法向
 MAX_VERTICES = 2**31 - 1    # 旁记里全局顶点数的上限：CGNS 的下标范围是 32 位整数
 CD_ORDER = {"CD6": 6, "CD8": 8}           # 粘性导数的阶数，与 main.build_rhs 里的表相同；
@@ -78,10 +77,8 @@ class Interface:
 
     由两条互逆的方向记录合计而成，``names`` 是这两条记录的原名
     （``zone 名 / 连接名``）。范围是 0-based 的有向闭区间，保留文件里的书写方向。
-    ``translation`` 是周期接缝的平移量（供体坐标减接收坐标）：前一条记录给了
-    ``Translation`` 就是它，否则是实测位移在整个面上的中点。``max_gap`` 在普通切口上
-    是两侧对应顶点的最大坐标差，在周期接缝上是实测位移在面上的最大偏离（离中点最
-    远多少）。块内自连接也用这个类表示，类别是 ``SELF``，不进接口对的计数。
+    ``max_gap`` 是两侧对应顶点的最大坐标差，``tolerance`` 是它的几何容差。块内
+    自连接也用这个类表示，类别是 ``SELF``，不进接口对的计数。
     """
 
     kind: str
@@ -95,7 +92,6 @@ class Interface:
     points: int
     max_gap: float
     tolerance: float
-    translation: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -160,34 +156,8 @@ def _patch(coords, rng) -> np.ndarray:
                      for key in COORD_KEYS], axis=1)
 
 
-def _file_translation(tag: str, periodic) -> np.ndarray | None:
-    """校验一条记录的 ``Periodic_t``，返回文件给的平移量；文件没给时返回 None。"""
-    for field, label in (("rotation_center", "RotationCenter"),
-                         ("rotation_angle", "RotationAngle"),
-                         ("translation", "Translation")):
-        value = getattr(periodic, field)
-        if value is None:
-            if label != "Translation":
-                raise CgnsError(f"{tag} 的 Periodic_t 缺少 {label}")
-            continue
-        if value.shape != (3,):
-            raise CgnsError(
-                f"{tag} 的 Periodic_t/{label} 长度是 {value.shape}，应为 3")
-        if not np.all(np.isfinite(value)):
-            raise CgnsError(
-                f"{tag} 的 Periodic_t/{label} 含非有限值：{value.tolist()}")
-    if np.any(periodic.rotation_angle != 0.0):
-        raise CgnsError(
-            f"{tag} 的 RotationAngle={periodic.rotation_angle.tolist()}；"
-            "第六步不支持带旋转的周期")
-    return periodic.translation
-
-
 def _check_record(zone: CgnsZone, conn, sizes: dict) -> tuple[str, str]:
-    """校验一条方向记录，返回它落在接收块的哪个侧面、接供体的哪个侧面。
-
-    ``Periodic_t`` 在这里只查字段；文件给的平移量留到配对时与实测的核对。
-    """
+    """校验一条方向记录，返回它落在接收块的哪个侧面、接供体的哪个侧面。"""
     tag = _record(zone, conn)
     if conn.transform != (1, 2, 3):
         raise CgnsError(
@@ -235,17 +205,11 @@ def _check_record(zone: CgnsZone, conn, sizes: dict) -> tuple[str, str]:
                 f"{tag} 在 {AXIS_NAMES[axis]} 向只倒写了一侧（接收端 {span:+d}，"
                 f"供体端 {donor_span:+d}）；要两侧一同倒写")
     if donor == zone.name:
-        if conn.periodic is not None:
-            raise CgnsError(
-                f"{tag} 是同块自连接却带 Periodic_t；块内周期直接写 1to1 自连接，"
-                "不带 Periodic_t")
         if not (_covers_whole_face(tangential, lo, hi, zone.vertex_size)
                 and _covers_whole_face(tangential, dlo, dhi, sizes[donor])):
             raise CgnsError(
                 f"{tag} 是同块自连接，但没有覆盖相对的两个整面；"
                 "块内周期只认相对整面的自连接")
-    if conn.periodic is not None:
-        _file_translation(tag, conn.periodic)
     return side, donor_side
 
 
@@ -293,13 +257,9 @@ def _pair_interfaces(records, placed, by_name):
                       point_range_donor=conn.point_range_donor, names=names,
                       points=_points(conn.point_range))
         if donor is zone:
-            in_block.append(Interface(kind=SELF, translation=None, max_gap=0.0,
+            in_block.append(Interface(kind=SELF, max_gap=0.0,
                                       tolerance=0.0, **common))
             continue
-        if (conn.periodic is None) != (partner.periodic is None):
-            raise CgnsError(
-                f"{names[0]} 与 {names[1]} 的 Periodic_t 不一致；周期接缝的两条"
-                "方向记录都要带 Periodic_t")
         receiving = _patch(zone.coords, conn.point_range)
         giving = _patch(donor.coords, conn.point_range_donor)
         if not (np.isfinite(receiving).all() and np.isfinite(giving).all()):
@@ -307,61 +267,12 @@ def _pair_interfaces(records, placed, by_name):
         scale = max(1.0, float(np.abs(receiving).max()),
                     float(np.abs(giving).max()))
         tolerance = max(GEOMETRY_ATOL, GEOMETRY_RTOL * scale)
-        if conn.periodic is None:
-            kind, translation = CUT, None
-            gap = float(np.abs(receiving - giving).max())
-            if gap > tolerance:
-                raise CgnsError(
-                    f"{tag} 两侧对应顶点的坐标不重合，最大坐标差 {gap:.3e}"
-                    f"（容差 {tolerance:.1e}）")
-        else:
-            kind = SEAM
-            shift = giving - receiving                # 供体减接收
-            if not np.isfinite(shift).all():
-                raise CgnsError(f"{tag} 两侧对应顶点的坐标差溢出，算不出平移量")
-            # 判据只用整面上的对称量。两条互逆的记录可以各自倒写，首点可以是不同的
-            # 物理顶点；拿哪一个点当参考都会让结论随 zone 的先后而变（2026-11-24，
-            # Astra 第 19 轮）。中点是实测的平移量，半个跨度是它在面上的最大偏离。
-            # 两个写法都是为了换序后恰好只差符号、且在 1e308 这样的位移上不溢出：
-            # 先减后除（第 20 轮）；中点取“最小值的一半加最大值的一半”，除以 2 和取负
-            # 在浮点里是精确的，加法对正负号对称。写成“最小值加半个跨度”时两者会差
-            # 最后一位，中点恰好压在容差上时结论就随 zone 的先后而变（第 21 轮）。
-            low, high = shift.min(axis=0), shift.max(axis=0)
-            half = (high - low) / 2.0
-            middle = low / 2.0 + high / 2.0
-            gap = float(np.abs(half).max())
-            declared = False
-            for owner, record, measured in ((zone, conn, shift), (donor, partner, -shift)):
-                given = record.periodic.translation
-                if given is None:
-                    continue                          # 这条记录没给；给了的只用来核对
-                declared = True
-                residual = float(np.abs(measured - given).max())
-                if residual > tolerance:
-                    raise CgnsError(
-                        f"{_record(owner, record)} 的 Translation={given.tolist()} 与实测的"
-                        f"平移量（供体减接收）不符：首点实测 {measured[0].tolist()}，按它"
-                        f"平移后的最大残差 {residual:.3e}（容差 {tolerance:.1e}）")
-            first, second = conn.periodic.translation, partner.periodic.translation
-            if first is not None and second is not None:
-                apart = float(np.abs(first + second).max())    # 反向记录的平移量取负
-                if apart > tolerance:
-                    raise CgnsError(
-                        f"{names[0]} 与 {names[1]} 的 Translation 不一致：{first.tolist()} "
-                        f"与 {second.tolist()} 相差 {apart:.3e}（容差 {tolerance:.1e}）；"
-                        "反向记录的平移量要取负")
-            if not declared and gap > tolerance:     # 有声明时，残差合格已经蕴含这一条
-                raise CgnsError(
-                    f"{tag} 的平移量在整个面上不是常向量，最大偏离 {gap:.3e}"
-                    f"（容差 {tolerance:.1e}）；第六步只支持平移周期")
-            if np.abs(middle).max() <= tolerance:    # 看实测的位移，不看文件怎么声明
-                raise CgnsError(
-                    f"{tag} 带 Periodic_t，但两侧的平移量约为零"
-                    f"（{middle.tolist()}），坐标其实是重合的；这不是周期接缝，"
-                    "请去掉 Periodic_t")
-            translation = middle if first is None else first
-        cross.append(Interface(kind=kind, translation=translation, max_gap=gap,
-                               tolerance=tolerance, **common))
+        gap = float(np.abs(receiving - giving).max())    # 普通切口：两侧是同一批顶点
+        if gap > tolerance:
+            raise CgnsError(
+                f"{tag} 两侧对应顶点的坐标不重合，最大坐标差 {gap:.3e}"
+                f"（容差 {tolerance:.1e}）")
+        cross.append(Interface(kind=CUT, max_gap=gap, tolerance=tolerance, **common))
     return cross, in_block
 
 
@@ -466,10 +377,6 @@ def _classify(zone_name, side, items) -> FaceInfo:
                 "同一个面的边条必须是同一种类型")
         return FaceInfo(zone_name, side, PHYSICAL, bc_type=bcs[0].bc_type,
                         sources=tuple(bc.name for bc in bcs))
-    if len({segment.kind for segment in segments}) > 1:
-        raise CgnsError(
-            f"{where}上普通接口段与周期接口段并存（"
-            f"{[s.names[0] for s in segments]}）；第六步不支持")
     if segments[0].kind == SELF:
         return FaceInfo(zone_name, side, PERIODIC_FACE, sources=segments[0].names)
     return FaceInfo(zone_name, side, INTERFACE, interfaces=tuple(segments))
@@ -493,8 +400,8 @@ def _pair_polar_faces(faces):
         if not _is_polar(faces[(zone_name, opposite)]):
             raise CgnsError(
                 f"{zone_name} 的 {side} 面是 BCSymmetryPolar，对面的 {opposite} 面"
-                "不是；周期边条必须同块同轴成对，跨块的周期要用块间 1to1 连接加 "
-                "Periodic_t 表达")
+                "不是；周期边条必须同块同轴成对（周期要留在同一个块内，不支持"
+                "跨块的周期接缝）")
         faces[(zone_name, side)] = replace(face, kind=PERIODIC_FACE)
 
 
@@ -503,8 +410,6 @@ def _check_sizes(faces, sizes):
     for (zone_name, side), face in faces.items():
         axis = side_axis(side)
         label = {PHYSICAL: "物理面", PERIODIC_FACE: "块内周期面"}.get(face.kind)
-        if face.kind == INTERFACE and face.interfaces[0].kind == SEAM:
-            label = "周期接缝面"
         if label is not None:
             if sizes[zone_name][axis] < MIN_FACE_VERTICES:
                 raise CgnsError(
@@ -522,12 +427,11 @@ def _check_sizes(faces, sizes):
 
 def _report(zones, interfaces, faces) -> str:
     """接口报告：接口对只数跨块的，块内周期另列。"""
-    cuts = sum(it.kind == CUT for it in interfaces)
     periodic = [(zone.name, name, faces[(zone.name, name + "-")])
                 for zone in zones for name in AXIS_NAMES
                 if faces[(zone.name, name + "-")].kind == PERIODIC_FACE]
     lines = [f"多块网格：{len(zones)} 个 zone；接口对 {len(interfaces)} 个"
-             f"（普通切口 {cuts} 个，周期接缝 {len(interfaces) - cuts} 个）；"
+             f"（都是普通切口）；"
              f"块内周期轴 {len(periodic)} 个"]
     for number, it in enumerate(interfaces, 1):
         line = (f"接口对 {number}：{it.names[0]} ↔ {it.names[1]}；"
@@ -535,13 +439,7 @@ def _report(zones, interfaces, faces) -> str:
                 f"范围 {it.point_range[0]}..{it.point_range[1]} ↔ "
                 f"{it.point_range_donor[0]}..{it.point_range_donor[1]}；"
                 f"{it.points} 个对应点")
-        if it.kind == CUT:
-            line += f"；普通切口；最大坐标差 {it.max_gap:.1e}"
-        else:
-            # 用 Python 的 round：np.round 要先乘 10^12，在 1e297 这样的位移上会溢出
-            shift = tuple(round(float(value), 12) for value in it.translation)
-            line += (f"；周期接缝；平移（供体减接收）{shift}；"
-                     f"实测平移的最大偏离 {it.max_gap:.1e}")
+        line += f"；普通切口；最大坐标差 {it.max_gap:.1e}"
         lines.append(line + f"；几何容差 {it.tolerance:.1e}")
     for zone_name, name, face in periodic:
         if face.bc_type is not None:          # 边条铺成的；自连接的没有 bc_type
@@ -742,13 +640,12 @@ def build_exchange_tables(topology) -> tuple[Exchange, ...]:
                   （接供体的高侧面）      （接供体的低侧面）
     ============  ======================  ===========================
     普通切口       n-1-r                  r
-    周期接缝       n-r                    r-1
     ============  ======================  ===========================
 
     接收范围只取面内区对应的部分，切向的鬼胞不换。一个接收面上有几段时，相接的
     顶点归哪一段见 :func:`_vertex_owners`；建完自检每个接收槽恰好被一张表写到。
     """
-    tables = _interface_tables(topology, np.arange(1, LAP + 1), (CUT, SEAM), "交换表")
+    tables = _interface_tables(topology, np.arange(1, LAP + 1), "交换表")
     _check_single_writer(topology, tables)
     return tables
 
@@ -773,8 +670,7 @@ def build_sync_tables(topology, blocks) -> list:
     右端项的状态。
 
     返回 [(源块名, 目标块名, 源下标 (3, 点数), 目标下标 (3, 点数), ...)]，数组下标含
-    鬼胞偏移。周期接缝两侧的点差一个平移量、不重合，没有同步写入。没挂回调时不建
-    （``attach_boundaries`` 才调），推进路径不变。
+    鬼胞偏移。没挂回调时不建（``attach_boundaries`` 才调），推进路径不变。
     """
     order = {zone.name: n for n, zone in enumerate(topology.zones)}
     window_of = {block.name: block.window for block in blocks}
@@ -797,7 +693,7 @@ def build_sync_tables(topology, blocks) -> list:
             parent[node], node = root, parent[node]
         return root
 
-    for table in _interface_tables(topology, np.zeros(1, dtype=int), (CUT,), "同步表"):
+    for table in _interface_tables(topology, np.zeros(1, dtype=int), "同步表"):
         it = table.interface
         for slot, source in zip(table.slots.T, table.sources.T):
             recv, give = (it.zone, tuple(slot)), (it.donor_zone, tuple(source))
@@ -823,10 +719,9 @@ def build_sync_tables(topology, blocks) -> list:
             for (src, dst), (src_idx, dst_idx) in writes.items()]
 
 
-def _interface_tables(topology, layers, kinds, what) -> tuple[Exchange, ...]:
+def _interface_tables(topology, layers, what) -> tuple[Exchange, ...]:
     """:func:`build_exchange_tables` 和 :func:`build_sync_tables` 共用的建表：接收块
-    ``layers`` 给的各层 ← 供体的对应层，只建 ``kinds`` 里的接口类型，``what`` 用在
-    报错里。"""
+    ``layers`` 给的各层 ← 供体的对应层（接口都是普通切口），``what`` 用在报错里。"""
     sizes = {zone.name: zone.vertex_size for zone in topology.zones}
     on_face = {}                # 接收面 → 落在它上面的接口段 (接口对, 这个面是不是它的接收侧)
     for pair in topology.interfaces:
@@ -836,23 +731,17 @@ def _interface_tables(topology, layers, kinds, what) -> tuple[Exchange, ...]:
              for face, segments in on_face.items()}
     tables = []
     for pair in topology.interfaces:
-        if pair.kind not in kinds:
-            continue
         back = Interface(                       # 反方向：供体接收，原接收块供体
             kind=pair.kind, zone=pair.donor_zone, side=pair.donor_side,
             donor_zone=pair.zone, donor_side=pair.side,
             point_range=pair.point_range_donor, point_range_donor=pair.point_range,
             names=pair.names[::-1], points=pair.points, max_gap=pair.max_gap,
-            tolerance=pair.tolerance,
-            translation=None if pair.translation is None else -pair.translation)
+            tolerance=pair.tolerance)
         for it in (pair, back):
             axis = side_axis(it.side)
             low = it.side.endswith("-")
             n = sizes[it.donor_zone][axis]
-            if it.kind == SEAM:
-                depth = n - layers if low else layers - 1
-            else:
-                depth = n - 1 - layers if low else layers
+            depth = n - 1 - layers if low else layers      # 普通切口
             face = (it.zone, it.side)              # 接收面，以及本段在它上面负责的顶点
             segments = on_face[face]
             keep = owned[face][[pair is segment for segment, _ in segments].index(True)]
@@ -937,8 +826,6 @@ def _verify_partition(windows, topology, sources, case) -> None:
              "旁记的窗口和网格对不上")
     where = {zone.name: number for number, zone in enumerate(topology.zones)}
     for pair in topology.interfaces:
-        if pair.kind != CUT:
-            continue                       # 周期接缝两侧差一个平移量，块内周期面自连接，都不重合
         start_recv = np.array(windows[where[pair.zone]][0])
         start_donor = np.array(windows[where[pair.donor_zone]][0])
         recv = np.array(pair.point_range)
@@ -1005,8 +892,8 @@ def build_blocks(topology, args, whole=None) -> BlockSet:
     入口面的值来自剖面文件）；有入口面的块用剖面文件里属于自己的那几行。每块依次做四件事：
 
     1. 坐标：按块内周期和 ``whole`` 铺满，再按交换表把接口旁的四层换成供体的；
-    2. 度量：用逐侧标志算，普通切口一侧为 0，物理面和周期接缝为 1；
-    3. 普通切口旁四层的度量换成供体的内区度量，周期接缝不换；
+    2. 度量：用逐侧标志算，切口一侧为 0，物理面为 1；
+    3. 切口旁四层的度量换成供体的内区度量；
     4. 取出物理面和块内周期面，按规范的六侧顺序交给 ``build_block_execution``。
     """
     params = physical_params(args)
@@ -1049,17 +936,16 @@ def build_blocks(topology, args, whole=None) -> BlockSet:
 
     metrics = {}
     for zone in topology.zones:
-        flags = tuple(0 if face.kind == INTERFACE and face.interfaces[0].kind == CUT else 1
+        flags = tuple(0 if face.kind == INTERFACE else 1
                       for axis in range(3) for face in sides(zone.name, axis))
         metrics[zone.name] = {
             key: np.array(value) for key, value in compute_metrics_from_coords(
                 coords[zone.name], (1.0, 1.0, 1.0), 6,
                 side_flags=(flags[0:2], flags[2:4], flags[4:6])).items()}
     for table in tables:
-        if table.interface.kind == CUT:
-            for key in METRIC_KEYS:
-                metrics[table.interface.zone][key][tuple(table.slots)] = (
-                    metrics[table.interface.donor_zone][key][tuple(table.sources)])
+        for key in METRIC_KEYS:
+            metrics[table.interface.zone][key][tuple(table.slots)] = (
+                metrics[table.interface.donor_zone][key][tuple(table.sources)])
 
     blocks = []
     for number, zone in enumerate(topology.zones):
@@ -1133,7 +1019,7 @@ def _rights(topology, block, info):
     的高侧那块（切口是它的 "-" 接口面，它在等价整块里靠后）多裁一层：切口层不在
     窗口里。切口层上每个点两块各存一份，归低侧那块管（统一写入者，jisen 2026-11-29
     定）；高侧那份由程序按 :func:`build_sync_tables` 的表同步过来，回调在高侧改切口
-    层等于没改。周期接缝两侧的点不重合，各管各的，不裁也不同步。
+    层等于没改。
     """
     shape = tuple(n + 2 * LAP for n in (block.grid.nk, block.grid.nj, block.grid.ni))
     mask = np.zeros(shape, dtype=bool)
@@ -1728,7 +1614,7 @@ def start(args, setup: MultiSetup, boundary=None) -> SimpleNamespace:
           f"viscous={vis_order is not None} precision={config.precision_name()} "
           f"flux_scale={tuple(setup.flux_scale)} dt-mode=fixed({args.dt}) "
           f"out-prefix={prefix} "
-          f"config={getattr(args, 'config_path', None) or 'cli'}")
+          f"config={runtime_config.config_origin(args)}")
     if vis_order is not None:
         print(f"vis-order={args.vis_order} Re={params.Re} Ama={params.Ama} "
               f"Ref_T={params.Ref_T} Pr={params.Pr}")

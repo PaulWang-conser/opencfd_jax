@@ -7,12 +7,13 @@
 - ``to_block_mesh`` 把可执行子集翻译成 ``BlockMesh``；``build_cgns_block`` 再补
   LAP 鬼胞坐标并计算曲线度量。
 - ``read_cgns_zones`` 把一个多 zone 文件的全部 zone 按文件顺序读成 ``CgnsZone``，
-  只做结构校验，并把 1to1 连接下 ``Periodic_t`` 的三个数组记进连接。连接是否
-  合法由多块路径的拓扑校验负责。``zone_metadata`` 只读 zone 的名字、类型和尺寸。
+  只做结构校验；连接是否合法由多块路径的拓扑校验负责。``zone_metadata`` 只读
+  zone 的名字、类型和尺寸。
 
 单块路径只支持三维 Structured zone、顶点坐标（``GridLocation=Vertex``）和整面边界；
-子区、翻转/轴交换 1to1、``Periodic_t``、``CellCenter``、``Rind``、``PointList``
-在 reader 或 adapter 阶段明确拒绝。可执行 BCType 包含远场 ``BCFarfield``；
+子区、翻转/轴交换 1to1、``Periodic_t``（jisen 2026-11-29 定：两个对应的周期面分属
+两块的周期接缝全局不支持，周期要留在同一个块内）、``CellCenter``、``Rind``、
+``PointList`` 在 reader 或 adapter 阶段明确拒绝。可执行 BCType 包含远场 ``BCFarfield``；
 远场来流状态不来自 CGNS 文件（本步不解析 ``BCDataSet``），由算例侧提供。
 """
 
@@ -76,15 +77,6 @@ class CgnsZoneMeta:
 
 
 @dataclass(frozen=True)
-class CgnsPeriodic:
-    """1to1 连接下 ``Periodic_t`` 的三个数组；文件里缺的记为 None。"""
-
-    rotation_center: np.ndarray | None = None
-    rotation_angle: np.ndarray | None = None
-    translation: np.ndarray | None = None
-
-
-@dataclass(frozen=True)
 class CgnsConnection:
     """一个 ``GridConnectivity1to1_t``；索引已转为 0-based 闭区间。"""
 
@@ -93,7 +85,6 @@ class CgnsConnection:
     point_range: tuple[tuple[int, int, int], tuple[int, int, int]]
     point_range_donor: tuple[tuple[int, int, int], tuple[int, int, int]]
     transform: tuple[int, int, int]
-    periodic: CgnsPeriodic | None = None
 
 
 @dataclass(frozen=True)
@@ -233,12 +224,8 @@ def face_boundary(side: str, kind: str, detail: str) -> FaceBoundary:
                         detail=detail)
 
 
-def _check_location(group, name: str, keep_periodic: bool = False) -> None:
-    """拒绝网格/BC 上的 ``CellCenter``、``Rind>0`` 和 ``PointList``。
-
-    缺省连 ``Periodic_t`` 一并拒绝；多块读取器打开 ``keep_periodic``，把周期
-    信息留给 ``CgnsConnection.periodic`` 记录。
-    """
+def _check_location(group, name: str) -> None:
+    """拒绝网格/BC 上的 ``CellCenter``、``Rind>0`` 和 ``PointList``。"""
     if "GridLocation" in group:
         loc = _text(group["GridLocation"])
         if loc != "Vertex":
@@ -250,17 +237,28 @@ def _check_location(group, name: str, keep_periodic: bool = False) -> None:
             raise CgnsError(f"{name} 的 Rind={rind.tolist()}；本步不接受鬼胞数据")
     if "PointList" in group:
         raise CgnsError(f"{name} 使用 PointList；本步只接受 PointRange")
-    if keep_periodic:
+
+
+def _check_periodic(node, name: str, same_zone: bool) -> None:
+    """拒绝带 ``Periodic_t`` 的 1to1 连接。
+
+    两个对应的周期面分属两块（跨块的周期接缝）求解器不支持，全局拒绝（jisen
+    2026-11-29 定）。同块自连接也不带它：块内周期直接写 1to1 自连接。节点按 label
+    认：标准位置是 GridConnectivity1to1_t → GridConnectivityProperty_t → Periodic_t，
+    直接挂在连接下的同样拒绝；只查直接子节点会漏检（2026-11-23 复审）。
+    """
+    under = [*node.values(), *(v for prop in node.values()
+                               if _label(prop) == "GridConnectivityProperty_t"
+                               for v in prop.values())]
+    if not any(_label(v) == "Periodic_t" for v in under):
         return
-    if "Periodic_t" in group:
-        raise CgnsError(f"{name} 使用 Periodic_t；本步只接受整面 identity 1to1")
-    # 标准 CGNS 把周期信息挂在 GridConnectivity1to1_t → GridConnectivityProperty_t
-    # → Periodic_t，直接子节点查不到；不下钻会漏检带周期的连接（2026-11-23 复审）。
-    for prop in (v for v in group.values() if _label(v) == "GridConnectivityProperty_t"):
-        if any(_label(v) == "Periodic_t" for v in prop.values()):
-            raise CgnsError(
-                f"{name} 的 GridConnectivityProperty 下有 Periodic_t；"
-                "本步只接受整面 identity 1to1")
+    if same_zone:
+        raise CgnsError(
+            f"{name} 是同块自连接却带 Periodic_t；块内周期直接写 1to1 自连接，"
+            "不带 Periodic_t")
+    raise CgnsError(
+        f"{name} 带 Periodic_t，是跨块的周期接缝；不支持，周期要留在同一个块内"
+        "（BCSymmetryPolar 同轴正负成对，或同块的 1to1 自连接）")
 
 
 def _zone_nodes(base):
@@ -284,12 +282,21 @@ def _decode_zone_data(arr: np.ndarray, zone_name: str):
     return vertex, cell
 
 
+def _under(zone, label: str) -> list:
+    """``zone`` 下所有类型为 ``label`` 的容器里的子节点，合在一起。
+
+    容器按节点类型找，不看名字：CGNS 允许 ``ZoneGridConnectivity_t`` 不止一个、名字不固定
+    （SIDS 的 Zone_t 把它列为可多个的列表），按名字找会漏掉改了名的容器，里面的连接连
+    带着周期标记也查不到（sol 第 5 轮）。
+    """
+    return [node for container in zone.values() if _label(container) == label
+            for node in container.values()]
+
+
 def _read_bcs(zone, vertex, zone_name: str) -> tuple[CgnsBC, ...]:
     """读取 ``ZoneBC_t`` 下所有 BC 原始 patch。"""
-    if "ZoneBC" not in zone:
-        return ()
     bcs = []
-    for node in zone["ZoneBC"].values():
+    for node in _under(zone, "ZoneBC_t"):
         if _label(node) != "BC_t":
             continue
         name = node.name.rsplit("/", 1)[-1]
@@ -318,51 +325,16 @@ def _read_bcs(zone, vertex, zone_name: str) -> tuple[CgnsBC, ...]:
     return tuple(bcs)
 
 
-_PERIODIC_ARRAYS = (("rotation_center", "RotationCenter"),
-                    ("rotation_angle", "RotationAngle"),
-                    ("translation", "Translation"))
-
-
-def _read_periodic(node, name: str) -> CgnsPeriodic | None:
-    """读 1to1 连接下 ``GridConnectivityProperty_t/Periodic_t`` 的三个数组。
-
-    没有这个节点时返回 None；节点在而某个数组缺时，该数组记为 None。
-    """
-    if "Periodic_t" in node:
-        raise CgnsError(
-            f"{name} 的 Periodic_t 直接挂在 GridConnectivity1to1_t 下；"
-            "标准位置是 GridConnectivityProperty_t 之下")
-    fields = {}
-    found = False
-    for prop in (v for v in node.values()
-                 if _label(v) == "GridConnectivityProperty_t"):
-        for per in (v for v in prop.values() if _label(v) == "Periodic_t"):
-            found = True
-            for field, array in _PERIODIC_ARRAYS:
-                if array in per:
-                    try:
-                        fields[field] = np.asarray(_data(per[array]),
-                                                   dtype=np.float64)
-                    except (TypeError, ValueError) as exc:
-                        raise CgnsError(
-                            f"{name} 的 Periodic_t/{array} 不是数值数组：{exc}"
-                        ) from exc
-    return CgnsPeriodic(**fields) if found else None
-
-
 def _read_connections(zone, vertex, zone_name: str,
-                      keep_periodic: bool = False) -> tuple[CgnsConnection, ...]:
+                      strict: bool = True) -> tuple[CgnsConnection, ...]:
     """读取 ``ZoneGridConnectivity_t`` 下所有 1to1 连接。
 
-    ``keep_periodic=True`` 供多块读取器使用：``Periodic_t`` 读进连接记录，留给
-    拓扑校验。供体范围在两种情况下都不在这里验界：供体可以是别的块，它的尺寸
-    这里不知道，由拓扑校验去比。多块读取时接收范围也不在这里验界，下标非正也不在
-    这里查，都留给拓扑校验，让它排在 ``Transform`` 之后报（方案 KTD3）。
+    供体范围在两种情况下都不在这里验界：供体可以是别的块，它的尺寸这里不知道，
+    由拓扑校验去比。多块读取（``strict=False``）时接收范围也不在这里验界，下标非正
+    也不在这里查，都留给拓扑校验，让它排在 ``Transform`` 之后报（方案 KTD3）。
     """
-    if "ZoneGridConnectivity" not in zone:
-        return ()
     out = []
-    for node in zone["ZoneGridConnectivity"].values():
+    for node in _under(zone, "ZoneGridConnectivity_t"):
         if _label(node) == "GridConnectivity_t":
             raise CgnsError(
                 f"{zone_name}/{node.name.rsplit('/', 1)[-1]} 是一般连接；"
@@ -370,11 +342,11 @@ def _read_connections(zone, vertex, zone_name: str,
         if _label(node) != "GridConnectivity1to1_t":
             continue
         name = node.name.rsplit("/", 1)[-1]
-        _check_location(node, f"{zone_name}/{name}", keep_periodic=keep_periodic)
+        _check_location(node, f"{zone_name}/{name}")
         if "PointRange" not in node or "PointRangeDonor" not in node:
             raise CgnsError(f"{zone_name}/{name} 缺少 PointRange/PointRangeDonor")
         donor = _text(node)
-        strict = not keep_periodic                 # 多块读取：下标非正也留给拓扑校验
+        _check_periodic(node, f"{zone_name}/{name}", donor.strip() == zone_name)
         lo, hi = _range(_data(node["PointRange"]), f"{zone_name}/{name}", positive=strict)
         dlo, dhi = _range(_data(node["PointRangeDonor"]),
                           f"{zone_name}/{name}/PointRangeDonor", positive=strict)
@@ -389,9 +361,7 @@ def _read_connections(zone, vertex, zone_name: str,
             transform = tuple(int(v) for v in raw)
         out.append(CgnsConnection(
             name=name, donor_zone=donor.strip(), point_range=(lo, hi),
-            point_range_donor=(dlo, dhi), transform=transform,
-            periodic=(_read_periodic(node, f"{zone_name}/{name}")
-                      if keep_periodic else None)))
+            point_range_donor=(dlo, dhi), transform=transform))
     return tuple(out)
 
 
@@ -484,7 +454,7 @@ def _zone_header_or_problem(node) -> CgnsZoneMeta:
                         cell_size=None, problem=reason)
 
 
-def _read_zone(node, keep_periodic: bool = False) -> CgnsZone:
+def _read_zone(node, strict: bool = True) -> CgnsZone:
     """读一个 ``Zone_t``：尺寸、类型、坐标、边条和 1to1 连接；不做可执行校验。"""
     header = _zone_header(node)
     if header.zone_type != "Structured":
@@ -495,7 +465,7 @@ def _read_zone(node, keep_periodic: bool = False) -> CgnsZone:
         coords=_read_coords(node, header.vertex_size, header.name),
         bcs=_read_bcs(node, header.vertex_size, header.name),
         connections=_read_connections(node, header.vertex_size, header.name,
-                                      keep_periodic=keep_periodic))
+                                      strict=strict))
 
 
 def read_cgns_zone(path, zone: str | None = None,
@@ -542,9 +512,8 @@ def read_cgns_zones(path) -> tuple[CgnsZone, ...]:
     """读取一个多 zone 文件的全部原始 zone，按文件顺序返回。
 
     文件只能有一个 ``CGNSBase_t``，所有 zone 都必须是 Structured。只做结构校验：
-    1to1 连接下 ``Periodic_t`` 的三个数组记进 ``CgnsConnection.periodic``，供体
-    范围不在这里验界；连接是否配对、范围和坐标是否对得上，由多块路径的拓扑
-    校验负责。
+    供体范围不在这里验界；连接是否配对、范围和坐标是否对得上，由多块路径的拓扑
+    校验负责。带 ``Periodic_t`` 的连接在这里就拒绝。
 
     只抛 ``CgnsError``。节点残缺的方式枚举不完，所以这里出的其他异常都转成
     ``CgnsError``，带上 zone 名（能知道是哪个 zone 时）和原始异常。Base 下打不开的
@@ -580,7 +549,7 @@ def _zones_under(handle, path) -> tuple[CgnsZone, ...]:
         if _label(node) != "Zone_t":
             continue
         try:
-            zones.append(_read_zone(node, keep_periodic=True))
+            zones.append(_read_zone(node, strict=False))
         except CgnsError:
             raise                          # 读取器自己的消息里已经带着 zone 名
         except Exception as exc:           # 节点残缺的其余情形：在这里补上 zone 名

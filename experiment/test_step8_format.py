@@ -218,23 +218,23 @@ def test_block_list_has_no_positions_without_a_sidecar(tmp_path):
 def test_block_list_leaves_positions_out_when_the_sidecar_disagrees(tmp_path, capsys):
     """旁记的块名与网格对不上：块清单不记位置，打印一句提示，其余照常。
 
-    用没有入口面的 per3。有入口面的网格要靠旁记取剖面的行，旁记对不上就跑不了
+    用没有入口面的 box27。有入口面的网格要靠旁记取剖面的行，旁记对不上就跑不了
     （见 test_freestream_inlet）。"""
     mesh = tmp_path / "moved.cgns"
-    shutil.copyfile(support.mesh_path("per3"), mesh)
-    note = support.sidecar("per3")
+    shutil.copyfile(support.mesh_path("box27"), mesh)
+    note = support.sidecar("box27")
     note["blocks"][0]["name"] = "not-a-zone"
     mesh.with_suffix(".json").write_text(json.dumps(note), encoding="utf-8")
     out = tmp_path / "out"
     out.mkdir()
-    args = support.run_args("per3", out_dir=str(out))
+    args = support.run_args("box27", out_dir=str(out))
     args.mesh = str(mesh)
     main.run(args)
     assert "旁记" in capsys.readouterr().out
-    _, blocks, fields = io.load_checkpoint(str(out / io.checkpoint_name("per3", 2)))
+    _, blocks, fields = io.load_checkpoint(str(out / io.checkpoint_name("box27", 2)))
     assert blocks == {"blocks": [
         {"name": block.name, "size": [block.grid.ni, block.grid.nj, block.grid.nk]}
-        for block in support.blocks("per3").blocks]}
+        for block in support.blocks("box27").blocks]}
     assert len(fields) == 27
 
 

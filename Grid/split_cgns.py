@@ -1,13 +1,15 @@
 """把单块 plate 网格按索引面切开，写出第六步的多块 CGNS 网格和旁记。
 
 用法（任意目录，缺省路径相对本脚本所在目录）：
-    python Grid/split_cgns.py                                  # 七个预设全写
-    python Grid/split_cgns.py --preset xyz8 --out-dir 某个目录
+    python Grid/split_cgns.py                                  # 全部预设都写
+    python Grid/split_cgns.py --preset x2 --out-dir 某个目录
 
 切口约定：切在下标 m 的顶点层，这一层归相邻两块共有。x 在 i=50 切，左块是
 51×40×40。块与块相接的面写两条互逆的 1to1 方向记录，Transform 是 (1,2,3)。
-周期方向被切开时，露出一端的面与露出另一端的块配成周期接缝，写上 Periodic_t，
-平移量取供体坐标减接收坐标。外表面上的边条从源网格的边条裁剪而来。
+外表面上的边条从源网格的边条裁剪而来。周期方向不能被切开（jisen 2026-11-29 定：
+两个对应的周期面分属两块的网格求解器不支持，周期要留在同一个块内），切了报错。
+源网格的周期只认边条写法（``BCSymmetryPolar`` 同轴正负成对）：源网格带着 1to1 连接的
+（包括用自连接表示周期的），在入口直接拒绝（jisen 2026-11-29 定）。
 
 每个网格配一份同名旁记 JSON，记下源网格、全局顶点数和每块的全局起止下标
 （从 0 开始、左闭右开）。测试用它把各块拼回全局；多块运行读其中的
@@ -15,8 +17,9 @@
 ``src/multiblock.py`` 的 ``_global_sizes``：这一项要是三个 1 到 2³¹−1 的整数，
 旁记文件在而它读不出来时报错，不悄悄按各块自己的轴长算）。
 
-预设：x2、y2、z2、xyz8、t3 从 plate 网格切出；x2i6 是给 U3、U4 用的定向网格；
-per3 是 3×3×3 切开的全周期小网格（每块 9×9×9），直接生成，不从 plate 派生。
+预设：x2、y2、t3、t3v 从 plate 网格切出；x2i6 是给 U3、U4 用的定向网格；
+box27 是 3×3×3 切开的全远场小立方体（每块 9×9×9，中心块六面全是切口），直接
+生成，不从 plate 派生。
 """
 
 from __future__ import annotations
@@ -39,16 +42,14 @@ from Grid.make_cgns_fixture import ConnSpec, ZoneSpec, build_multizone  # noqa: 
 from opencfd_jax.src import mesh_cgns  # noqa: E402
 from opencfd_jax.src.axes import AXIS_NAMES, SIDES, side_axis  # noqa: E402
 from opencfd_jax.src.boundary import PERIODIC  # noqa: E402
-from opencfd_jax.src.mesh import COORD_KEYS  # noqa: E402
 
 DEFAULT_SRC = HERE / "testcgnstest_ystr.cgns"      # y 向拉伸的 plate，100×40×40
 
 # 各轴的切口下标（0-based 的顶点层），针对 100×40×40 的 plate 网格
-_CUTS = {"x2": ([50], [], []), "y2": ([], [20], []), "z2": ([], [], [20]),
-         "xyz8": ([50], [20], [20]), "x2i6": ([6], [], [])}
-PER3_SIZE = (25, 25, 25)                 # 25 个顶点、24 个间隔是一个周期
-PER3_CUTS = ([8, 16], [8, 16], [8, 16])
-PRESETS = (*_CUTS, "t3", "per3")
+_CUTS = {"x2": ([50], [], []), "y2": ([], [20], []), "x2i6": ([6], [], [])}
+BOX_SIZE = (25, 25, 25)                   # box27 的整块：25×25×25 的均匀立方体
+BOX_CUTS = ([8, 16], [8, 16], [8, 16])
+PRESETS = (*_CUTS, "t3", "t3v", "box27")
 
 
 def _parts(cuts, size):
@@ -86,8 +87,8 @@ def preset_blocks(name, size):
         return [("blk-llo", (0, 51, 0, 21, 0, nk)),
                 ("blk-lhi", (50, ni, 0, 21, 0, nk)),
                 ("blk-top", (0, ni, 20, nj, 0, nk))]
-    if name == "per3":
-        return _cartesian(_parts(PER3_CUTS, PER3_SIZE))
+    if name == "box27":
+        return _cartesian(_parts(BOX_CUTS, BOX_SIZE))
     return _cartesian(_parts(_CUTS[name], size))
 
 
@@ -124,11 +125,6 @@ def _extent(block, axis):
     return block[2 * axis + 1] - block[2 * axis]
 
 
-def _point(coords, index):
-    """全局下标 (i, j, k) 处的坐标。"""
-    return np.array([coords[key][index[2], index[1], index[0]] for key in COORD_KEYS])
-
-
 def _periodic_axes(zone) -> tuple[int, ...]:
     """源网格里两侧都是 ``BCSymmetryPolar`` 的轴。"""
     polar = set()
@@ -141,10 +137,17 @@ def _periodic_axes(zone) -> tuple[int, ...]:
                  if (axis, "-") in polar and (axis, "+") in polar)
 
 
-def periodic_source():
-    """per3 的“源”：25×25×25 的均匀立方体，三个方向的间距不同。"""
-    k, j, i = np.meshgrid(*(np.arange(n) for n in PER3_SIZE), indexing="ij")
-    return SimpleNamespace(vertex_size=PER3_SIZE, bcs=(), coords={
+def box_source():
+    """box27 的“源”：25×25×25 的均匀立方体，三个方向的间距不同，六个面全是远场
+    （下标是 0-based 闭区间，和读进来的 CGNS 边条一致）。"""
+    k, j, i = np.meshgrid(*(np.arange(n) for n in BOX_SIZE), indexing="ij")
+    m = BOX_SIZE[0] - 1
+    faces = {"i-": ((0, 0, 0), (0, m, m)), "i+": ((m, 0, 0), (m, m, m)),
+             "j-": ((0, 0, 0), (m, 0, m)), "j+": ((0, m, 0), (m, m, m)),
+             "k-": ((0, 0, 0), (m, m, 0)), "k+": ((0, 0, m), (m, m, m))}
+    bcs = tuple(SimpleNamespace(name=f"far {side}", bc_type="BCFarfield",
+                                point_range=faces[side]) for side in faces)
+    return SimpleNamespace(vertex_size=BOX_SIZE, bcs=bcs, coords={
         "Axx": 0.5 * i, "Ayy": 0.7 * j, "Azz": 1.1 * k})
 
 
@@ -165,50 +168,7 @@ def _link_cuts(blocks, records):
                 records[b[0]].append(ConnSpec(name, a[0], give, recv, transform=(1, 2, 3)))
 
 
-def _link_seams(zone, blocks, records, periodic_axes):
-    """周期方向上，露出低端的块面与露出高端的块配成周期接缝；返回这些面。"""
-    size, seams = zone.vertex_size, set()
-    for axis in periodic_axes:
-        end = size[axis]
-        for a in blocks:
-            if a[1][2 * axis] != 0 or a[1][2 * axis + 1] == end:
-                continue                   # a 的低侧面露在全局边界上，高侧面不在
-            for b in blocks:
-                if b[1][2 * axis + 1] != end or b[1][2 * axis] == 0:
-                    continue               # b 的高侧面露在全局边界上，低侧面不在
-                box = _overlap(a[1], b[1], axis)
-                if box is None:
-                    continue
-                index = [0, 0, 0]
-                for other, (lo, _hi) in zip((x for x in range(3) if x != axis), box):
-                    index[other] = lo
-                receiving = _point(zone.coords, index)
-                index[axis] = end - 1
-                shift = _point(zone.coords, index) - receiving       # 供体减接收
-                periodic = {"RotationCenter": (0.0, 0.0, 0.0),
-                            "RotationAngle": (0.0, 0.0, 0.0)}
-                recv = _face_range(a[1], axis, 0, box)
-                give = _face_range(b[1], axis, _extent(b[1], axis) - 1, box)
-                name = f"seam {a[0]} {b[0]}"
-                records[a[0]].append(ConnSpec(
-                    name, b[0], recv, give, transform=(1, 2, 3),
-                    periodic=dict(periodic, Translation=tuple(shift))))
-                records[b[0]].append(ConnSpec(
-                    name, a[0], give, recv, transform=(1, 2, 3),
-                    periodic=dict(periodic, Translation=tuple(-shift))))
-                seams |= {(a[0], AXIS_NAMES[axis] + "-"),
-                          (b[0], AXIS_NAMES[axis] + "+")}
-        for name, block in blocks:
-            for exposed, sign in ((block[2 * axis] == 0 and block[2 * axis + 1] != end, "-"),
-                                  (block[2 * axis + 1] == end and block[2 * axis] != 0, "+")):
-                if exposed and (name, AXIS_NAMES[axis] + sign) not in seams:
-                    raise ValueError(
-                        f"块 {name} 的 {AXIS_NAMES[axis]}{sign} 面露在周期方向的一端，"
-                        "却找不到露出另一端的块与它配成周期接缝")
-    return seams
-
-
-def _outer_faces(zone, blocks, seams):
+def _outer_faces(zone, blocks):
     """把源网格的边条裁剪到各块的外表面上，返回 {块名: [(名字, 类型, 范围)]}。"""
     size = zone.vertex_size
     patches = []
@@ -229,8 +189,6 @@ def _outer_faces(zone, blocks, seams):
             low = side.endswith("-")
             if not (block[2 * axis] == 0 if low else block[2 * axis + 1] == size[axis]):
                 continue                   # 这个侧面不在全局边界上
-            if (name, side) in seams:
-                continue                   # 周期接缝，不要边条
             others = [a for a in range(3) if a != axis]
             area = np.prod([box[a][1] - box[a][0] for a in others])
             covered, pieces = 0, []
@@ -252,14 +210,20 @@ def _outer_faces(zone, blocks, seams):
     return out
 
 
-def split_zone(zone, blocks, periodic_axes=()):
+def split_zone(zone, blocks):
     """把 ``zone`` 切成若干块，返回各块的 ``ZoneSpec``。
 
     ``blocks`` 是 ``(块名, (i0, i1, j0, j1, k0, k1))`` 的列表，下标是全局顶点下标、
-    左闭右开。块与块相接的面配成普通切口。``periodic_axes`` 里的轴按周期处理：
-    只露出低端的块面与露出高端的块配成周期接缝；两端都在同一个块里的，沿用
-    源网格在那里的边条。
+    左闭右开。块与块相接的面配成普通切口。源网格的周期轴（两侧都是
+    ``BCSymmetryPolar``）不能被切开：每一块都要覆盖整条周期轴，沿用源网格在那里的
+    边条；切开了报错（两个对应的周期面分属两块，求解器不支持）。源网格带着 1to1
+    连接（含用自连接表示的周期）的直接拒绝：周期只认边条写法。
     """
+    linked = [f"{conn.name} → {conn.donor_zone}" for conn in getattr(zone, "connections", ())]
+    if linked:
+        raise ValueError(
+            f"源网格带着 1to1 连接 {linked}：切网格只接受没有连接的单块网格；周期要写成边条 "
+            "BCSymmetryPolar（同轴正负成对），不认 1to1 自连接（jisen 2026-11-29 定）")
     size = tuple(zone.vertex_size)
     for name, block in blocks:
         for axis in range(3):
@@ -273,10 +237,16 @@ def split_zone(zone, blocks, periodic_axes=()):
         i0, i1, j0, j1, k0, k1 = block
         coords[name] = {key: np.ascontiguousarray(value[k0:k1, j0:j1, i0:i1])
                         for key, value in zone.coords.items()}
+    for axis in _periodic_axes(zone):
+        for name, block in blocks:
+            if block[2 * axis] != 0 or block[2 * axis + 1] != size[axis]:
+                raise ValueError(
+                    f"周期方向 {AXIS_NAMES[axis]} 被切开了：块 {name} 在这个方向只覆盖 "
+                    f"{block[2 * axis]}..{block[2 * axis + 1]}（整条轴是 0..{size[axis]}）；"
+                    "两个对应的周期面分属两块，求解器不支持，周期要留在同一个块内")
     records = {name: [] for name, _ in blocks}
     _link_cuts(blocks, records)
-    seams = _link_seams(zone, blocks, records, periodic_axes)
-    bcs = _outer_faces(zone, blocks, seams)
+    bcs = _outer_faces(zone, blocks)
     return [ZoneSpec(name=name, coords=coords[name], bcs=tuple(bcs[name]),
                      connections=tuple(records[name])) for name, _ in blocks]
 
@@ -298,16 +268,15 @@ def write_preset(preset, out_dir, src=None) -> Path:
     """
     out_dir = Path(out_dir)
     out = out_dir / f"{preset}.cgns"
-    if preset == "per3":
-        zone, source, periodic = periodic_source(), None, (0, 1, 2)
+    if preset == "box27":
+        zone, source = box_source(), None
     else:
         source = Path(src or DEFAULT_SRC)
         if out.resolve() == source.resolve():
             raise SystemExit("输出路径不能等于源网格：派生网格不得覆盖源文件")
         zone = mesh_cgns.read_cgns_zone(source, validate=False)
-        periodic = _periodic_axes(zone)
     blocks = preset_blocks(preset, zone.vertex_size)
-    specs = split_zone(zone, blocks, periodic)
+    specs = split_zone(zone, blocks)
     sidecar = {"preset": preset,
                "source": None if source is None else source.name,
                "global_vertices": list(zone.vertex_size),
@@ -323,7 +292,7 @@ def write_preset(preset, out_dir, src=None) -> Path:
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description="从 plate 单块网格切出第六步的多块网格")
     ap.add_argument("--preset", default="all", choices=("all", *PRESETS),
-                    help="预设名；all 写全部七个")
+                    help="预设名；all 写全部预设")
     ap.add_argument("--src", default=str(DEFAULT_SRC), help="源网格（单块 CGNS）")
     ap.add_argument("--out-dir", default=str(HERE / "step6_meshes"),
                     help="输出目录；每个预设写出 <名字>.cgns 和 <名字>.json")

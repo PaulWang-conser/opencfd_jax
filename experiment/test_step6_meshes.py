@@ -1,9 +1,10 @@
 """第六步的验收网格与辅助模块（U2）。
 
 锁四件事：
-  1. 七个预设都能被本项目读取器读入并通过拓扑校验，接口对的个数与计划一致；
+  1. 全部预设都能被本项目读取器读入并通过拓扑校验，接口都是普通切口，个数与计划一致；
   2. 各块的顶点数符合切口约定；按旁记把各块拼回去，与源网格逐位相同；
-  3. 外表面上的边条类型与源网格一致；周期接缝的平移是 (0, 0, 3)；
+  3. 外表面上的边条类型与源网格一致；周期方向被切开时，切网格的工具拒绝；源网格带着
+     1to1 连接的也拒绝；
   4. 同一个预设生成两次读回的坐标逐位相同；输出放到源网格上被拒绝；辅助模块
      对同一个预设只生成一次；预设从命令行跑得通。
 """
@@ -17,7 +18,7 @@ import pytest
 
 from opencfd_jax.src import mesh_cgns
 from opencfd_jax.src.axes import AXIS_NAMES
-from opencfd_jax.src.multiblock import CUT, SEAM
+from opencfd_jax.src.multiblock import CUT
 
 REPO = Path(__file__).resolve().parents[1]
 for path in (REPO, REPO / "experiment"):
@@ -28,18 +29,16 @@ from Grid.split_cgns import PRESETS, write_preset  # noqa: E402
 
 SOURCE = support.SOURCE
 pytestmark = pytest.mark.skipif(not SOURCE.exists(), reason="缺少源网格")
-FROM_PLATE = [preset for preset in PRESETS if preset != "per3"]
-INTERFACES = {"x2": (1, 1, 0), "y2": (1, 1, 0), "z2": (2, 1, 1),
-              "xyz8": (16, 12, 4), "t3": (3, 3, 0), "x2i6": (1, 1, 0),
-              "per3": (81, 54, 27)}
+FROM_PLATE = [preset for preset in PRESETS if preset != "box27"]
+INTERFACES = {"x2": 1, "y2": 1, "t3": 3, "t3v": 3, "x2i6": 1, "box27": 54}   # 接口对的个数
 DOCUMENTED = {
     "x2": {"blk-i0j0k0": (51, 40, 40), "blk-i1j0k0": (50, 40, 40)},
     "y2": {"blk-i0j0k0": (100, 21, 40), "blk-i0j1k0": (100, 20, 40)},
-    "z2": {"blk-i0j0k0": (100, 40, 21), "blk-i0j0k1": (100, 40, 20)},
     "t3": {"blk-left": (51, 40, 40), "blk-rlo": (50, 21, 40),
            "blk-rhi": (50, 20, 40)},
+    "t3v": {"blk-llo": (51, 21, 40), "blk-lhi": (50, 21, 40), "blk-top": (100, 20, 40)},
     "x2i6": {"blk-i0j0k0": (7, 40, 40), "blk-i1j0k0": (94, 40, 40)},
-    "per3": {"blk-i0j0k0": (9, 9, 9), "blk-i2j2k2": (9, 9, 9)},
+    "box27": {"blk-i0j0k0": (9, 9, 9), "blk-i2j2k2": (9, 9, 9)},
 }
 
 
@@ -70,10 +69,9 @@ def _face_codes(zone):
 @pytest.mark.parametrize("preset", PRESETS)
 def test_preset_passes_topology_with_the_planned_interfaces(preset):
     top = support.topology(preset)
-    total, cuts, seams = INTERFACES[preset]
     kinds = [it.kind for it in top.interfaces]
-    assert (len(kinds), kinds.count(CUT), kinds.count(SEAM)) == (total, cuts, seams)
-    assert f"接口对 {total} 个（普通切口 {cuts} 个，周期接缝 {seams} 个）" in top.report
+    assert kinds == [CUT] * INTERFACES[preset]
+    assert f"接口对 {INTERFACES[preset]} 个（都是普通切口）" in top.report
 
 
 # ---- 2. 尺寸、拼回 ----
@@ -89,10 +87,8 @@ def test_block_sizes_follow_the_cut_convention(preset):
     assert {zone.name: zone.vertex_size for zone in zones} == expected
     for name, size in DOCUMENTED.get(preset, {}).items():
         assert expected[name] == size
-    if preset == "xyz8":
-        assert {v[0] for v in expected.values()} == {51, 50}
-        assert {v[1] for v in expected.values()} == {21, 20}
-        assert {v[2] for v in expected.values()} == {21, 20}
+    if preset == "box27":
+        assert set(expected.values()) == {(9, 9, 9)}     # 25 个顶点在 8、16 切成三段，每段 9 个
 
 
 @pytest.mark.parametrize("preset", PRESETS)
@@ -112,7 +108,7 @@ def test_sidecar_ranges_tile_the_domain(preset):
 def test_reassembled_coordinates_match_the_source(preset, source):
     zones = mesh_cgns.read_cgns_zones(support.mesh_path(preset))
     note = support.sidecar(preset)
-    if preset == "per3":
+    if preset == "box27":
         k, j, i = np.meshgrid(*(np.arange(n) for n in (25, 25, 25)), indexing="ij")
         whole = {"Axx": 0.5 * i, "Ayy": 0.7 * j, "Azz": 1.1 * k}
     else:
@@ -122,7 +118,7 @@ def test_reassembled_coordinates_match_the_source(preset, source):
         assert back.tobytes() == value.tobytes(), key
 
 
-# ---- 3. 边条与周期接缝 ----
+# ---- 3. 边条 ----
 
 @pytest.mark.parametrize("preset", FROM_PLATE)
 def test_outer_bc_types_match_the_source(preset, source):
@@ -149,27 +145,23 @@ def test_x2_puts_inflow_on_the_left_and_outflow_on_the_right():
         "blk-i1j0k0": {"BCOutflow", "BCWall", "BCFarfield", "BCSymmetryPolar"}}
 
 
-@pytest.mark.parametrize("preset", ["z2", "xyz8"])
-def test_periodic_seams_translate_by_one_period(preset):
-    seams = [it for it in support.topology(preset).interfaces if it.kind == SEAM]
-    assert len(seams) == INTERFACES[preset][2]
-    for seam in seams:
-        assert np.abs(seam.translation - [0.0, 0.0, 3.0]).max() < 1e-12
+def test_cutting_a_periodic_axis_is_rejected(source):
+    """周期方向被切开：两个对应的周期面分属两块，求解器不支持（jisen 2026-11-29 定），
+    切网格的工具直接拒绝，不写出网格。"""
+    from Grid.split_cgns import _cartesian, _parts, split_zone
+    with pytest.raises(ValueError, match="周期方向 k 被切开了"):
+        split_zone(source, _cartesian(_parts(([], [], [20]), source.vertex_size)))
 
 
-def test_xyz8_report_separates_cut_and_seam_of_the_same_pair():
-    top = support.topology("xyz8")
-    pair = {"blk-i0j0k0", "blk-i0j0k1"}
-    between = [it for it in top.interfaces if {it.zone, it.donor_zone} == pair]
-    assert sorted(it.kind for it in between) == sorted([CUT, SEAM])
-    for it in between:
-        line, = [line for line in top.report.splitlines() if it.names[0] in line]
-        assert f"范围 {it.point_range[0]}..{it.point_range[1]}" in line
-        if it.kind == SEAM:
-            assert "平移" in line and "最大偏离" in line
+def test_a_source_with_1to1_connections_is_refused():
+    """源网格带着 1to1 连接（Poiseuille 夹具用自连接表示周期）：切网格的工具在入口拒绝，
+    周期只认边条写法（jisen 2026-11-29 定；sol 第 5 轮）。"""
+    from Grid.split_cgns import _cartesian, _parts, split_zone
+    zone = mesh_cgns.read_cgns_zone(REPO / "Grid" / "fixtures" / "poiseuille_box.cgns", validate=False)
+    assert zone.connections and all(conn.donor_zone == zone.name for conn in zone.connections)
+    with pytest.raises(ValueError, match="源网格带着 1to1 连接.*不认 1to1 自连接"):
+        split_zone(zone, _cartesian(_parts(([8], [], []), zone.vertex_size)))
 
-
-# ---- 4. 生成的确定性 ----
 
 def test_generating_twice_gives_identical_coordinates(tmp_path):
     first = mesh_cgns.read_cgns_zones(write_preset("y2", tmp_path / "a"))

@@ -364,7 +364,7 @@ def start(args, state=None) -> SimpleNamespace:
           f"Re={params.Re} Ama={params.Ama} Ref_T={params.Ref_T} Pr={params.Pr} "
           f"metrics={'on' if desc.has_metrics else 'off(Ajac=1)'} "
           f"dt-mode={dt_mode} out-prefix={prefix} "
-          f"config={getattr(args, 'config_path', None) or 'cli'}")
+          f"config={runtime_config.config_origin(args)}")
     _warn_forced_viscous(args, case, effective_viscous)
     if effective_viscous and args.ref_t is None:
         print("WARNING: Ref_T 用了缺省 288.15 K（空气）。Ref_T 是有量纲参考温度"
