@@ -28,6 +28,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import numbers
 import time
@@ -43,15 +44,17 @@ import numpy as np
 from . import boundary, config, init, io, mesh_cgns, runtime_config
 from .ana import diagnostic_line
 from .axes import AXIS_NAMES, SIDES, side_axis
-from .boundary import LAP, PERIODIC
-from .cases import cons_from_state, physical_params, plate_faces
+from .boundary import LAP, PERIODIC, MeshInfo
+from .cases import (check_inlet_profile, external_flow_faces, free_stream,
+                    inlet_profile, physical_params)
 from .errors import RuntimeExecutionError, SetupError
-from .fields import Grid
+from .fields import INFLOW, Grid
 from .mesh import (COORD_KEYS, METRIC_KEYS, compute_metrics_from_coords,
                    pad_coords)
 from .mesh_cgns import (CgnsError, CgnsZone, bc_kind, check_extent, face_axes,
                         face_boundary, side_of_face)
-from .solver import (inviscid_rhs, rk3_q1, rk3_q2, rk3_q3, scales_from_sizes)
+from .solver import (cfl_report, convective_cfl, inviscid_rhs, largest_cfl, rk3_q1,
+                     rk3_q2, rk3_q3, scales_from_sizes)
 from .viscous import viscous_divergence, viscous_fluxes
 
 CUT, SEAM, SELF = "cut", "seam", "self"     # 接口段的类别：普通切口、跨块周期接缝、块内自连接
@@ -624,6 +627,8 @@ class Block:
     ``coords`` 和 ``metrics`` 含鬼胞。``faces`` 只含物理面和块内周期面，接口面
     不在其中；它为空时调用方要跳过 ``execution.prepare``。轴级的
     ``execution.bcs`` 是占位值，``faces`` 非空时 ``prepare`` 不读它。
+    ``window`` 是本块在等价整块里的范围 ((i0,j0,k0),(i1,j1,k1))，左闭右开，从旁记来；
+    旁记没记位置时是 None（边界函数的 ``info.position`` 用它）。
     """
 
     name: str
@@ -635,6 +640,7 @@ class Block:
     faces: tuple
     execution: boundary.BoundaryExecution
     cons0: Any
+    window: tuple | None = None
 
 
 @dataclass(frozen=True)
@@ -642,12 +648,15 @@ class BlockSet:
     """装配好的全部块和它们的交换表。
 
     ``gamma`` 是物性参数里的比热比；``kernels`` 缓存编好的求解函数，按（参考尺度、
-    粘性导数的阶数）分开。
+    粘性导数的阶数、格式、``weno_tv``）分开。``sync_tables`` 是普通切口层的同步表
+    （:func:`build_sync_tables`），只在挂了边界函数或特殊边界脚本时有
+    （:func:`attach_boundaries`），否则是空元组。
     """
 
     blocks: tuple[Block, ...]
     tables: tuple[Exchange, ...]
     gamma: float
+    sync_tables: tuple = ()
     kernels: dict = field(default_factory=dict, compare=False, repr=False)
 
     def __getitem__(self, name: str) -> Block:
@@ -739,8 +748,86 @@ def build_exchange_tables(topology) -> tuple[Exchange, ...]:
     接收范围只取面内区对应的部分，切向的鬼胞不换。一个接收面上有几段时，相接的
     顶点归哪一段见 :func:`_vertex_owners`；建完自检每个接收槽恰好被一张表写到。
     """
+    tables = _interface_tables(topology, np.arange(1, LAP + 1), (CUT, SEAM), "交换表")
+    _check_single_writer(topology, tables)
+    return tables
+
+
+def build_sync_tables(topology, blocks) -> list:
+    """普通切口两侧共享的那层内点的同步写入：每个共享点一个源，其余副本各一条写入。
+
+    切口层上每个点两块各存一份，归等价整块里靠前的那块管（jisen 2026-11-29 定）。
+    但一个点可以同时落在几个方向的切口上——t3 的 (i=50, j=20) 顶点同时在 i 向和
+    j 向切口上——按"接收面"一张一张建表，同一副本会被写两次、或者从还没同步的副本
+    里取值，几份副本仍可能不一致。所以先把全部普通切口在 r=0 的点对收起来（下标映射
+    见 :func:`build_exchange_tables` 的表，正反两张都要），用并查集把同一物理点的副本
+    连成一组，每组选一个源，从源到组内其他副本各写一条：一个目标恰好一条写入，源不被
+    任何一条写，全部写入都从交换前的快照读，先后顺序无关。
+
+    源**优先选有写权的副本**——本块的物理面窗口含这个点（:func:`_rights` 的掩码）：组里可能有
+    窗口起点更靠前、但切口层被裁掉的块（t3v 的上块 j- 切口层裁掉，k- 周期边界点层的
+    True 也跟着被裁），让它的快照当源会把有写权那块回调写的值盖掉（sol 第 4 轮三审）。
+    写权是排序的首项，其后的候选（包括整组都没有写权的情形——这个点谁的窗口都不在，
+    回调本来就改不了它）一律沿用窗口起点、再按 zone 在文件里的顺序（没有旁记的块排在
+    有旁记的后面）。同步不因"没有写权"而跳过：两份副本在准备后若有差异，选源决定送进
+    右端项的状态。
+
+    返回 [(源块名, 目标块名, 源下标 (3, 点数), 目标下标 (3, 点数), ...)]，数组下标含
+    鬼胞偏移。周期接缝两侧的点差一个平移量、不重合，没有同步写入。没挂回调时不建
+    （``attach_boundaries`` 才调），推进路径不变。
+    """
+    order = {zone.name: n for n, zone in enumerate(topology.zones)}
+    window_of = {block.name: block.window for block in blocks}
+    rights = {block.name: _rights(topology, block, _block_info(topology, block))
+              for block in blocks}
+
+    def source_key(node):
+        zone, idx = node
+        window = window_of.get(zone)        # 窗口起点靠前的排前；没有旁记的排在有旁记的后面
+        rank = (1, order[zone]) if window is None else (0, window[0], order[zone])
+        return (not bool(rights[zone][tuple(int(v) for v in idx)]), *rank)   # 写权是首项
+
+    parent = {}
+
+    def find(node):
+        root = node
+        while parent[root] != root:
+            root = parent[root]
+        while parent[node] != root:               # 路径压缩
+            parent[node], node = root, parent[node]
+        return root
+
+    for table in _interface_tables(topology, np.zeros(1, dtype=int), (CUT,), "同步表"):
+        it = table.interface
+        for slot, source in zip(table.slots.T, table.sources.T):
+            recv, give = (it.zone, tuple(slot)), (it.donor_zone, tuple(source))
+            for node in (recv, give):
+                parent.setdefault(node, node)
+            a, b = find(recv), find(give)
+            if a != b:
+                parent[a] = b
+    groups = {}
+    for node in parent:
+        groups.setdefault(find(node), []).append(node)
+
+    writes = {}
+    for members in groups.values():
+        source = min(members, key=source_key)
+        for node in members:
+            if node == source:
+                continue
+            pair = writes.setdefault((source[0], node[0]), ([], []))
+            pair[0].append(source[1])
+            pair[1].append(node[1])
+    return [(src, dst, np.array(src_idx).T, np.array(dst_idx).T)
+            for (src, dst), (src_idx, dst_idx) in writes.items()]
+
+
+def _interface_tables(topology, layers, kinds, what) -> tuple[Exchange, ...]:
+    """:func:`build_exchange_tables` 和 :func:`build_sync_tables` 共用的建表：接收块
+    ``layers`` 给的各层 ← 供体的对应层，只建 ``kinds`` 里的接口类型，``what`` 用在
+    报错里。"""
     sizes = {zone.name: zone.vertex_size for zone in topology.zones}
-    layers = np.arange(1, LAP + 1)
     on_face = {}                # 接收面 → 落在它上面的接口段 (接口对, 这个面是不是它的接收侧)
     for pair in topology.interfaces:
         on_face.setdefault((pair.zone, pair.side), []).append((pair, True))
@@ -749,6 +836,8 @@ def build_exchange_tables(topology) -> tuple[Exchange, ...]:
              for face, segments in on_face.items()}
     tables = []
     for pair in topology.interfaces:
+        if pair.kind not in kinds:
+            continue
         back = Interface(                       # 反方向：供体接收，原接收块供体
             kind=pair.kind, zone=pair.donor_zone, side=pair.donor_side,
             donor_zone=pair.zone, donor_side=pair.side,
@@ -781,7 +870,7 @@ def build_exchange_tables(topology) -> tuple[Exchange, ...]:
                               + (mine[-1] - it.point_range[0][a]))
             grid = np.meshgrid(*(mine[a] for a in (2, 1, 0)), indexing="ij")
             source = np.meshgrid(*(theirs[a] for a in (2, 1, 0)), indexing="ij")
-            shape = [1, 1, 1]                      # 布尔表补上法向轴，好广播到四层鬼胞
+            shape = [1, 1, 1]                      # 布尔表补上法向轴，好广播到各层
             shape[2 - second] = keep.shape[0]      # 计算轴 a 对应数组轴 2-a
             shape[2 - first] = keep.shape[1]
             edge = ~np.broadcast_to(keep.reshape(shape), grid[0].shape)
@@ -789,21 +878,131 @@ def build_exchange_tables(topology) -> tuple[Exchange, ...]:
             sources = (np.stack(source) + LAP).reshape(3, -1)
             edge = edge.reshape(-1)
             slot_depth, source_depth = slots[2 - axis] - LAP, sources[2 - axis] - LAP
-            if not (np.all((slot_depth < 0) | (slot_depth >= sizes[it.zone][axis]))
+            # 接收槽在鬼胞里（交换表）或面的内点层上（同步表），总之不在内区内部
+            if not (np.all(~((slot_depth > 0) & (slot_depth < sizes[it.zone][axis] - 1)))
                     and np.all((source_depth >= 0) & (source_depth < n))):
-                raise ValueError(f"{it.names[0]} 的交换表越界：接收槽要在鬼胞里，供体源要在内区里")
+                raise ValueError(f"{it.names[0]} 的{what}越界：接收槽要在鬼胞里或面的"
+                                 "内点层上，供体源要在内区里")
             tables.append(Exchange(
                 interface=it, slots=slots[:, ~edge], sources=sources[:, ~edge],
                 yielded_slots=slots[:, edge], yielded_sources=sources[:, edge]))
-    _check_single_writer(topology, tables)
     return tuple(tables)
+
+
+def _inlet_sides(topology) -> dict[str, list[str]]:
+    """有入口面的块和它们的入口面 {块名: [面]}，按 zone 的顺序；没有入口面的块不在其中。"""
+    inlets = {}
+    for zone in topology.zones:
+        sides = [side for side in SIDES
+                 if (face := topology.faces[(zone.name, side)]).kind == PHYSICAL
+                 and bc_kind(face.bc_type) == INFLOW]
+        if sides:
+            inlets[zone.name] = sides
+    return inlets
+
+
+def _block_windows(note, zones):
+    """旁记里各块的范围 [(start, stop)]，按 zone 的顺序，下标从 0 开始、左闭右开。
+
+    旁记没记位置、块名或尺寸与网格对不上、或范围里有负数时返回 None。
+    """
+    entries = note.get("blocks") if note else None
+    if not (isinstance(entries, list) and len(entries) == len(zones)
+            and all(isinstance(entry, dict) and entry.get("name") == zone.name
+                    and _window(entry, list(zone.vertex_size))
+                    and min(entry["start"]) >= 0
+                    for entry, zone in zip(entries, zones))):
+        return None
+    return [(tuple(entry["start"]), tuple(entry["stop"])) for entry in entries]
+
+
+def _verify_partition(windows, topology, sources, case) -> None:
+    """核对旁记里的窗口恰好把等价整块划分开：每个面元恰好属于一块，普通切口两侧的
+    顶点在全局下标里重合。错位的旁记会在这里被拒，不会静默取错剖面的行。
+    """
+    def fail(text):
+        raise runtime_config.ConfigError(runtime_config.blame(
+            sources, "inflow_profile", text, case=case))
+
+    size = [max(stop[a] for _, stop in windows) for a in range(3)]
+    owner = np.full([n - 1 for n in size[::-1]], -1, dtype=np.int64)   # 每个面元属于哪块
+    for number, ((i0, j0, k0), (i1, j1, k1)) in enumerate(windows):
+        cells = owner[k0:k1 - 1, j0:j1 - 1, i0:i1 - 1]
+        if np.any(cells >= 0):
+            fail(f"多块网格的旁记里，块 {topology.zones[number].name} 的窗口和别的块盖住了"
+                 "同一批面元；旁记的窗口和网格对不上")
+        cells[...] = number
+    if np.any(owner < 0):
+        fail(f"多块网格的旁记里，等价整块有 {int((owner < 0).sum())} 个面元不属于任何块；"
+             "旁记的窗口和网格对不上")
+    where = {zone.name: number for number, zone in enumerate(topology.zones)}
+    for pair in topology.interfaces:
+        if pair.kind != CUT:
+            continue                       # 周期接缝两侧差一个平移量，块内周期面自连接，都不重合
+        start_recv = np.array(windows[where[pair.zone]][0])
+        start_donor = np.array(windows[where[pair.donor_zone]][0])
+        recv = np.array(pair.point_range)
+        donor = np.array(pair.point_range_donor)
+        box_recv = (recv.min(axis=0) + start_recv, recv.max(axis=0) + start_recv)
+        box_donor = (donor.min(axis=0) + start_donor, donor.max(axis=0) + start_donor)
+        if not (np.array_equal(box_recv[0], box_donor[0])
+                and np.array_equal(box_recv[1], box_donor[1])):
+            fail(f"多块网格的旁记里，接口 {pair.names[0]} 两侧在等价整块里的下标对不上"
+                 f"（接收 {box_recv[0].tolist()}..{box_recv[1].tolist()}，供体 "
+                 f"{box_donor[0].tolist()}..{box_donor[1].tolist()}）；旁记的窗口和网格对不上")
+
+
+def _check_sizes_match(windows, whole, mesh) -> None:
+    """旁记同时记着各块的窗口和等价整块的顶点数时，两者必须对上：整块尺寸取窗口的
+    最大终点。对不上说明旁记自相矛盾——检查点记 ``global_vertices``、拼整块、
+    ``info.position`` 三处会各用各的，先在这里拒绝（与 :func:`_global_sizes` 同报
+    初始化错误）。
+    """
+    derived = tuple(max(stop[a] for _, stop in windows) for a in range(3))
+    given = tuple(int(value) for value in whole)
+    if given != derived:
+        raise SetupError(
+            f"多块网格的旁记 {Path(mesh).with_suffix('.json')} 自相矛盾："
+            f"global_vertices={given!r}，但各块的窗口拼起来是 {derived}；"
+            "两处要用同一份等价整块尺寸")
+
+
+def _inlet_rows(args, topology, inlets, params, windows) -> dict[str, np.ndarray]:
+    """有入口面的各块该用的剖面行 {块名: (5, 这一块 j 向的点数)}。
+
+    剖面的行数核对的是等价整块 j 向的点数；每一块取旁记里自己的 j 向范围那几行。窗口
+    在 ``build_blocks`` 里已经通过划分校验（:func:`_verify_partition`），这里只核对
+    有没有窗口。
+    """
+    sources = getattr(args, "config_sources", None)
+    if windows is None:
+        raise runtime_config.ConfigError(runtime_config.blame(
+            sources, "inflow_profile",
+            "多块网格有入口面，网格旁边没有可用的旁记，取不到各块该用剖面的哪几行；"
+            "用 Grid/assemble_single.py 生成一份", case=args.case))
+    whole = max(stop[1] for _, stop in windows)
+    profile = inlet_profile(
+        args, [side for sides in inlets.values() for side in sides], whole, params)
+    rows = {}
+    for zone, (start, stop) in zip(topology.zones, windows):
+        if zone.name not in inlets:
+            continue
+        piece = profile[:, start[1]:stop[1]]
+        if piece.shape[1] != zone.nj:
+            raise runtime_config.ConfigError(runtime_config.blame(
+                sources, "inflow_profile",
+                f"旁记里块 {zone.name} 的 j 向范围 {start[1]}..{stop[1]} 超出等价整块的 "
+                f"{whole} 个点，取不到剖面的行", case=args.case))
+        rows[zone.name] = piece
+    return rows
 
 
 def build_blocks(topology, args, whole=None) -> BlockSet:
     """把校验过的拓扑变成可计算的块。
 
     ``whole`` 是等价单块的全局顶点数 (Ni, Nj, Nk)，从旁记来；没有时各块按自己
-    的轴长选坐标鬼层的规则。每块依次做四件事：
+    的轴长选坐标鬼层的规则。远场的来流和初场都按两个角给（inflow 边界不用它们，
+    入口面的值来自剖面文件）；有入口面的块用剖面文件里属于自己的那几行。每块依次做四件事：
 
     1. 坐标：按块内周期和 ``whole`` 铺满，再按交换表把接口旁的四层换成供体的；
     2. 度量：用逐侧标志算，普通切口一侧为 0，物理面和周期接缝为 1；
@@ -811,8 +1010,23 @@ def build_blocks(topology, args, whole=None) -> BlockSet:
     4. 取出物理面和块内周期面，按规范的六侧顺序交给 ``build_block_execution``。
     """
     params = physical_params(args)
-    inlet = cons_from_state(args.boundary_inflow, params).reshape(5, 1, 1)
-    farfield = cons_from_state(args.boundary_farfield, params)
+    stream = free_stream(getattr(args, "boundary_aoa", 0.0),
+                         getattr(args, "boundary_aoss", 0.0), params)
+    inlets = _inlet_sides(topology)
+    check_inlet_profile(args, bool(inlets))
+    sources = getattr(args, "config_sources", None)
+    if len(topology.zones) == 1:            # 只有一块：它就是整张网格，用不着旁记
+        windows = [((0, 0, 0), tuple(topology.zones[0].vertex_size))]
+    else:
+        windows = _block_windows(_sidecar(args.mesh), topology.zones)
+        if windows is not None:
+            # 窗口有三处用：入口剖面按它取行，边界函数的 info.position 报告位置，
+            # 检查点和拼整块按 global_vertices 记全局尺寸。错位或自相矛盾的旁记
+            # 在这里被拒，三处都不会静默取错。
+            _verify_partition(windows, topology, sources, args.case)
+            if whole is not None:
+                _check_sizes_match(windows, whole, args.mesh)
+    rows = _inlet_rows(args, topology, inlets, params, windows) if inlets else {}
     tables = build_exchange_tables(topology)
     face_of = topology.faces
 
@@ -848,7 +1062,7 @@ def build_blocks(topology, args, whole=None) -> BlockSet:
                     metrics[table.interface.donor_zone][key][tuple(table.sources)])
 
     blocks = []
-    for zone in topology.zones:
+    for number, zone in enumerate(topology.zones):
         grid = Grid(*zone.vertex_size)
         faces = []
         for side in SIDES:
@@ -859,16 +1073,158 @@ def build_blocks(topology, args, whole=None) -> BlockSet:
                     f"CGNS {face.bc_type} {list(face.sources)}"))
             elif face.kind == PERIODIC_FACE:
                 faces.append(face_boundary(side, PERIODIC, "块内周期"))
-        faces = plate_faces(tuple(faces), args.boundary_wall_temperature)
+        faces = external_flow_faces(
+            tuple(faces), args.boundary_wall_temperature,
+            getattr(args, "boundary_outlet_ghost", None) or "keep")
+        inlet = rows.get(zone.name)
         execution = boundary.build_block_execution(
-            grid, faces, inflow=inlet, farfield=farfield, phys=params)
+            grid, faces, inflow=None if inlet is None else inlet.reshape(5, 1, grid.nj),
+            farfield=stream, phys=params)
         blocks.append(Block(
             name=zone.name, grid=grid, dxs=(1.0, 1.0, 1.0), axes=(0, 1, 2),
             coords=MappingProxyType(coords[zone.name]),
             metrics=MappingProxyType(metrics[zone.name]), faces=faces,
             execution=execution,
-            cons0=grid.alloc().at[grid.inner()].set(inlet.reshape(5, 1, 1, 1))))
+            cons0=grid.alloc().at[grid.inner()].set(stream.reshape(5, 1, 1, 1)),
+            window=windows[number] if windows else None))
     return BlockSet(blocks=tuple(blocks), tables=tables, gamma=params.gamma)
+
+
+def _face_kinds(topology, name) -> dict:
+    """六面的边条 {面: 类别}：物理面按边条、块内周期面记 periodic、接口面记 interface。
+
+    接口面旁边的鬼胞由交换写，给边界函数的 ``info.faces`` 里记出来，改它不生效。
+    """
+    kinds = {}
+    for side in SIDES:
+        face = topology.faces[(name, side)]
+        if face.kind == PHYSICAL:
+            kinds[side] = bc_kind(face.bc_type)
+        elif face.kind == PERIODIC_FACE:
+            kinds[side] = PERIODIC
+        else:
+            kinds[side] = INTERFACE
+    return kinds
+
+
+def _window_kji(window):
+    """等价整块的窗口从旁记的 (i, j, k) 序转成 ``MeshInfo`` 的 (k, j, i) 序；None 原样过。"""
+    if window is None:
+        return None
+    (i0, j0, k0), (i1, j1, k1) = window
+    return ((k0, k1), (j0, j1), (i0, i1))
+
+
+def _block_info(topology, block) -> MeshInfo:
+    """按块构造 ``MeshInfo``：六面的边条（接口面记 ``interface``）、内区坐标、等价整块
+    窗口。库的边界函数（:func:`attach_boundaries`）和特殊边界脚本共用。"""
+    faces = tuple(SimpleNamespace(side=side, kind=kind)
+                  for side, kind in _face_kinds(topology, block.name).items())
+    inner = tuple(slice(LAP, LAP + n)
+                  for n in (block.grid.nk, block.grid.nj, block.grid.ni))
+    return MeshInfo(block.grid, {key: value[inner] for key, value in block.coords.items()},
+                    faces, position=_window_kji(block.window))
+
+
+def _rights(topology, block, info):
+    """本块物理面的读写窗口：布尔掩码，形状同 ``q`` 的空间维。
+
+    窗口 = 本块 ``faces``（物理面和块内周期面）上边界点一层 + 外面的鬼胞。普通切口
+    的高侧那块（切口是它的 "-" 接口面，它在等价整块里靠后）多裁一层：切口层不在
+    窗口里。切口层上每个点两块各存一份，归低侧那块管（统一写入者，jisen 2026-11-29
+    定）；高侧那份由程序按 :func:`build_sync_tables` 的表同步过来，回调在高侧改切口
+    层等于没改。周期接缝两侧的点不重合，各管各的，不裁也不同步。
+    """
+    shape = tuple(n + 2 * LAP for n in (block.grid.nk, block.grid.nj, block.grid.ni))
+    mask = np.zeros(shape, dtype=bool)
+    for face in block.faces:
+        mask[info.edge(face.side)] = True
+        mask[info.ghosts(face.side)] = True
+    for side in SIDES:
+        face = topology.faces[(block.name, side)]
+        if (face.kind == INTERFACE and side.endswith("-")
+                and any(segment.kind == CUT for segment in face.interfaces)):
+            mask[info.edge(side)] = False
+    return mask
+
+
+def _merge(q_new, q_old, mask):
+    """只有掩码里的改动生效：掩码外一律还原成 ``q_old``。
+
+    权限的落实（KTD3）：边界函数改了接口槽、切口层（高侧那块）或别的窗口外的东西，
+    合并时被丢弃——不用每次子步做设备到主机的比较，改了等于没改。
+    """
+    return jnp.where(mask[None], q_new, q_old)
+
+
+def _attach(built: BlockSet, topology: Topology, callbacks) -> BlockSet:
+    """把逐块的回调装进各自的执行器，配上普通切口层的同步表。
+
+    缓存换成空的：挂了回调的块集是另一套块，不能和原来的共用编好的求解函数（编译
+    缓存按参考尺度和格式等取键，不看回调）。
+    """
+    blocks = tuple(replace(block, execution=replace(block.execution, callback=callback))
+                   for block, callback in zip(built.blocks, callbacks))
+    return replace(built, blocks=blocks, sync_tables=build_sync_tables(topology, blocks), kernels={})
+
+
+def attach_boundaries(built: BlockSet, topology: Topology, boundary) -> BlockSet:
+    """把库的边界函数装进每块：每块一次 ``boundary(q, info)``，返回后只保留物理面窗口
+    里的改动。
+
+    窗口见 :func:`_rights`。``info`` 是按块构造的 :class:`boundary.MeshInfo`（六面的
+    边条里接口面记 ``interface``，``position`` 是等价整块里的窗口）。要在
+    ``compile_blocks`` 之前调用：执行器带着回调编译进求解函数。
+    """
+    callbacks = []
+    for block in built.blocks:
+        info = _block_info(topology, block)
+        mask = _rights(topology, block, info)
+        callbacks.append(lambda q, _info=info, _mask=mask: _merge(boundary(q, _info), q, _mask))
+    return _attach(built, topology, callbacks)
+
+
+def attach_script_boundaries(built: BlockSet, topology: Topology, args) -> BlockSet:
+    """把配置的特殊边界脚本装进每块（MO4）：``build_special_boundary(case)`` 拿到
+    ``case["blocks"]``（{块名: MeshInfo}，另有 ``params``），返回对象的 ``bc_apply(q, info)``
+    每块每子步调用一次，返回后只保留物理面窗口里的改动——权限和库的边界函数相同。
+
+    ``bc_apply`` 要能以两个位置参数调用：``bc_apply(q)``（单参）在多块上拒绝，拿不到
+    ``info`` 就分不清块。没有物理面的块 ``faces`` 为空，``solve_step`` 不调它的
+    ``prepare``，回调自然一次也不跑。加载、文件名校验、错误包装沿用单块的
+    ``init.load_script`` / ``init.call_script``。要在 ``compile_blocks`` 之前调用。
+    """
+    from .init import call_script, load_script       # 运行期导入：init 不依赖本模块
+    params = physical_params(args)
+    blocks_info = {block.name: _block_info(topology, block) for block in built.blocks}
+    special = call_script(load_script(args), {"blocks": blocks_info, "params": params}, args)
+    apply_one = special.bc_apply
+    needs_info = SetupError(
+        "多块的特殊边界脚本要把 bc_apply 写成 bc_apply(q, info)：q 是这一块的守恒量，"
+        "info 是这一块的网格信息（拿不到 info 就分不清块）；单参的写法只在单块上用")
+    try:
+        signature = inspect.signature(apply_one)
+    except (TypeError, ValueError):
+        signature = None                          # 看不出签名的，按双参放行
+    if signature is not None:
+        try:
+            signature.bind(None, None)            # 能以两个位置参数调用
+        except TypeError:
+            raise needs_info from None
+    name = getattr(args, "specificboundary", None)
+    callbacks = []
+    for block in built.blocks:
+        info = blocks_info[block.name]
+        mask = _rights(topology, block, info)
+
+        def callback(q, _info=info, _mask=mask, _apply=apply_one, _block=block.name):
+            out = _apply(q, _info)
+            if getattr(out, "shape", None) != q.shape:
+                raise SetupError(f"特殊边界脚本 {name} 在块 {_block} 上的 bc_apply 返回的不是和 q "
+                                 f"同形状 {q.shape} 的数组，得到 {getattr(out, 'shape', out)!r}")
+            return _merge(out, q, _mask)
+        callbacks.append(callback)
+    return _attach(built, topology, callbacks)
 
 
 def exchange(tables, states) -> dict:
@@ -996,16 +1352,20 @@ class BlockKernels:
     多块里恒为空的项：体积力、槽道源项。没有物理面的块没有 ``prepare``。
     """
 
-    def __init__(self, built: BlockSet, flux_scale, vis_order=None, plain=None):
+    def __init__(self, built: BlockSet, flux_scale, vis_order=None, plain=None,
+                 scheme="WENO7", weno_tv=None):
         self.blocks = built.blocks
         self.names = [block.name for block in built.blocks]
         self.tables = built.tables
         self.vis_order = vis_order
         if plain is None:
-            plain = _plain_kernels(built, flux_scale)
-        # 与粘性阶数无关的函数用同一批：compile_blocks 在同一组参考尺度下已经编过时就传进来
+            plain = _plain_kernels(built, flux_scale, scheme, weno_tv)
+        # 与粘性阶数无关的函数用同一批：compile_blocks 在同一组参考尺度、同一种格式下
+        # 已经编过时就传进来
         self.prepare, self.rhs = plain.prepare, plain.rhs
         self.q1, self.q2, self.q3, self.swap = plain.q1, plain.q2, plain.q3, plain.swap
+        # 普通切口层的同步（挂了回调时才有）：各块准备好以后、交换以前走一步
+        self.sync = plain.sync if built.sync_tables else None
         # 粘性关闭时不编这两个函数，求解函数与无粘时相同
         self.flux = ([flux_kernel(block, vis_order) for block in built.blocks]
                      if vis_order is not None else [])
@@ -1035,14 +1395,14 @@ def divergence_kernel(block, order):
         metrics=block.metrics, dif_bound=execution.band, dif_axis_map=(0, 1, 2)))
 
 
-def _plain_kernels(built: BlockSet, flux_scale):
+def _plain_kernels(built: BlockSet, flux_scale, scheme="WENO7", weno_tv=None):
     """与粘性无关的那部分求解函数：各块的物理准备、无粘 RHS、RK 组合和整轮的守恒量交换。"""
     gamma = built.gamma
 
     def rhs_of(block):
         return jax.jit(lambda q: inviscid_rhs(
             q, block.grid, gamma=gamma, bcs=block.execution.bcs,
-            axes=block.axes, dx=block.dxs, scheme="WENO7", weno_tv=None,
+            axes=block.axes, dx=block.dxs, scheme=scheme, weno_tv=weno_tv,
             metrics=block.metrics, dif_bound=block.execution.band,
             zero_state_ghosts=False, dif_axis_map=(0, 1, 2),
             farfield=block.execution.farfield, faces=block.faces,
@@ -1052,35 +1412,48 @@ def _plain_kernels(built: BlockSet, flux_scale):
                for block in built.blocks]
     rhs = [rhs_of(block) for block in built.blocks]
     q1, q2, q3 = jax.jit(rk3_q1), jax.jit(rk3_q2), jax.jit(rk3_q3)
-    # 整轮交换编成一个函数：接口多、块小时，逐表在 jit 外做会被宿主开销压倒
     where = {block.name: n for n, block in enumerate(built.blocks)}
-    plan = [(where[t.interface.zone], where[t.interface.donor_zone],
-             jnp.asarray(t.slots), jnp.asarray(t.sources))
-            for t in built.tables]
 
-    def swap(*states):                         # 读的都是交换前的快照
-        out = list(states)
-        for recv, give, slots, sources in plan:
-            out[recv] = out[recv].at[(slice(None),) + tuple(slots)].set(
-                states[give][(slice(None),) + tuple(sources)])
-        return tuple(out)
+    def mover(plan):
+        """把一组 (接收块号, 供体块号, 槽下标, 源下标) 编成一个函数：每条写入从供体的
+        快照读、往接收块写，返回新的各块状态。整轮编成一个函数：接口多、块小时，逐条
+        在 jit 外做会被宿主开销压倒。没有写入时是原样返回（互不相连的块没有交换表）。"""
+        plan = [(recv, give, jnp.asarray(slots), jnp.asarray(sources))
+                for recv, give, slots, sources in plan]
 
+        def move(*states):                     # 读的都是交换前的快照
+            out = list(states)
+            for recv, give, slots, sources in plan:
+                out[recv] = out[recv].at[(slice(None),) + tuple(slots)].set(
+                    states[give][(slice(None),) + tuple(sources)])
+            return tuple(out)
+        return jax.jit(move)
+
+    swap_plan = [(where[t.interface.zone], where[t.interface.donor_zone],
+                  t.slots, t.sources) for t in built.tables]
+    # move 的实参顺序是 (接收块, 供体块, 目标下标, 源下标)；同步表的元组是
+    # (源块, 目标块, 源下标, 目标下标)，方向反过来
+    sync_plan = [(where[dst], where[src], d_idx, s_idx)
+                 for src, dst, s_idx, d_idx in built.sync_tables]
     return SimpleNamespace(prepare=prepare, rhs=rhs, q1=q1, q2=q2, q3=q3,
-                           swap=jax.jit(swap))
+                           swap=mover(swap_plan), sync=mover(sync_plan))
 
 
-def compile_blocks(built: BlockSet, flux_scale, vis_order=None) -> BlockKernels:
-    """给一套块编求解函数；同一套块、同一组参考尺度、同一个粘性导数的阶数只编一次。
+def compile_blocks(built: BlockSet, flux_scale, vis_order=None,
+                   scheme="WENO7", weno_tv=None) -> BlockKernels:
+    """给一套块编求解函数；同一套块、同一组参考尺度、同一个粘性导数的阶数、同一种格式
+    只编一次。
 
     ``vis_order`` 是粘性导数的阶数，CD6 是 6、CD8 是 8（表见 ``CD_ORDER``）；
     ``None`` 关闭粘性，编出来的求解函数与无粘时相同。与粘性无关的函数（物理准备、无粘
-    RHS、RK 组合、守恒量交换）在同一组参考尺度下只编一次，几种阶数共用同一批。
+    RHS、RK 组合、守恒量交换）在同组参考尺度、同格式（含 ``weno_tv`` 开关）下只编一次，
+    几种粘性阶数共用同一批。
     """
-    key = (tuple(float(value) for value in flux_scale), vis_order)
+    key = (tuple(float(value) for value in flux_scale), vis_order, scheme, weno_tv)
     if key not in built.kernels:
-        plain = next((kernels for (scale, _), kernels in built.kernels.items()
-                      if scale == key[0]), None)
-        built.kernels[key] = BlockKernels(built, key[0], key[1], plain)
+        plain = next((kernels for (scale, _, sch, tv), kernels in built.kernels.items()
+                      if scale == key[0] and sch == scheme and tv == weno_tv), None)
+        built.kernels[key] = BlockKernels(built, key[0], key[1], plain, scheme, weno_tv)
     return built.kernels[key]
 
 
@@ -1114,9 +1487,15 @@ def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
         return [swapped[name] for name in names]
 
     def get_ready(stage):
-        """物理准备，然后同步交换；返回 (准备好的各块, 准备并交换过的各块)。"""
+        """物理准备，然后同步交换；返回 (准备好的各块, 准备并交换过的各块)。
+
+        挂了回调时中间多一步：普通切口层归低侧那块管，把它的值同步给高侧那块
+        （``kernels.sync``），两块在切口层上保持一份状态、切口处守恒。没挂回调时
+        ``kernels.sync`` 是 None，路径与以前相同。"""
         ready = [prepare(state) if prepare is not None else state
                  for prepare, state in zip(kernels.prepare, stage)]
+        if kernels.sync is not None:
+            ready = list(kernels.sync(*ready))
         return ready, swap_all(ready)
 
     def get_audit(ready, state):
@@ -1297,27 +1676,49 @@ def _restart(args, built, params):
     messages = []
     if unchecked:
         messages.append("检查点里没有记这些项，没有核对：" + "、".join(unchecked))
+    note = io.legacy_case_note(meta, args.case)
+    if note:
+        messages.append(note)
     if any(changed):
         messages.append(f"精度变了：检查点是 {field.dtype}，这一次是 {dtype}，续出来的值会跟着变")
     return start, t, step, messages
 
 
-def run(args, setup: MultiSetup) -> None:
-    """多块运行的主循环：逐块串行推进，每个保存步存一个检查点（R30、R33、KTD10）。
+def start(args, setup: MultiSetup, boundary=None) -> SimpleNamespace:
+    """多块路径的准备：从装配做到推进以前。
 
-    步长、终止条件和保存时机与单块的 ``main.run`` 相同。每个显示步对每块各打印
-    一行诊断。检查点里每块一个数组，带一份块清单，``_meta`` 不写 ``N``。粘性打开时
-    启动信息多一行：粘性导数的阶数和 Re、Ama、参考温度、Pr；参考温度取缺省值时的
-    提示与单块相同。给了 ``--restart`` 就从那张检查点接着算。
+    命令行和库接口共用这一段：装配各块、编译、启动信息、续算的检查点、报告 CFL 数、
+    预热。精度在这里设置（建任何 JAX 数组以前）；放行校验（``enter``）在它之前，两边
+    都不受精度开关影响。``boundary`` 是库的边界函数（每块一次，只许改本块物理面的
+    窗口，见 :func:`attach_boundaries`），命令行不传。返回推进要用的东西：``args``、
+    ``built``（各块的装配）、``kernels``、``params``、起点 ``cons``（{块名: 守恒量}）、
+    ``t``、``step``，还有 ``prefix`` 和检查点的块清单 ``listing``。
     """
+    init.configure_precision(args)
+    weno_tv = None
+    if args.scheme == "WENO7-SYMBO" and getattr(args, "weno_tv", False):
+        from .schemes import WENO7_TV_LIMITER_DEFAULT, WENO7_TV_MAX_DEFAULT
+        weno_tv = (WENO7_TV_LIMITER_DEFAULT, WENO7_TV_MAX_DEFAULT)
     whole = _global_sizes(args.mesh)
     try:
         built = build_blocks(setup.topology, args, whole)
-        # plate 不强制粘性，生效的粘性就是 args.viscous；导数的阶数与单块同一张表
+        script = getattr(args, "specificboundary", None)
+        if script and boundary is not None:
+            raise SetupError("配置里的特殊边界脚本和库的边界函数不能同时用："
+                             "去掉 specificboundary，或者不传 boundary")
+        if script:
+            built = attach_script_boundaries(built, setup.topology, args)
+        elif boundary is not None:
+            built = attach_boundaries(built, setup.topology, boundary)
+        # external_flow 不强制粘性，生效的粘性就是 args.viscous；导数的阶数与单块同一张表
         vis_order = CD_ORDER[args.vis_order] if args.viscous else None
-        kernels = compile_blocks(built, setup.flux_scale, vis_order)
+        kernels = compile_blocks(built, setup.flux_scale, vis_order, args.scheme, weno_tv)
     except mesh_cgns.CgnsError as exc:       # 交换表建完后的自检
         raise SetupError(f"多块网格没有通过校验：{exc}") from exc
+    except runtime_config.ConfigError:
+        raise                                # 入口剖面的问题：照配置错误报
+    except SetupError:
+        raise                                # 特殊边界脚本加载、入口校验的错：原样报
     except Exception as exc:
         raise SetupError(f"多块网格装配失败：{exc}") from exc
     params = physical_params(args)
@@ -1340,7 +1741,15 @@ def run(args, setup: MultiSetup) -> None:
         print(f"restart: file={args.restart} step={step} t={t}")
         for message in messages:
             print(f"提示：{message}")
-    t0 = time.time()
+        if getattr(args, "specificboundary", None):
+            print("提示：带了特殊边界脚本，不保证与不中断的运行在阈值内一致")
+    # 续算以后才报告。算的是初场或检查点内区的状态（入口剖面和壁面点在首个右
+    # 端项里才写）；每个方向先在各块里取最大，再跨块取最大。
+    # 只报告，不改步长
+    print(cfl_report(largest_cfl([
+        convective_cfl(cons[block.name], block.grid, params, block.metrics, block.dxs,
+                       args.dt, block.axes)
+        for block in built.blocks])))
     # 进循环以前先用起点状态空跑一步、结果丢掉：所有编译都在这一步完成，编译出的错
     # 和第一步跑出来的错分得开。solve_step 是纯函数，不改变 cons。
     try:
@@ -1351,6 +1760,25 @@ def run(args, setup: MultiSetup) -> None:
             f"case={args.case} step=0 t={t} dt={args.dt} "
             f"blocks={len(built.blocks)} "
             f"原始异常={type(exc).__name__}: {exc}") from exc
+    return SimpleNamespace(args=args, built=built, kernels=kernels, params=params,
+                           cons=cons, t=t, step=step, prefix=prefix, listing=listing)
+
+
+def advance(started):
+    """多块的推进循环，每算完一步交出 ``(步号, 时间, {块名: 守恒量})``。
+
+    诊断和存盘都在这里，命令行和库接口共用：每个显示步对每块各打印一行诊断，每个
+    保存步存一个检查点（R30、R33、KTD10）——检查点里每块一个数组，带一份块清单，
+    ``_meta`` 不写 ``N``。步长、终止条件和保存时机与单块的 ``main.advance`` 相同。
+
+    交出的各块 ``cons`` 带鬼胞，到下一步开始以前有效：整步的 jit 把输入的缓冲捐出去
+    了，下一步一开始它就不能再用。要留住这一步的流场，先拷走或者换成原始变量（库
+    接口的 ``steps`` 就是这么做的）。
+    """
+    args, built, kernels = started.args, started.built, started.kernels
+    params, prefix, listing = started.params, started.prefix, started.listing
+    cons, t, step = started.cons, started.t, started.step
+    t0 = time.time()
     while t < args.end_time and step < args.end_step:
         dt = min(args.dt, args.end_time - t)
         try:
@@ -1384,18 +1812,24 @@ def run(args, setup: MultiSetup) -> None:
                     f"case={args.case} step={step} t={t} dt={dt} "
                     f"blocks={len(built.blocks)} "
                     f"输出路径={path} 原始异常={type(exc).__name__}: {exc}") from exc
+        yield step, t, cons
     print(f"done: t={t:.4f}, steps={step}, wall={time.time() - t0:.2f}s")
+
+
+def run(args, setup: MultiSetup) -> None:
+    """多块运行：:func:`start` 做准备，:func:`advance` 推进，命令行和库共用这两段。"""
+    for _ in advance(start(args, setup)):
+        pass
 
 
 # ---- 入口判定与放行校验 ----
 
-# 多块模式只放行缺省值、显式给出就报错的参数；出处由 runtime_config.where 反查
+# 多块模式只放行缺省值、显式给出就报错的参数；出处由 runtime_config.where 反查。
+# 出口的 boundary_outlet_ghost 从 2026-11-28 起放开（MO1），weno_tv 从 MO5 起放开
+# （WENO7-SYMBO 的开关），都不在清单里。
 _NOT_GIVEN = (
-    "weno_tv",
-    "boundary_outlet_ghost",
     "ni", "nj", "nk",
     "tw",
-    "inflow_profile",
     "plate_x0",
     "plate_x1",
     "plate_h",
@@ -1423,18 +1857,11 @@ def _check_release(args) -> None:
     def stop(name: str, text: str) -> None:
         raise SetupError(f"多块模式不放行：{runtime_config.blame(sources, name, text)}")
 
-    if getattr(args, "case", None) != "plate":
-        stop("case", f"算例是 {getattr(args, 'case', None)!r}，只放行 plate")
-    if getattr(args, "scheme", None) != "WENO7":
-        stop("scheme", f"格式是 {getattr(args, 'scheme', None)!r}，只放行 WENO7")
-    if getattr(args, "fp32", False):
-        stop("fp32", "精度是 FP32，只放行 FP64")
+    if getattr(args, "case", None) != "external_flow":
+        stop("case", f"算例是 {getattr(args, 'case', None)!r}，只放行 external_flow")
     dt = getattr(args, "dt", None)
     if dt is None or not np.isfinite(dt) or dt <= 0.0:
         stop("dt", f"步长 dt={dt!r}，需要有限正数的固定步长")
-    if getattr(args, "specificboundary", None):
-        stop("specificboundary",
-             f"带了特殊边界脚本 {args.specificboundary!r}（specificboundary），多块暂不支持")
     for name in _NOT_GIVEN:
         if _given(args, name):
             stop(name, "显式给出了这个参数；多块模式只放行它的缺省值，取值与缺省相同时也算给出")
@@ -1467,36 +1894,44 @@ def _check_flux_scale(args, meta) -> tuple[float, float, float]:
 
 
 def _check_config(args, meta) -> tuple[float, float, float]:
-    """配置层面的要求：输出间隔为正，边条状态齐全，壁温为正，参考尺度有着落。"""
+    """配置层面的要求：输出间隔为正，壁温为正，参考尺度有着落。"""
     sources = getattr(args, "config_sources", None)
     for name in ("kstep_show", "kstep_save"):
         if getattr(args, name, 0) <= 0:
             raise runtime_config.ConfigError(runtime_config.blame(
                 sources, name, f"输出间隔 {name} 必须是正数，得到 {getattr(args, name)}"))
-    labels = (("boundary_inflow", "inflow"),
-              ("boundary_farfield", "farfield"),
-              ("boundary_wall_temperature", "wall_temperature"))
-    missing = [f"boundary.{label}" for key, label in labels
-               if getattr(args, key, None) is None]
-    if missing:
+    if getattr(args, "boundary_wall_temperature", None) is None:
         raise runtime_config.ConfigError(
-            f"plate 的多块运行缺少 boundary 参数 {missing}；入口、远场和壁温由 "
+            "external_flow 的多块运行缺少 boundary 参数 ['boundary.wall_temperature']；壁温由 "
             "JSON 给出，命令行没有对应的选项")
     if args.boundary_wall_temperature <= 0:
         raise runtime_config.ConfigError(runtime_config.blame(
             sources, "boundary_wall_temperature",
-            "plate 的多块运行要求等温壁的 boundary.wall_temperature 大于 0，得到 "
+            "external_flow 的多块运行要求等温壁的 boundary.wall_temperature 大于 0，得到 "
             f"{args.boundary_wall_temperature:g}"))
     return _check_flux_scale(args, meta)
+
+
+def reject_single_block_extras(args) -> None:
+    """不是多块的运行（内置网格、单 zone 的文件、显式选了一个 zone）显式给了多块专属的
+    参数就报错。命令行入口和库接口共用，两边的判定保持一致。
+    """
+    if getattr(args, "flux_scale", None) is not None:
+        raise runtime_config.ConfigError(runtime_config.blame(
+            getattr(args, "config_sources", None), "flux_scale",
+            "只在多块网格上使用：内置网格、单 zone 的文件和显式选了 --cgns-zone "
+            "的运行不要给出"))
 
 
 def enter(args) -> MultiSetup | None:
     """入口判定与放行校验。返回 None 表示走单块路径。
 
-    ``main.run`` 在开头调用它。有网格、没有 ``--cgns-zone``、文件里不止一个 zone
-    时走多块路径。判定只用 zone 元数据：文件打不开、只有一个 zone 时交给单块路径，
-    它的报错与没有多块路径时相同；不止一个 zone 而其中有读不出来的，按多块网格
-    的校验报错。放行校验在读取坐标之前完成。
+    ``main.run`` 在开头调用它，库接口的 ``load`` 也用它（校验同一套）。有网格、没有
+    ``--cgns-zone``、文件里不止一个 zone 时走多块路径。判定只用 zone 元数据：文件
+    打不开、只有一个 zone 时交给单块路径，它的报错与没有多块路径时相同；不止一个
+    zone 而其中有读不出来的，按多块网格的校验报错。放行校验在读取坐标之前完成。
+    精度不在这里设置（库的调用者有自己的全局精度），挪到了 ``start``——``enter``
+    往后的读网格和剖面校验都不受精度开关影响。
     """
     meta = None
     if (getattr(args, "mesh", None)
@@ -1508,18 +1943,13 @@ def enter(args) -> MultiSetup | None:
             # 单块路径，由它报错：探测这一步不许改变单块路径的报错。
             meta = None
     if meta is None or len(meta) < 2:
-        if getattr(args, "flux_scale", None) is not None:
-            raise runtime_config.ConfigError(runtime_config.blame(
-                getattr(args, "config_sources", None), "flux_scale",
-                "只在多块网格上使用：内置网格、单 zone 的文件和显式选了 --cgns-zone "
-                "的运行不要给出"))
+        reject_single_block_extras(args)
         return None
     problems = [zone.problem for zone in meta if zone.problem is not None]
     if problems:
         raise SetupError(f"多块网格没有通过校验：{problems[0]}")
     _check_release(args)
     scale = _check_config(args, meta)
-    init.configure_precision(args)
     try:
         topology = build_topology(mesh_cgns.read_cgns_zones(args.mesh))
     except mesh_cgns.CgnsError as exc:
@@ -1529,5 +1959,7 @@ def enter(args) -> MultiSetup | None:
         # 没通过校验。消息里带着原始异常的类型和文字。
         raise SetupError(
             f"多块网格没有通过校验：{type(exc).__name__}: {exc}") from exc
+    # 有没有入口面，要知道全部 zone 的边条才定得下来，所以放在读完网格以后
+    check_inlet_profile(args, bool(_inlet_sides(topology)))
     print(topology.report)
     return MultiSetup(topology=topology, flux_scale=scale)

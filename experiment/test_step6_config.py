@@ -3,7 +3,7 @@
 锁六件事：
   1. 放行的多块配置返回拓扑并打印接口报告；
   2. 没验收过的开关都在读坐标之前被拦住：生效值（精度、格式、步长、算例、特殊边界脚本）
-     和显式给出的参数（``--weno-tv``、``--outlet-ghost``、网格尺寸、内置 plate 专用的
+     和显式给出的参数（``--weno-tv``、网格尺寸、内置 plate 专用的
      几个参数）各查各的；粘性从第七步起放行，粘性导数的阶数 CD6、CD8 都放行；
   3. 参考尺度必须给出、是有限正数、不小于任何一块按自身尺寸算出的分量；没有走
      多块路径时给出了也报错；
@@ -47,7 +47,7 @@ PLATE = support.SOURCE
 POISEUILLE = REPO / "Grid" / "fixtures" / "poiseuille_box.cgns"
 pytestmark = pytest.mark.skipif(not PLATE.exists(), reason="缺少源网格")
 
-FLOW = {"rho": 1.0, "u": 1.0, "v": 0.0, "w": 0.0, "T": 1.0}
+CONST = REPO / "Grid" / "testcgnstest-inlet-const.dat"     # x2 的第一块有入口面
 ConfigError = runtime_config.ConfigError
 
 
@@ -59,12 +59,11 @@ def _cli(*argv):
 
 
 def _config(mesh, overrides=None):
-    """一份放行的多块 plate 配置；``overrides`` 按点路径改，值是 None 表示删掉。"""
+    """一份放行的多块 external_flow 配置；``overrides`` 按点路径改，值是 None 表示删掉。"""
     cfg = {
-        "case": {"name": "plate"},
+        "case": {"name": "external_flow"},
         "mesh": {"format": "cgns", "file": str(mesh)},
-        "boundary": {"inflow": dict(FLOW), "farfield": dict(FLOW),
-                     "wall_temperature": 1.0},
+        "boundary": {"wall_temperature": 1.0, "inflow_profile": str(CONST)},
         "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
         "numerics": {"scheme": "WENO7", "vis_order": "CD8", "viscous": False,
                      "flux_scale": [1521, 3861, 3861]},
@@ -132,26 +131,16 @@ def test_command_line_can_switch_off_a_viscous_json(tmp_path):
 UNRELEASED = [
     # (JSON 的改动, 命令行, 报错里应当出现的字样)
     # 粘性从第七步起放行，粘性导数的阶数 CD6、CD8 都放行（CD6 是补尾巴 C1 加的，见
-    # test_step7_config），所以阶数不在这张表里
-    ({"precision": "fp32"}, (), "FP64"),
-    ({}, ("--fp32",), "FP64"),
-    ({"numerics.scheme": "UP7"}, (), "WENO7"),
-    ({}, ("--scheme", "UP7"), "WENO7"),
-    ({"numerics.weno_tv": True}, (), "weno-tv"),
-    ({}, ("--weno-tv",), "weno-tv"),
-    ({}, ("--no-weno-tv",), "weno-tv"),
-    ({"boundary.outlet_ghost": "keep"}, (), "outlet-ghost"),
-    ({}, ("--outlet-ghost", "keep"), "outlet-ghost"),
+    # test_step7_config），所以阶数不在这张表里；精度 FP32、格式和 weno_tv 从 MO5 起
+    # 放行，也不在这张表里
     ({}, ("--ni", "100"), "--ni"),            # 与网格相同的尺寸，显式给了也算
     ({}, ("--nj", "40"), "--nj"),
     ({}, ("--nk", "40"), "--nk"),
-    ({"case.name": "poiseuille", "boundary.inflow": None,
-      "boundary.farfield": None, "boundary.wall_temperature": None}, (), "plate"),
+    ({"case.name": "poiseuille", "boundary.wall_temperature": None,
+      "boundary.inflow_profile": None}, (), "external_flow"),
     ({"time.dt": None}, (), "dt"),
     ({}, ("--dt", "nan"), "dt"),
-    ({"specificboundary": "trip.py"}, (), "specificboundary"),
     ({}, ("--tw", "1.0"), "--tw"),
-    ({}, ("--inflow-profile", "unused.txt"), "--inflow-profile"),
     ({}, ("--plate-x0", "0.1"), "--plate-x0"),
     ({}, ("--plate-x1", "0.25"), "--plate-x1"),
     ({}, ("--plate-h", "0.12"), "--plate-h"),
@@ -180,11 +169,11 @@ def test_reader_errors_surface_once_the_config_is_released(tmp_path):
 
 
 def test_pure_command_line_without_boundary_states_is_rejected(tmp_path):
-    explicit = _cli("--case", "plate", "--mesh", str(support.mesh_path("x2")),
+    explicit = _cli("--case", "external_flow", "--mesh", str(support.mesh_path("x2")),
                     "--dt", "1e-4", "--scheme", "WENO7", "--no-viscous",
                     "--flux-scale", "1521", "3861", "3861")
     args = runtime_config.resolve_args(explicit, None, main.build_parser().parse_args([]))
-    with pytest.raises(ConfigError, match=r"boundary\.(inflow|farfield|wall_temperature)"):
+    with pytest.raises(ConfigError, match=r"boundary\.wall_temperature"):
         multiblock.enter(args)
 
 
@@ -229,7 +218,7 @@ def test_unreadable_single_zone_mesh_keeps_its_old_error(tmp_path):
     assert multiblock.enter(args) is None                    # 交给原路径
     with pytest.raises(SetupError, match="无法打开") as info:
         main.run(args)
-    assert str(info.value).startswith("初始化失败：case=plate")
+    assert str(info.value).startswith("初始化失败：case=external_flow")
 
 
 def test_zone_count_decides_the_path_when_the_file_has_two_bases(tmp_path):
@@ -283,7 +272,7 @@ def test_undecodable_size_in_a_single_zone_file_keeps_the_old_error(tmp_path):
         node.create_dataset(" data", data=np.full((3, 3), b"x", dtype="S1"))
     args = _resolve(tmp_path, {"numerics.flux_scale": None}, mesh=bad)
     assert multiblock.enter(args) is None                 # 交给原路径
-    with pytest.raises(SetupError, match="初始化失败：case=plate") as info:
+    with pytest.raises(SetupError, match="初始化失败：case=external_flow") as info:
         main.run(args)
     assert "invalid literal" in str(info.value)
 
@@ -316,7 +305,7 @@ def test_damaged_zone_type_node_is_reported_without_a_raw_exception(tmp_path):
         node.create_dataset(" data", data=np.array([[7], [6], [0]], dtype=np.int32))
     args = _resolve(tmp_path, {"numerics.flux_scale": None}, mesh=one)
     assert multiblock.enter(args) is None
-    with pytest.raises(SetupError, match="初始化失败：case=plate") as info:
+    with pytest.raises(SetupError, match="初始化失败：case=external_flow") as info:
         main.run(args)
     assert "Zone_t data 需要 (3,3)" in str(info.value)
 
@@ -375,7 +364,10 @@ def test_damaged_mesh_files_never_raise_raw_exceptions(tmp_path):
 def test_multiblock_path_runs_in_fp64(tmp_path):
     config.disable_x64()
     try:
-        multiblock.enter(_resolve(tmp_path))
+        args = _resolve(tmp_path)
+        setup = multiblock.enter(args)
+        assert config.precision_name() == "float32"   # 校验不设精度；精度在 start 里设（库要保住调用者的）
+        multiblock.start(args, setup)
         assert config.precision_name() == "float64"
         assert jnp.zeros(1).dtype == jnp.float64
     finally:
@@ -387,14 +379,15 @@ def test_multiblock_path_runs_in_fp64(tmp_path):
 def test_unreleased_run_from_the_command_line_reports_one_line(tmp_path):
     path = tmp_path / "case.json"
     path.write_text(json.dumps(_config(support.mesh_path("x2"), {
-        "numerics.viscous": True, "numerics.scheme": "UP7"})), encoding="utf-8")
+        "numerics.viscous": True})), encoding="utf-8")
     done = subprocess.run(
-        [sys.executable, "-m", "opencfd_jax.src.main", "--config", str(path)],
+        [sys.executable, "-m", "opencfd_jax.src.main", "--config", str(path),
+         "--ni", "100"],
         cwd=PROJECT, capture_output=True, text=True)
     assert done.returncode == 2, done.stderr
     assert "Traceback" not in done.stderr
     reported = [line for line in done.stderr.splitlines() if "初始化错误" in line]
-    assert len(reported) == 1 and "scheme" in reported[0]
+    assert len(reported) == 1 and "--ni" in reported[0]
 
 
 def test_unreadable_mesh_from_the_command_line_keeps_one_line(tmp_path):

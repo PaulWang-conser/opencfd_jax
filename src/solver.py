@@ -13,6 +13,8 @@ du 的符号约定（OCFD_Schemes.cu:306 核实）：
 有意义——每轴只需填该轴鬼胞（每轴 stencil 只沿该轴）。
 """
 
+import math
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -70,6 +72,51 @@ def flux_scales_for(grid, dxs, metrics):
     if metrics is None or tuple(float(d) for d in dxs) != (1.0, 1.0, 1.0):
         return None
     return scales_from_sizes((grid.ni, grid.nj, grid.nk))
+
+
+# 各计算方向的余子式向量在 metrics 里的键，顺序 (i, j, k)；inviscid_rhs 取的也是这三组
+_COFACTORS = (("Akx", "Aky", "Akz"), ("Aix", "Aiy", "Aiz"), ("Asx", "Asy", "Asz"))
+
+
+def convective_cfl(cons, grid, phys, metrics, dx, dt, axes=(0, 1, 2)):
+    """三个计算方向上的对流 CFL 数，在内区上取最大；没求解的方向记 NaN。
+
+    和右端项用同一套度量。方向 α 上是 dt × |Ajac| × (|u·Aα| + c·‖Aα‖) ÷ hα：Aα 是这个
+    方向的余子式向量，hα 是计算步长 ``dx``，c 是声速。直角网格上就是 dt·(|u|+c)/Δx。
+    没有度量的内置算例，Aα 取单位向量、Ajac 取 1。``metrics`` 各项与 ``cons`` 同形状
+    （含鬼胞）。
+    """
+    q = np.asarray(cons)[grid.inner()]
+    spatial = grid.inner()[1:]                # 度量没有变量轴，形状是 (nk, nj, ni)
+    rho = q[0]
+    u, v, w = q[1] / rho, q[2] / rho, q[3] / rho
+    c = np.sqrt(phys.gamma * (phys.gamma - 1.0) * (q[4] / rho - 0.5 * (u * u + v * v + w * w)))
+    dxs = (dx, dx, dx) if isinstance(dx, (int, float)) else dx
+    cfl = [math.nan] * 3
+    for axis in axes:
+        if metrics is None:
+            vector = [1.0 if n == axis else 0.0 for n in range(3)]
+            jac = 1.0
+        else:
+            vector = [np.asarray(metrics[key])[spatial] for key in _COFACTORS[axis]]
+            jac = np.asarray(metrics["Ajac"])[spatial]
+        area = np.sqrt(sum(component * component for component in vector))
+        normal = vector[0] * u + vector[1] * v + vector[2] * w
+        cfl[axis] = dt * float(np.max(np.abs(jac) * (np.abs(normal) + c * area))) / dxs[axis]
+    return tuple(cfl)
+
+
+def largest_cfl(parts):
+    """几个块各自的对流 CFL 数，每个方向取其中最大的。"""
+    return tuple(np.nanmax(np.asarray(parts), axis=0))
+
+
+def cfl_report(cfl) -> str:
+    """启动信息里报告对流 CFL 数的一行；没求解的方向记 ``-``。"""
+    known = [value for value in cfl if not math.isnan(value)]
+    shown = ["-" if math.isnan(value) else f"{value:.6g}" for value in cfl]
+    return (f"cfl_convective: i={shown[0]} j={shown[1]} k={shown[2]} max="
+            f"{'-' if not known else format(max(known), '.6g')}")
 
 
 def _rhs_along_axis(cons, axis, grid, gamma, epsl_sw, bcs, dxs,

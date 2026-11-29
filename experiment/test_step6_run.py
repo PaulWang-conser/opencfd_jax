@@ -31,6 +31,7 @@ for path in (REPO, REPO / "experiment"):
     sys.path.insert(0, str(path))
 
 import step6_support as support  # noqa: E402
+import step7_support as step7  # noqa: E402
 from Grid.make_cgns_fixture import ZoneSpec, build_multizone  # noqa: E402
 from Grid.split_cgns import periodic_source  # noqa: E402
 from step6_support import two_blocks  # noqa: E402
@@ -165,11 +166,10 @@ def test_flux_scale_reaches_the_rhs_in_i_j_k_order(tmp_path, monkeypatch):
         return jnp.zeros_like(cons)
 
     monkeypatch.setattr(multiblock, "inviscid_rhs", spy)
-    path = tmp_path / "mesh.cgns"
-    build_multizone(path, two_blocks())
+    path = step7._written(tmp_path / "mesh.cgns", two_blocks())     # 带入口面的网格顺带配旁记
     built = multiblock.build_blocks(
         multiblock.build_topology(mesh_cgns.read_cgns_zones(path)),
-        support.plate_args(support.mesh_path("x2")))
+        support.external_flow_args(path))
     kernels = multiblock.compile_blocks(built, (2.0, 3.0, 5.0))
     for n, block in enumerate(built.blocks):
         assert np.all(np.asarray(kernels.rhs[n](jnp.zeros(block.grid.shape))) == 0.0)
@@ -258,7 +258,7 @@ def test_center_block_skips_prepare_and_matches_a_periodic_single_block(tmp_path
             bcs.append((f"{letter}{sign}", "BCSymmetryPolar", (tuple(lo), tuple(hi))))
     path = tmp_path / "periodic.cgns"
     build_multizone(path, [ZoneSpec(name="Zone 1", coords=source.coords, bcs=bcs)])
-    state = init.prepare(support.plate_args(path))
+    state = init.prepare(support.external_flow_args(path))
     domain = tuple(float(np.max(value)) for value in state.desc.coords.values())
     start = support.with_field(
         state, lambda coords, params: support.acceptance_state(coords, params, domain))

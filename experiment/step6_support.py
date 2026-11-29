@@ -5,7 +5,7 @@
     放系统临时目录），``sidecar`` 读旁记，``topology`` 读入并做拓扑校验，
     ``blocks`` 装配各块，``kernels`` 编求解函数；``reassemble`` 按旁记把各块拼回
     全局，``split_field`` 反过来把全局的场切给各块；
-  - 等价的单块：``reference`` 和 ``periodic_reference`` 是单块参考，``plate_args``
+  - 等价的单块：``reference`` 和 ``periodic_reference`` 是单块参考，``external_flow_args``
     和 ``run_args`` 给运行参数，``formal_step`` 和 ``formal_trace`` 走正式入口；
     ``acceptance_state`` 是验收初场，``compare`` 按阈值比较（阈值见 ``RTOL``）；
   - 合成小网格的构造（``block``、``two_blocks``、``seam_blocks``、``t_blocks``），以及
@@ -78,44 +78,81 @@ def topology(preset: str):
 
 
 FLOW = {"rho": 1.0, "u": 1.0, "v": 0.0, "w": 0.0, "T": 1.0}
+CONST_PROFILE = REPO / "Grid" / "testcgnstest-inlet-const.dat"   # 参考网格的常数入口剖面，40 行
+_ZONES: dict[str, tuple] = {}          # 网格路径 → 读进来的各块
 
 
-def plate_args(mesh) -> argparse.Namespace:
-    """plate 的运行参数：无粘、WENO7、固定步长，网格取 ``mesh``。
+def zones_of(mesh) -> tuple:
+    """读进来的各块（``mesh_cgns.read_cgns_zones``）。每个网格只读一次。"""
+    from opencfd_jax.src import mesh_cgns
+    if mesh not in _ZONES:
+        _ZONES[mesh] = mesh_cgns.read_cgns_zones(mesh)
+    return _ZONES[mesh]
 
-    配置按网格文件名的主干存成 JSON，放在网格的临时目录里。文件已经存在、但里面
-    记的网格路径不是这次的 ``mesh`` 时重写：同名而路径不同的网格（例如测试里临时
-    生成的文件）不能读到别的网格留下的配置。各预设的块、单块参考和验收共用同一组
-    物性和边条状态。
+
+def has_inlet(mesh) -> bool:
+    """网格里有没有入口面（``BCInflow``）。"""
+    return any(bc.bc_type == "BCInflow" for zone in zones_of(mesh) for bc in zone.bcs)
+
+
+def const_profile(mesh) -> Path:
+    """有入口面的网格能用的常数剖面（每一行都是自由来流）。
+
+    行数要等于整张网格 j 向的点数：参考网格的那份直接用；行数不同的（合成小网格），按点数
+    在网格的临时目录里另写一份。多块网格的点数取旁记里的，没有旁记时取各块里最长的。
+    """
+    zones = zones_of(mesh)
+    try:
+        rows = json.loads(Path(mesh).with_suffix(".json").read_text(encoding="utf-8"))["global_vertices"][1]
+    except (OSError, ValueError, KeyError, TypeError):
+        rows = max(zone.nj for zone in zones)
+    if rows == 40:
+        return CONST_PROFILE
+    path = MESH_DIR / f"const-inlet-{rows}.dat"
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("y rho u v T\n" + "\n".join(
+            f"{0.1 * j:.6f} 1.0 1.0 0.0 1.0" for j in range(rows)) + "\n", encoding="utf-8")
+    return path
+
+
+def external_flow_args(mesh) -> argparse.Namespace:
+    """external_flow 的运行参数：无粘、WENO7、固定步长，网格取 ``mesh``。
+
+    配置按网格文件名的主干存成 JSON，放在网格的临时目录里。文件已经有了、内容和这次要写的
+    不一样时重写：同名而路径不同的网格（例如测试里临时生成的文件）不能读到别的网格留下的
+    配置，写法改过的旧配置也不会被接着用。各预设的块、单块参考和验收共用同一组物性；自由
+    来流的两个角都是 0，网格有入口面时给参考网格的常数剖面（每一行都是自由来流）。
     """
     from opencfd_jax.src import main, runtime_config
     mesh = str(mesh)
-    path = MESH_DIR / f"plate-{Path(mesh).stem}.json"
+    path = MESH_DIR / f"external_flow-{Path(mesh).stem}.json"
+    config = {
+        "case": {"name": "external_flow"},
+        "mesh": {"format": "cgns", "file": mesh},
+        "boundary": {"wall_temperature": 1.0,
+                     **({"inflow_profile": str(const_profile(mesh))} if has_inlet(mesh) else {})},
+        "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
+        "numerics": {"scheme": "WENO7", "vis_order": "CD8", "viscous": False},
+        "time": {"dt": 0.0001, "end_time": 0.0002, "end_step": 2},
+        "output": {"dir": str(MESH_DIR / "out"), "kstep_show": 1,
+                   "kstep_save": 2},
+    }
     try:
-        stale = json.loads(path.read_text(encoding="utf-8"))["mesh"]["file"] != mesh
-    except (OSError, ValueError, KeyError, TypeError):
+        stale = json.loads(path.read_text(encoding="utf-8")) != config
+    except (OSError, ValueError):
         stale = True
     if stale:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({
-            "case": {"name": "plate"},
-            "mesh": {"format": "cgns", "file": mesh},
-            "boundary": {"inflow": dict(FLOW), "farfield": dict(FLOW),
-                         "wall_temperature": 1.0},
-            "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
-            "numerics": {"scheme": "WENO7", "vis_order": "CD8", "viscous": False},
-            "time": {"dt": 0.0001, "end_time": 0.0002, "end_step": 2},
-            "output": {"dir": str(MESH_DIR / "out"), "kstep_show": 1,
-                       "kstep_save": 2},
-        }, ensure_ascii=False), encoding="utf-8")
+        path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
     return runtime_config.resolve_args(
         {}, runtime_config.load_config(str(path)),
         main.build_parser().parse_args([]))
 
 
 def run_args(preset: str, **changes) -> argparse.Namespace:
-    """预设网格的多块运行参数：在 ``plate_args`` 上给出参考尺度，再按需要改几项。"""
-    base = vars(plate_args(mesh_path(preset)))
+    """预设网格的多块运行参数：在 ``external_flow_args`` 上给出参考尺度，再按需要改几项。"""
+    base = vars(external_flow_args(mesh_path(preset)))
     return argparse.Namespace(**{**base, "flux_scale": FLUX_SCALE, **changes})
 
 
@@ -123,7 +160,7 @@ def reference():
     """等价的单块：验收网格的源（y 向拉伸的 plate，100×40×40），装配一次并缓存。"""
     if "single" not in _BUILT:
         from opencfd_jax.src import init
-        _BUILT["single"] = init.prepare(plate_args(SOURCE))
+        _BUILT["single"] = init.prepare(external_flow_args(SOURCE))
     return _BUILT["single"]
 
 
@@ -150,7 +187,7 @@ def blocks(preset: str):
     if preset not in _BUILT:
         from opencfd_jax.src import multiblock
         _BUILT[preset] = multiblock.build_blocks(
-            topology(preset), plate_args(mesh_path(preset)),
+            topology(preset), external_flow_args(mesh_path(preset)),
             sidecar(preset)["global_vertices"])
     return _BUILT[preset]
 

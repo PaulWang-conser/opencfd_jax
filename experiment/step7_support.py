@@ -41,8 +41,8 @@ PERIODIC_DOMAIN = (24.0, 48.0, 72.0)        # 它的边长：25 个顶点，间�
 # ---- 打开粘性的单块 ----
 
 def viscous_args(mesh, vis_order="CD8"):
-    """打开粘性的 plate 配置：在第六步的 ``plate_args`` 上只改粘性开关和导数的阶数。"""
-    base = vars(support.plate_args(mesh))
+    """打开粘性的 external_flow 配置：在第六步的 ``external_flow_args`` 上只改粘性开关和导数的阶数。"""
+    base = vars(support.external_flow_args(mesh))
     return argparse.Namespace(**{**base, "viscous": True, "vis_order": vis_order})
 
 
@@ -218,18 +218,31 @@ SYNTHETIC_NAMES = [item[0] for item in SYNTHETIC.values()]
 SYNTHETIC_SCALE = (1.0, 1.0, 1.0)       # 合成小网格的参考尺度：只进无粘项
 
 
-def _written(path, zones):
-    """写出合成网格；已经写过就不再写。网格放在系统临时目录，各次测试共用。"""
-    from Grid.make_cgns_fixture import build_multizone
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if not path.exists():
-        build_multizone(path, zones)
-    return path
-
-
 def _zone(name, coords, bcs):
     from Grid.make_cgns_fixture import ZoneSpec
     return ZoneSpec(name=name, coords=coords, bcs=tuple(bcs))
+
+
+def _written(path, zones):
+    """写出网格，写过的不再写。网格放在系统临时目录，各次测试共用。
+
+    有入口面的多块网格交给拼整块的工具写：它顺带配一份旁记，这样的网格要靠旁记里各块的
+    位置取剖面的行（见 test_freestream_inlet）。拼出来的整块也留在同一个目录里。
+    """
+    from Grid.make_cgns_fixture import build_multizone
+    path.parent.mkdir(parents=True, exist_ok=True)
+    inlet = len(zones) > 1 and any(kind == "BCInflow" for spec in zones for _, kind, _ in spec.bcs)
+    if path.exists() and (path.with_suffix(".json").exists() or not inlet):
+        return path
+    if not inlet:
+        build_multizone(path, zones)
+        return path
+    from Grid.assemble_single import write_assembled
+    staging = path.parent / "raw" / path.name
+    staging.parent.mkdir(parents=True, exist_ok=True)
+    build_multizone(staging, zones)
+    write_assembled(staging, path.parent)
+    return path
 
 
 def synthetic(key: str):

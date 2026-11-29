@@ -34,7 +34,7 @@ for path in (REPO, REPO / "experiment"):
     sys.path.insert(0, str(path))
 
 import step6_support as support  # noqa: E402
-from Grid.make_cgns_fixture import build_multizone  # noqa: E402
+import step7_support as step7  # noqa: E402
 from step6_support import (seam_blocks, stair_blocks, strip_blocks, t_blocks,  # noqa: E402
                            two_blocks)
 
@@ -42,17 +42,21 @@ COORDS = support.COORDS
 pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
 
 
+def _mesh(tmp_path, zones):
+    """写出一个合成网格，返回它的路径。有入口面的网格顺带配上旁记（装配时要靠它取剖面的行）。"""
+    return step7._written(tmp_path / "mesh.cgns", zones)
+
+
 def _topology(tmp_path, zones):
     """写出一个合成网格并校验拓扑。"""
-    path = tmp_path / "mesh.cgns"
-    build_multizone(path, zones)
-    return multiblock.build_topology(mesh_cgns.read_cgns_zones(path))
+    return multiblock.build_topology(mesh_cgns.read_cgns_zones(_mesh(tmp_path, zones)))
 
 
 def _build(tmp_path, zones):
-    """写出一个合成网格并装配成块。"""
+    """写出一个合成网格并装配成块；运行参数按这张网格给，入口剖面的行数才对得上。"""
+    path = _mesh(tmp_path, zones)
     return multiblock.build_blocks(
-        _topology(tmp_path, zones), support.plate_args(support.mesh_path("x2")))
+        multiblock.build_topology(mesh_cgns.read_cgns_zones(path)), support.external_flow_args(path))
 
 
 _with_record = support.with_record
@@ -293,7 +297,8 @@ MESH_NAMES = ["两块切口", "周期接缝", "T 形", "阶梯", "一格宽的�
 def _built(tmp_path, zones):
     """写出合成网格，返回 (校验过的拓扑, 装配好的块)。"""
     top = _topology(tmp_path, zones)
-    return top, multiblock.build_blocks(top, support.plate_args(support.mesh_path("x2")))
+    return top, multiblock.build_blocks(
+        top, support.external_flow_args(tmp_path / "mesh.cgns"))
 
 
 @pytest.mark.parametrize("zones", MESHES, ids=MESH_NAMES)

@@ -136,14 +136,10 @@ def test_config_file_whose_top_level_is_not_an_object(tmp_path, capsys):
     ({"output": {"kstep_save": "1"}},
      "kstep_save（命令行 --kstep-save，JSON output.kstep_save）："
      "output.kstep_save 需要整数，得到 str（JSON 给的）"),
-    ({"case": {"name": "plate"}, "boundary": {"wall_temperature": "1"}},
+    ({"case": {"name": "external_flow"}, "boundary": {"wall_temperature": "1"}},
      "boundary_wall_temperature（JSON boundary.wall_temperature）："
      "boundary.wall_temperature 需要数值，得到 str（JSON 给的）"),
-    ({"case": {"name": "plate"},
-      "boundary": {"inflow": {"rho": "1", "u": 1, "v": 0, "w": 0, "T": 1}}},
-     "boundary_inflow（JSON boundary.inflow）："
-     "boundary.inflow.rho 需要数值，得到 str（JSON 给的）"),
-], ids=["超出范围", "类型不对", "只有 JSON 能给的字段", "状态里的一个分量"])
+], ids=["超出范围", "类型不对", "只有 JSON 能给的字段"])
 def test_json_field_errors_carry_the_origin(tmp_path, raw, expected):
     path = tmp_path / "case.json"
     path.write_text(json.dumps(raw), encoding="utf-8")
@@ -165,6 +161,29 @@ def test_unknown_fields_keep_their_message(tmp_path, raw, expected):
     assert str(info.value) == expected
 
 
+@pytest.mark.parametrize("case_name", ["plate", "external_flow"], ids=["plate", "external_flow"])
+def test_both_inflow_profile_keys_are_rejected(tmp_path, case_name):
+    """同一个参数有两个 JSON 键（case.inflow_profile 和 boundary.inflow_profile）：
+    同时给就报配置错误，不管哪个算例（sol 第 3 轮：此前错键被静默覆盖）。"""
+    raw = {"case": {"name": case_name, "inflow_profile": "case 键的值"},
+           "boundary": {"inflow_profile": "boundary 键的值"}}
+    path = tmp_path / "case.json"
+    path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+    with pytest.raises(runtime_config.ConfigError) as info:
+        runtime_config.load_config(str(path))
+    assert "boundary.inflow_profile 和 case.inflow_profile 同时给了这个参数" in str(info.value)
+
+
+def test_dropped_inflow_farfield_fields_get_a_hint(tmp_path):
+    """照着 2026-11-27 以前的 input.json 写的 boundary.inflow：报未知字段，并提示来流的新写法。"""
+    raw = {"boundary": {"inflow": {"rho": 1, "u": 1, "v": 0, "w": 0, "T": 1}}}
+    path = tmp_path / "case.json"
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(runtime_config.ConfigError) as info:
+        runtime_config.load_config(str(path))
+    assert "这两个字段已取消，来流改用 boundary.aoa、boundary.aoss 和 boundary.inflow_profile" in str(info.value)
+
+
 # ---- 5. 合并后的校验：注明是哪一边给的 ----
 
 def test_merged_check_for_a_command_line_value(capsys):
@@ -179,14 +198,14 @@ def test_merged_check_for_a_json_value(tmp_path, capsys):
     line = one_line(startup(capsys, "--config", str(path), "--dt", "1e-4"))
     assert line == ("配置错误：boundary_outlet_ghost（命令行 --outlet-ghost，"
                     "JSON boundary.outlet_ghost）：boundary.outlet_ghost 只适用于算例 "
-                    "['plate']，当前为 'sod'（JSON 给的）")
+                    "['external_flow']，当前为 'sod'（JSON 给的）")
 
 
 def test_merged_check_for_the_same_value_from_the_command_line(capsys):
     line = one_line(startup(capsys, "--outlet-ghost", "copy", "--dt", "1e-4"))
     assert line == ("配置错误：boundary_outlet_ghost（命令行 --outlet-ghost，"
                     "JSON boundary.outlet_ghost）：boundary.outlet_ghost 只适用于算例 "
-                    "['plate']，当前为 'sod'（命令行给的）")
+                    "['external_flow']，当前为 'sod'（命令行给的）")
 
 
 def test_plate_parameters_in_the_wrong_order(tmp_path, capsys):
@@ -225,16 +244,16 @@ def test_invalid_dt(capsys, value, note):
 
 
 def test_missing_mesh_file(tmp_path, capsys):
-    """sod 不支持 CGNS 网格，所以要带上算例 plate，才轮得到核对网格文件。"""
+    """sod 不支持 CGNS 网格，所以要带上算例 external_flow，才轮得到核对网格文件。"""
     missing = tmp_path / "nope.cgns"
-    line = one_line(startup(capsys, "--case", "plate", "--mesh-format", "cgns",
+    line = one_line(startup(capsys, "--case", "external_flow", "--mesh-format", "cgns",
                             "--mesh", str(missing), "--dt", "1e-4"))
     assert line == ("配置错误：mesh（命令行 --mesh，JSON mesh.file）："
                     f"命令行给的文件不存在或不可读：{missing}")
 
 
 def test_cgns_format_without_a_mesh_file(capsys):
-    line = one_line(startup(capsys, "--case", "plate", "--mesh-format", "cgns",
+    line = one_line(startup(capsys, "--case", "external_flow", "--mesh-format", "cgns",
                             "--dt", "1e-4"))
     assert line == ('配置错误：mesh（命令行 --mesh，JSON mesh.file）：'
                     'mesh.format="cgns" 需要 mesh.file')
@@ -262,19 +281,10 @@ def test_non_positive_output_interval_from_the_command_line(tmp_path, capsys):
 
 MULTI_RELEASE = [
     # (JSON 的改动, 命令行, 出处, 原因, 原因后面注明的来源)
-    ({"numerics.scheme": "UP7"}, (), "scheme（命令行 --scheme，JSON numerics.scheme）",
-     "格式是 'UP7'，只放行 WENO7", "JSON 给的"),
-    ({}, ("--scheme", "UP7"), "scheme（命令行 --scheme，JSON numerics.scheme）",
-     "格式是 'UP7'，只放行 WENO7", "命令行给的"),
-    ({"case.name": "poiseuille", "boundary.inflow": None, "boundary.farfield": None,
-      "boundary.wall_temperature": None, "numerics.flux_scale": None}, (),
-     "case（命令行 --case，JSON case.name）", "算例是 'poiseuille'，只放行 plate", "JSON 给的"),
-    ({"specificboundary": "trip.py"}, (),
-     "specificboundary（命令行 --specificboundary，JSON specificboundary）",
-     "带了特殊边界脚本 'trip.py'（specificboundary），多块暂不支持", "JSON 给的"),
-    ({"numerics.weno_tv": True}, (),
-     "weno_tv（命令行 --weno-tv 和 --no-weno-tv，JSON numerics.weno_tv）",
-     RELEASE_NOTE, "JSON 给的"),
+    ({"case.name": "poiseuille", "boundary.wall_temperature": None,
+      "boundary.inflow_profile": None, "numerics.flux_scale": None}, (),
+     "case（命令行 --case，JSON case.name）", "算例是 'poiseuille'，只放行 external_flow",
+     "JSON 给的"),
     ({}, ("--ni", "100"), "ni（命令行 --ni）", RELEASE_NOTE, "命令行给的"),
     ({}, ("--tw", "1.0"), "tw（命令行 --tw，JSON physics.tw）", RELEASE_NOTE, "命令行给的"),
 ]
@@ -282,8 +292,7 @@ MULTI_RELEASE = [
 
 @needs_mesh
 @pytest.mark.parametrize("overrides, argv, origin, reason, given", MULTI_RELEASE,
-                         ids=["JSON 的格式", "命令行的格式", "算例", "特殊边界脚本",
-                              "JSON 的 weno_tv", "命令行的 ni", "命令行的 tw"])
+                         ids=["算例", "命令行的 ni", "命令行的 tw"])
 def test_multiblock_release_errors_carry_the_origin(
         tmp_path, capsys, overrides, argv, origin, reason, given):
     path = _config_of(tmp_path, support.mesh_path("x2"), overrides)
@@ -430,7 +439,7 @@ def test_multiblock_warmup_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(multiblock, "solve_step", _boom)
     with pytest.raises(RuntimeExecutionError) as info:
         multiblock.run(args, setup)
-    assert str(info.value) == ("运行期错误（RHS 预热）：case=plate step=0 t=0.0 dt=0.0001 "
+    assert str(info.value) == ("运行期错误（RHS 预热）：case=external_flow step=0 t=0.0 dt=0.0001 "
                                "blocks=2 原始异常=RuntimeError: boom")
 
 
@@ -449,7 +458,7 @@ def test_multiblock_time_stepping_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(multiblock, "solve_step", second_call_fails)
     with pytest.raises(RuntimeExecutionError) as info:
         multiblock.run(args, setup)
-    assert str(info.value) == ("运行期错误（时间推进）：case=plate step=1 t=0.0 dt=0.0001 "
+    assert str(info.value) == ("运行期错误（时间推进）：case=external_flow step=1 t=0.0 dt=0.0001 "
                                "blocks=2 原始异常=RuntimeError: boom")
     assert calls == [DT, DT]                     # 空跑的一步在前，用的是起点状态
 
@@ -463,7 +472,7 @@ def test_multiblock_save_failure(tmp_path, monkeypatch):
     with pytest.raises(RuntimeExecutionError) as info:
         multiblock.run(args, setup)
     target = f"{out}/{io.checkpoint_name('x2', 1)}"
-    assert str(info.value) == ("运行期错误（存盘）：case=plate step=1 t=0.0001 dt=0.0001 "
+    assert str(info.value) == ("运行期错误（存盘）：case=external_flow step=1 t=0.0001 dt=0.0001 "
                                f"blocks=2 输出路径={target} 原始异常=RuntimeError: boom")
 
 
@@ -499,13 +508,14 @@ def test_rk3_functions_take_no_boundary_callback():
 
 STANDARD = REPO / "src" / "input.json"
 STANDARD_CONTENT = {
-    "case": {"name": "plate"},
+    "case": {"name": "external_flow"},
     "mesh": {"format": "cgns", "file": "../Grid/testcgnstest.cgns"},
     "boundary": {
-        "inflow": {"rho": 1, "u": 1, "v": 0, "w": 0, "T": 1},
-        "farfield": {"rho": 1, "u": 1, "v": 0, "w": 0, "T": 1},
+        "aoa": 0.0,
+        "aoss": 0.0,
         "wall_temperature": 1.0,
         "outlet_ghost": "keep",
+        "inflow_profile": "../Grid/testcgnstest-inlet-const.dat",
     },
     "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
     "numerics": {"scheme": "WENO7", "viscous": True, "vis_order": "CD8"},
@@ -523,7 +533,7 @@ def _resolve_config(path, *argv):
 
 
 def test_standard_input_json_has_the_agreed_content():
-    """单块 plate 的全部键，一个不多一个不少；相对路径相对 JSON 所在的目录。"""
+    """单块 external_flow 的全部键，一个不多一个不少；相对路径相对 JSON 所在的目录。"""
     assert json.loads(STANDARD.read_text(encoding="utf-8")) == STANDARD_CONTENT
 
 

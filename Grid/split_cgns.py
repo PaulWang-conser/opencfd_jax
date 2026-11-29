@@ -81,6 +81,11 @@ def preset_blocks(name, size):
         return [("blk-left", (0, 51, 0, nj, 0, nk)),
                 ("blk-rlo", (50, ni, 0, 21, 0, nk)),
                 ("blk-rhi", (50, ni, 20, nj, 0, nk))]
+    if name == "t3v":                    # 下半在 i=50 分成左右两块，上块全宽（sol 第 4 轮
+        ni, nj, nk = size                # 三审：源选择与写权一致性的反例朝向）
+        return [("blk-llo", (0, 51, 0, 21, 0, nk)),
+                ("blk-lhi", (50, ni, 0, 21, 0, nk)),
+                ("blk-top", (0, ni, 20, nj, 0, nk))]
     if name == "per3":
         return _cartesian(_parts(PER3_CUTS, PER3_SIZE))
     return _cartesian(_parts(_CUTS[name], size))

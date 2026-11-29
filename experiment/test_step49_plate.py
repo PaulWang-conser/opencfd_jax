@@ -53,11 +53,15 @@ def test_missing_family_reports_patch(tmp_path):
         mesh_cgns.read_cgns_zone(path)
 
 
-def test_plate_cgns_json_and_boundary_states(tmp_path):
-    state = {"rho": 1.0, "u": 1.0, "v": 0.0, "w": 0.0, "T": 1.0}
-    payload = {"case": {"name": "plate"},
+def test_external_flow_cgns_json_and_boundary_states(tmp_path):
+    """配 CGNS 网格的算例名是 ``external_flow``（网格本身是平板）。入口用剖面文件，远场用攻角：
+    这里攻角 30 度，远场是 u=cos 30°、v=sin 30°；剖面每一行都是 u=1。"""
+    import math
+    import numpy as np
+    payload = {"case": {"name": "external_flow"},
                "mesh": {"format": "cgns", "file": str(SAMPLE)},
-               "boundary": {"inflow": state, "farfield": dict(state, u=2.0), "wall_temperature": 1.0},
+               "boundary": {"aoa": 30.0, "aoss": 0.0, "wall_temperature": 1.0,
+                            "inflow_profile": str(ROOT / "opencfd_jax/Grid/testcgnstest-inlet-const.dat")},
                "time": {"dt": 1e-4}}
     path = tmp_path / "input.json"
     path.write_text(json.dumps(payload), encoding="utf8")
@@ -68,19 +72,22 @@ def test_plate_cgns_json_and_boundary_states(tmp_path):
     assert (case["grid"].ni, case["grid"].nj, case["grid"].nk) == (100, 40, 40)
     assert tuple(face.kind for face in case["faces"]) == (
         "inflow", "outflow", "wall", "farfield", "periodic", "periodic")
-    assert float(case["farfield"][1]) == 2.0
-    assert float(case["inflow"][1, 0, 0]) == 1.0
+    far = np.asarray(case["farfield"])
+    assert float(far[1]) == pytest.approx(math.cos(math.radians(30.0)))
+    assert float(far[2]) == pytest.approx(0.5) and float(far[3]) == 0.0
+    inlet = np.asarray(case["inflow"])
+    assert inlet.shape == (5, 1, 40) and np.all(inlet[1, 0] == 1.0)
 
 
-def test_cgns_plate_missing_boundary_data_fails(tmp_path):
+def test_cgns_external_flow_missing_boundary_data_fails(tmp_path):
     path = tmp_path / "input.json"
-    path.write_text(json.dumps({"case": {"name": "plate"},
+    path.write_text(json.dumps({"case": {"name": "external_flow"},
         "mesh": {"format": "cgns", "file": str(SAMPLE)}, "time": {"dt": 1e-4}}))
     with pytest.raises(runtime_config.ConfigError, match="boundary"):
         runtime_config.load_config(path)
 
 
-def test_cgns_plate_outlet_uses_ocfd_ghosts():
+def test_cgns_external_flow_outlet_uses_ocfd_ghosts():
     import numpy as np
     import jax.numpy as jnp
     from opencfd_jax.src.boundary import LAP, build_execution, fill_ev_faces
@@ -282,7 +289,7 @@ def test_prepare_reference_reproduces_existing_mesh_and_initial_field(tmp_path, 
         module.main()
 
 
-def test_cgns_plate_farfield_uses_reference_band_and_interior_window():
+def test_cgns_external_flow_farfield_uses_reference_band_and_interior_window():
     import numpy as np
     from opencfd_jax.src.boundary import LAP, build_execution, write_faces
 

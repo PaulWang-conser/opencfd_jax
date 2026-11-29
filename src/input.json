@@ -1,11 +1,12 @@
 {
-  "case": {"name": "plate"},
+  "case": {"name": "external_flow"},
   "mesh": {"format": "cgns", "file": "../Grid/testcgnstest.cgns"},
   "boundary": {
-    "inflow": {"rho": 1, "u": 1, "v": 0, "w": 0, "T": 1},
-    "farfield": {"rho": 1, "u": 1, "v": 0, "w": 0, "T": 1},
+    "aoa": 0.0,
+    "aoss": 0.0,
     "wall_temperature": 1.0,
-    "outlet_ghost": "keep"
+    "outlet_ghost": "keep",
+    "inflow_profile": "../Grid/testcgnstest-inlet-const.dat"
   },
   "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
   "numerics": {"scheme": "WENO7", "viscous": true, "vis_order": "CD8"},

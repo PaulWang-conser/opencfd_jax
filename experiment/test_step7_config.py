@@ -1,12 +1,13 @@
 """第七步的放行与启动信息（U5）。
 
 锁五件事：
-  1. 粘性打开的多块 plate 配置能走通入口，粘性导数的阶数 CD8、CD6 各验一遍（CD6 是补尾巴
+  1. 粘性打开的多块 external_flow 配置能走通入口，粘性导数的阶数 CD8、CD6 各验一遍（CD6 是补尾巴
      C1 加的）。从 ``main.run`` 跑两步，保存时机、文件名和 ``_meta`` 与无粘时相同，``_meta``
      记下阶数；读回的末态拼回以后，与同一阶数的单块参考在阈值内一致。文件名和 ``_meta``
      相同证明不了粘性生效、也证明不了阶数生效，所以要有后半句。
   2. 粘性打开而粘性导数是 CD6：JSON 给的、命令行给的都放行。粘性关闭而导数是 CD6 时也放行。
-  3. 粘性打开时，别的不放行的配置照旧拦住：FP32、UP7、特殊边界脚本、参考尺度按某一块填。
+  3. 粘性打开时，别的不放行的配置照旧拦住：参考尺度按某一块填。
+     （特殊边界脚本从 MO4 起放行、精度 FP32 和格式从 MO5 起放行，都不在这份清单里。）
   4. 粘性打开时启动信息带 Re、Ama、参考温度、Pr 和导数的阶数；参考温度取缺省值时的提示
      与单块的逐字相同，粘性关闭时多块不打印这一行、两边都不提示。
   5. 命令行入口：粘性导数是 CD6 的运行跑完，退出码 0，写出的检查点记着 ``CD6``。
@@ -82,7 +83,7 @@ def test_viscous_run_through_the_entry_matches_the_viscous_single_block(tmp_path
         key: value for key, value in other_meta.items() if key != "viscous"}
     assert on_meta["viscous"] is True and other_meta["viscous"] is False
     assert on_meta["vis_order"] == vis_order
-    # 单块参考：从缺省的初场走两步。plate 的初场内区是入口状态、鬼胞为零，各块的 cons0
+    # 单块参考：从缺省的初场走两步。external_flow 的初场内区是入口状态、鬼胞为零，各块的 cons0
     # 是同一个写法
     state = step7.reference(vis_order)
     inner = state.desc.grid.inner()
@@ -120,12 +121,8 @@ def test_cd6_without_viscosity_is_still_released(tmp_path):
 # ---- 3. 粘性打开时别的不放行配置照旧拦住 ----
 
 @pytest.mark.parametrize("overrides, argv, text, kind", [
-    ({"precision": "fp32"}, (), "FP64", SetupError),
-    ({}, ("--fp32",), "FP64", SetupError),
-    ({"numerics.scheme": "UP7"}, (), "WENO7", SetupError),
-    ({"specificboundary": "trip.py"}, (), "specificboundary", SetupError),
     ({"numerics.flux_scale": [361, 931, 931]}, (), "blk-i0j0k0", ConfigError),
-], ids=["JSON 的 FP32", "命令行的 FP32", "UP7", "特殊边界脚本", "参考尺度按某一块填"])
+], ids=["参考尺度按某一块填"])
 def test_other_unreleased_settings_are_still_rejected_with_viscosity_on(
         tmp_path, overrides, argv, text, kind):
     mesh = (step6._broken_mesh(tmp_path) if kind is SetupError
@@ -159,6 +156,7 @@ def test_default_reference_temperature_warns_like_the_single_block(tmp_path, cap
         args = step6._resolve(tmp_path, {
             "physics.ref_t": None, "numerics.viscous": viscous_on,
             "numerics.flux_scale": None if mesh.stem.startswith("step7-") else [1521, 3861, 3861],
+            "boundary.inflow_profile": str(support.const_profile(mesh)),   # 行数随网格
             "time.end_time": DT, "time.end_step": 1, "output.dir": str(out)}, mesh=mesh)
         capsys.readouterr()
         main.run(args)

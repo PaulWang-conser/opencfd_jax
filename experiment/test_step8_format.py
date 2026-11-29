@@ -89,7 +89,7 @@ def test_meta_lists_the_new_settings_and_keeps_the_old_ones(tmp_path):
     on.mkdir()
     plain.mkdir()
     args = _one_step(step7.viscous_args(step7.SOURCE), on)
-    _one_step(support.plate_args(step7.SOURCE), plain)
+    _one_step(support.external_flow_args(step7.SOURCE), plain)
     on_meta, off_meta = (_meta_of(part / io.checkpoint_name(args.out_prefix, 1))
                          for part in (on, plain))
     # Covers AE3：粘性打开和关闭，_meta 只差粘性开关一项
@@ -104,7 +104,7 @@ def test_meta_lists_the_new_settings_and_keeps_the_old_ones(tmp_path):
     assert set(on_meta) == {"t", "step", "dt", "case", "N", "scheme", "gamma", "Re", "Ama",
                             "Ref_T", "Pr", "viscous", "vis_order", "precision", "mesh"}
     assert on_meta["step"] == 1 and on_meta["t"] == pytest.approx(DT)
-    assert on_meta["dt"] == pytest.approx(DT) and on_meta["case"] == "plate"
+    assert on_meta["dt"] == pytest.approx(DT) and on_meta["case"] == "external_flow"
     assert on_meta["N"] == 100 and on_meta["scheme"] == "WENO7"
     assert on_meta["gamma"] == params.gamma and on_meta["Re"] == params.Re
     assert on_meta["Ama"] == params.Ama and on_meta["Ref_T"] == params.Ref_T
@@ -176,7 +176,7 @@ def test_each_block_array_is_that_block_s_interior(tmp_path, name):
     if name in SYNTHETIC:                   # 没有旁记的合成小网格，参考尺度按等价单块给
         step7.synthetic(name)
         args = argparse.Namespace(**{
-            **vars(support.plate_args(support.MESH_DIR / f"step7-{name}.cgns")),
+            **vars(support.external_flow_args(support.MESH_DIR / f"step7-{name}.cgns")),
             "flux_scale": SYNTHETIC[name], "out_dir": str(out),
             "end_step": 1, "kstep_save": 1, "kstep_show": 1})
         built, scale = step7.synthetic(name), SYNTHETIC[name]
@@ -202,7 +202,7 @@ def test_block_list_has_no_positions_without_a_sidecar(tmp_path):
     out.mkdir()
     step7.synthetic("stair")
     args = argparse.Namespace(**{
-        **vars(support.plate_args(support.MESH_DIR / "step7-stair.cgns")),
+        **vars(support.external_flow_args(support.MESH_DIR / "step7-stair.cgns")),
         "flux_scale": (144.0, 144.0, 144.0),      # 13×13×13 的等价单块，各轴 (N-1)²
         "out_dir": str(out), "end_step": 1, "kstep_save": 1, "kstep_show": 1})
     main.run(args)
@@ -216,22 +216,26 @@ def test_block_list_has_no_positions_without_a_sidecar(tmp_path):
 
 
 def test_block_list_leaves_positions_out_when_the_sidecar_disagrees(tmp_path, capsys):
-    """旁记的块名与网格对不上：块清单不记位置，打印一句提示，其余照常。"""
+    """旁记的块名与网格对不上：块清单不记位置，打印一句提示，其余照常。
+
+    用没有入口面的 per3。有入口面的网格要靠旁记取剖面的行，旁记对不上就跑不了
+    （见 test_freestream_inlet）。"""
     mesh = tmp_path / "moved.cgns"
-    shutil.copyfile(support.mesh_path("x2"), mesh)
-    note = support.sidecar("x2")
+    shutil.copyfile(support.mesh_path("per3"), mesh)
+    note = support.sidecar("per3")
     note["blocks"][0]["name"] = "not-a-zone"
     mesh.with_suffix(".json").write_text(json.dumps(note), encoding="utf-8")
     out = tmp_path / "out"
     out.mkdir()
-    args = support.run_args("x2", out_dir=str(out))
+    args = support.run_args("per3", out_dir=str(out))
     args.mesh = str(mesh)
     main.run(args)
     assert "旁记" in capsys.readouterr().out
-    _, blocks, fields = io.load_checkpoint(str(out / io.checkpoint_name("x2", 2)))
-    assert blocks == {"blocks": [{"name": "blk-i0j0k0", "size": [51, 40, 40]},
-                                 {"name": "blk-i1j0k0", "size": [50, 40, 40]}]}
-    assert len(fields) == 2
+    _, blocks, fields = io.load_checkpoint(str(out / io.checkpoint_name("per3", 2)))
+    assert blocks == {"blocks": [
+        {"name": block.name, "size": [block.grid.ni, block.grid.nj, block.grid.nk]}
+        for block in support.blocks("per3").blocks]}
+    assert len(fields) == 27
 
 
 # ---- 2. 块清单：按定义直接对照，不跑求解器 ----

@@ -1,6 +1,6 @@
 """超声速等温层流的多站位对照（Astra 第八轮口径）：剖面、Cf(x)、时间漂移分开报告。
 
-对比对象：JAX plate-CGNS 解（Ma2、Tw=T∞、Re=1000、Pr=0.72）与
+对比对象：JAX 的 external_flow 算例配 CGNS 网格的解（Ma2、Tw=T∞、Re=1000、Pr=0.72）与
 CLBL_pr072 的相似解（Re=1e6/m、板长 0.01 m、终点 Re_x=1e4）。
 
 相似坐标 η = y·sqrt(Re_x)/x。CLBL 是零压梯度相似解，其终点剖面可按 η

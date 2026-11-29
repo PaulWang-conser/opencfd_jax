@@ -32,3 +32,8 @@ Grid/samples/
 
 # 第六步的验收网格：由 Grid/split_cgns.py 重新生成，不入库
 /Grid/step6_meshes/
+
+# 打包（pyproject.toml）的产物：pip install -e . 和 uv build 留下的
+/build/
+/dist/
+/*.egg-info/

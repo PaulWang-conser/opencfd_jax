@@ -1,6 +1,6 @@
 # OpenCFD-JAX 计算流程说明
 
-这套代码用 **JAX + NumPy** 求解五个守恒变量的可压缩流动方程，提供 Sod 激波管、Taylor–Green 涡、Poiseuille 槽道流和平板边界层四个命令行算例。代码包含无粘通量、可选粘性项、物理边界、体积力、三阶 Runge–Kutta 时间推进和 NPZ 存盘（激波选择性滤波已于 2026-11-23 删除）。单块 CGNS/HDF5 结构网格在 `poiseuille` 与 `plate` 上接入；多块 CGNS 在 `plate` 上以无粘、单进程的方式接入（7.1.2）；`channel` 不再是命令行算例，只保留为内部壁面库。
+这套代码用 **JAX + NumPy** 求解五个守恒变量的可压缩流动方程，提供 Sod 激波管、Taylor–Green 涡、Poiseuille 槽道流和平板边界层四个命令行算例。代码包含无粘通量、可选粘性项、物理边界、体积力、三阶 Runge–Kutta 时间推进和 NPZ 存盘（激波选择性滤波已于 2026-11-23 删除）。单块 CGNS/HDF5 结构网格在 `poiseuille` 与 `external_flow` 上接入；多块 CGNS 在 `external_flow` 上以无粘、单进程的方式接入（7.1.2）；`channel` 不再是命令行算例，只保留为内部壁面库。
 
 阅读时只需要先记住一条主线：
 
@@ -82,17 +82,18 @@ JSON 里那一个不看；合并以后只核对最终生效的那一个，不存
 
 | 参数                        | 含义                                                      |
 | ------------------------- | ------------------------------------------------------- |
-| `--case`                  | 算例：`sod` / `tg` / `poiseuille` / `plate`；`channel` 只保留为内部库    |
+| `--case`                  | 算例：`sod` / `tg` / `poiseuille` / `plate`（内置网格）、`external_flow`（配 CGNS 网格，单块和多块）；`channel` 只保留为内部库    |
 | `--ni --nj --nk`          | 计算 i/j/k 方向内区离散点数，缺省 256/64/4；CGNS 时按 `VertexSize` 校验 |
 | `--mesh-format`           | `builtin`（默认）或 `cgns`；只给 `--mesh` 时自动推断为 `cgns`       |
 | `--mesh`                  | CGNS/HDF5 文件路径；单 zone 的文件走单块路径，多 zone 且没给 `--cgns-zone` 时走多块路径（7.1.2） |
-| `--cgns-zone`             | 只读文件里这一个 zone；不给时读全部 zone，`plate` 上不止一个就走多块路径          |
+| `--cgns-zone`             | 只读文件里这一个 zone；不给时读全部 zone，`external_flow` 上不止一个就走多块路径          |
 | `--flux-scale`            | 多块必填：三轴参考尺度 `SX SY SZ`，取法见 7.1.2；对应 JSON 的 `numerics.flux_scale`   |
 | `--scheme`                | 无粘重构格式，默认 `UP7`                                         |
-| `--dt`                    | 固定时间步长，**必填且必须为正的有限数**；CFL 自适应已删除              |
+| `--dt` | 固定时间步长，**必填且必须为正的有限数**；CFL 自适应已删除。启动时报告对流 CFL 数，只报告，不改步长 |
+| `--inflow-profile` | 入口剖面文件（OCFD 1D 格式）。`external_flow` 的网格有入口面（`BCInflow`）时必须给，没有入口面时不能给；内置的 `plate` 可以不给。对应 JSON 的 `boundary.inflow_profile`（内置 `plate` 是 `case.inflow_profile`） |
 | `--end-time`              | 终止物理时间                                                  |
 | `--end-step`              | 最大整步数；与终止时间谁先满足就停止                                      |
-| `--viscous`               | 对 Sod、Taylor–Green、平板启用粘性项；Poiseuille 始终计算粘性项；多块 plate 也可以，导数取 `CD6` 或 `CD8`（7.1.2） |
+| `--viscous`               | 对 Sod、Taylor–Green、平板启用粘性项；Poiseuille 始终计算粘性项；多块（`external_flow`）也可以，导数取 `CD6` 或 `CD8`（7.1.2） |
 | `--vis-order`             | 粘性导数格式：`CD6` 或 `CD8`；多块下粘性打开时两种都放行                 |
 | `--Re --Ama --ref-t --pr` | Reynolds 数、参考 Mach 数、有量纲参考温度和 Prandtl 数                 |
 | `--kstep-show`            | 每隔多少整步打印一次诊断；必须是正整数                           |
@@ -111,7 +112,7 @@ python -m opencfd_jax.src.main --help
 
 ### 1.1 用 `input.json` 统一配置（第 3 步）
 
-`src/input.json` 是一份标准的配置：单块的 plate，网格用仓库里的 `Grid/testcgnstest.cgns`，
+`src/input.json` 是一份标准的配置：算例 `external_flow` 配一块单板的单块 CGNS 网格，网格用仓库里的 `Grid/testcgnstest.cgns`，
 WENO7 加 CD8 的粘性项，跑一步。在工作区根目录下直接用它：
 
 ```powershell
@@ -120,7 +121,7 @@ python -m opencfd_jax.src.main --config opencfd_jax/src/input.json
 
 要改参数，在命令行上覆盖，或者复制一份再改。JSON 里的相对路径相对 JSON 所在的目录，
 所以它的 `output.dir` 写 `../../output`，和命令行缺省的 `output/` 是同一个地方。多块比它
-多一项 `numerics.flux_scale`，见 7.1.2 的多块例子。
+多一项 `numerics.flux_scale`，见 1.4。
 
 `--config path/to/input.json` 可以一次给出运行参数；命令行仍是最高优先级，不写
 JSON 的字段保持程序默认值：
@@ -133,16 +134,16 @@ JSON 分七组，另有顶层的两个单值字段：
 
 | 组 | 字段 |
 |---|---|
-| `case` | `name`、`inflow_profile`（OCFD 1D 剖面文件，空着用自由来流常数）、`p_grad`、`forcing_work`、`plate_x0`、`plate_x1`、`plate_h` |
+| `case` | `name`；内置网格的 `plate` 用的 `inflow_profile`（可以不给）、`p_grad`、`forcing_work`、`plate_x0`、`plate_x1`、`plate_h` |
 | `mesh` | `format`（`builtin`/`cgns`）、`file` |
-| `boundary` | `inflow`、`farfield`（各含 `rho`、`u`、`v`、`w`、`T`）、`wall_temperature`（CGNS 壁面的温度）、`outlet_ghost`（出口状态鬼层，`keep` 是缺省，`copy` 是零梯度）；这几项只有 JSON 能给 |
+| `boundary` | `aoa`、`aoss`（自由来流的攻角、侧滑角，单位是度，缺省 0）；`wall_temperature`（壁面的无量纲温度，`external_flow` 必须给）；`inflow_profile`（入口剖面文件，网格有 `BCInflow` 面时必须给，见 1.3）；`outlet_ghost`（出口状态鬼层，`keep` 是缺省，`copy` 是零梯度）。这几项只有 JSON 能给，命令行没有对应的选项（入口剖面另可以用 `--inflow-profile`） |
 | `physics` | `Re`、`Ama`、`ref_t`、`pr`、`tw`（内置网格的 plate 用的壁温，缺省与来流同温） |
 | `numerics` | `scheme`、`vis_order`、`viscous`、`weno_tv`（只有 WENO7-SYMBO 用）、`flux_scale`（多块的三轴参考尺度，见 7.1.2） |
 | `time` | `dt`（必填）、`end_time`、`end_step`、`restart` |
 | `output` | `dir`、`kstep_show`、`kstep_save` |
 
 顶层的两个单值字段是 `precision`（`fp64` 或 `fp32`）和 `specificboundary`
-（`src/special_boundaries/` 下的脚本名，与 plate、channel 互斥）。
+（`src/special_boundaries/` 下的脚本名，与 plate、channel 互斥；单块和多块都能配）。
 
 优先级：程序默认值 → JSON → 显式命令行。显式与否由“参数是否出现在命令行”判断，
 不靠与默认值比较。需要显式关闭 JSON 里的布尔项时用 `--no-viscous`、
@@ -154,10 +155,10 @@ JSON 分七组，另有顶层的两个单值字段：
 
 `channel` 的 `.in`、场文件和旧 `OCFD3d-Mesh.dat` 入口已从 CLI/JSON 删除；`channel.py`、
 `infile.py`、`mesh.read_ocfd_mesh/read_ocfd_field` 只保留为内部库和旧测试依赖，不再从正式入口进入。
-CGNS 路径适用于 `poiseuille` 和 `plate`：`mesh.file` 指向 HDF5/CGNS 文件，`mesh.format="cgns"` 可由
+CGNS 路径适用于 `poiseuille` 和 `external_flow`：`mesh.file` 指向 HDF5/CGNS 文件，`mesh.format="cgns"` 可由
 `file` 自动推断；`VertexSize` 是离散点数，`CellSize` 只校验 `+1`，不做全局八点平均。未知字段、
 不属于当前算例的字段、`CellCenter`、`Rind>0`、`PointList`、二维 zone 和单侧对称面都会在启动前
-或 reader 中报错。多 zone 的文件在没有给 `--cgns-zone` 时走多块路径：只放行 `plate`，
+或 reader 中报错。多 zone 的文件在没有给 `--cgns-zone` 时走多块路径：只放行 `external_flow`，
 并且要给 `numerics.flux_scale`（7.1.2）；给了 `--cgns-zone` 就只读那一块，照旧走单块。
 
 ### 1.2 在 WSL 的 GPU 上运行
@@ -195,55 +196,79 @@ GPU 上第一次编译比 CPU 慢得多（plate 的 CGNS 网格约 15 秒，CPU 
 每步约 0.05 秒（CPU 约 0.29 秒）。全量测试在 GPU 上单独跑约 23 分钟。不要和 CPU 上的
 全量同时跑：这一遍自己就占约 10 GB 内存，同时跑会把机器的内存挤爆。
 
-### 1.3 用 CGNS 网格时边条怎么设
+### 1.3 用自己的 CGNS 网格：边条和来流怎么设
 
-边条分两处写：CGNS 文件说每个面是什么类型，`input.json` 说这种类型取什么值。
+以后用的都是自己导出的 CGNS 网格（Pointwise 导出的也行），算例名写 `external_flow`，单块和
+多块都是它。边条分两处写：CGNS 文件说每个面是什么类型，`input.json` 说自由来流、入口剖面和
+壁温各取什么值。
 
 **CGNS 文件里写类型。** 单块网格的一个面只能有一条边条，六个面都要有边条盖满。程序认这几种：
 
-| CGNS 里的类型 | 当作 | 怎么赋值 | `plate` 算例时 `input.json` 里要给什么 |
+| CGNS 里的类型 | 当作 | 怎么赋值 | `input.json` 里要给什么 |
 | --- | --- | --- | --- |
-| `BCInflow` | 入口 | 边界点和外面四层鬼胞都写成入口状态 | `boundary.inflow` |
-| `BCWall` | 壁面 | 壁面点按无滑移、等温写；壁面旁的四层用单侧差分公式 | `boundary.wall_temperature` |
-| `BCFarfield` | 远场 | 最外面一层内点写成远场状态 | `boundary.farfield` |
+| `BCInflow` | 入口 | 边界点和外面四层鬼胞都写成入口剖面上的值 | `boundary.inflow_profile`，必须给 |
+| `BCWall` | 壁面 | 壁面点按无滑移、等温写；壁面旁的四层用单侧差分公式 | `boundary.wall_temperature`，必须给 |
+| `BCFarfield` | 远场 | 最外面一层内点写成自由来流 | 自由来流：`boundary.aoa`、`boundary.aoss`，不给就是 0 |
 | `BCOutflow`、`BCExtrapolate`、`BCOutflowSubsonic` | 出口 | 不赋值，见下面“出口” | `boundary.outlet_ghost`，可以不给 |
 | `BCOutflowSupersonic` | 无反射出口 | 见下面“无反射出口” | 不用给 |
 | `BCSymmetryPolar`，同一个轴的正、负两个面成对 | 周期 | 鬼胞拷对面内区的值 | 不用给 |
 
-限制：壁面只能放在 j 方向的两个面上；周期必须同轴成对。`BCWallViscous*`、`BCSymmetryPlane`
-和 `BCInflow` 以外的 `BCInflow*` 不认，启动时报错。多块网格的要求见 7.1.2，一个面可以由
-几段同类型的边条拼成。
+导出时下面几件程序都要查。前两件是实际撞到过的（2026-11-27）：一版网格边条的类型是空的，
+另一版有一块在壁面法向只有 5 个点，都被拒了。
 
-**`input.json` 里写给多少。**
+- 每个面都要有边条，类型不能是空的。类型可以直接写在边条上，也可以用 Family：边条上写
+  `FamilySpecified` 和族名，Base 下有同名的 Family，它的 `FamilyBC` 里写类型。
+- 物理面在法向至少要有 7 个点。
+- 壁面只能放在 j 方向的两个面上；周期必须同轴成对。`BCWallViscous*`、`BCSymmetryPlane` 和
+  `BCInflow` 以外的 `BCInflow*` 不认，启动时报错。
+- 多块网格另见 7.1.2：块与块之间用同向的 1to1 连接，一个面可以由几段同类型的边条拼成。
+
+**自由来流。** 密度 1、温度 1、速度大小 1，都是无量纲的。方向由两个角定，单位是度，缺省是 0：
+`u = cos(aoa)·cos(aoss)`，`v = sin(aoa)`，`w = cos(aoa)·sin(aoss)`。攻角大于 0，速度往 +y 偏；
+侧滑角大于 0，往 +z 偏。两个角都是 0，就是沿 x 的来流 `(1, 1, 0, 0, 1)`。
+
+两个角管两处：远场面（`BCFarfield`）的状态，和流场初始化（单块的初场、多块各块的初场）。
+它们不控制 inflow 边界：入口面（`BCInflow`）的值来自入口剖面文件，方向由文件里的 u、v 给，
+跟两个角无关（2026-11-28 jisen 定的）。
+
+**入口剖面。** 整张网格里只要有 `BCInflow` 面，就必须给剖面文件 `boundary.inflow_profile`
+（命令行是 `--inflow-profile`），不给报配置错误；没有入口面就不能给，给了也报错。文件是文本：
+第一行是表头，不读；后面每行五个数 `y rho u v T`，用空格或逗号分开；行数必须等于整张网格
+j 方向的点数，程序不插值；`w` 取 0。入口面只认 i 方向法向的。多块网格上，有入口面的块用旁记
+里自己的位置取剖面的行（1.4）。参考网格 `Grid/testcgnstest.cgns` 有入口面，配的是一份常数
+剖面 `Grid/testcgnstest-inlet-const.dat`，每一行都是自由来流的值。
+
+**`input.json` 的写法。** 单块、网格有入口面的样子，就是仓库里的 `src/input.json`：
 
 ```json
-"boundary": {
-  "inflow":  {"rho": 1, "u": 1, "v": 0, "w": 0, "T": 1},
-  "farfield": {"rho": 1, "u": 1, "v": 0, "w": 0, "T": 1},
-  "wall_temperature": 1.0,
-  "outlet_ghost": "keep"
+{
+  "case": {"name": "external_flow"},
+  "mesh": {"format": "cgns", "file": "../Grid/testcgnstest.cgns"},
+  "boundary": {
+    "aoa": 0.0,
+    "aoss": 0.0,
+    "wall_temperature": 1.0,
+    "outlet_ghost": "keep",
+    "inflow_profile": "../Grid/testcgnstest-inlet-const.dat"
+  },
+  "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
+  "numerics": {"scheme": "WENO7", "viscous": true, "vis_order": "CD8"},
+  "time": {"dt": 0.0001, "end_time": 0.0001, "end_step": 1},
+  "output": {"dir": "../../output", "kstep_show": 1, "kstep_save": 1}
 }
 ```
 
-`inflow` 和 `farfield` 各是五个无量纲数：密度、三个速度分量、温度。`wall_temperature` 是
-壁面的无量纲温度。这几项只有 JSON 能给，命令行没有对应的选项。`plate` 算例的前三项必须
-给。`src/input.json` 是一份完整的例子：单块的 plate，网格是仓库里的 `Grid/testcgnstest.cgns`。
+在工作区根目录下跑它：`python -m opencfd_jax.src.main --config opencfd_jax/src/input.json`。
+网格没有入口面时，把 `inflow_profile` 这一行去掉。`aoa`、`aoss`、`wall_temperature` 只有
+JSON 能给，命令行没有对应的选项；出口的开关另有命令行 `--outlet-ghost`（1 的参数表）。
 
-**出口。** 缺省的 `keep` 是原码的做法：出口外面不赋值，鬼胞保持它原来的值；plate 的初场里
+**出口。** 缺省的 `keep` 是原码的做法：出口外面不赋值，鬼胞保持它原来的值；`external_flow` 的初场里
 这些鬼胞是零。要零梯度出口，写 `"outlet_ghost": "copy"`：四层鬼胞取紧挨着的那层内点的值。它只改状态的鬼胞，粘性通量的出口鬼胞照旧清零。两种做法在出口附近的结果
 差别很大，做定量对照时要留意选的是哪一种。
 
 **无反射出口。** 把那一面的边条写成 `BCOutflowSupersonic`。它按原码 `NON_REFLETION` 的做法：
 紧贴这个面的内点，沿这个方向只累加一半的分裂通量差。它不是特征形式的无反射边界。
 WENO7-SYMBO 不支持它。
-
-**入口给剖面。** 不给剖面时，入口和远场都用上面那两个常数状态。要给剖面，在 `input.json`
-的 `case` 里加 `"inflow_profile": "剖面文件"`（命令行是 `--inflow-profile`），路径相对
-`input.json` 所在的目录。文件是文本：第一行是表头，不读；后面每行五个数 `y rho u v T`，用
-空格或逗号分开；行数必须等于网格 j 方向的点数，程序不插值；`w` 取 0。只有 `plate` 能用。
-
-**多块网格**的边条也是这样设。多块只放行 `plate` 这一种算例，还必须在 `input.json` 里给
-`numerics.flux_scale`，例子见 9.1 的“多块 plate”。
 
 #### 特殊边界脚本
 
@@ -285,9 +310,16 @@ WENO7-SYMBO 不支持它。
 
 限制：
 
-- 脚本和 `plate` 算例互斥。所以拿 CGNS 网格跑 plate 时挂不了脚本。能挂的是内置网格的
-  `sod`、`tg`；`poiseuille` 配 CGNS 网格也能挂上，但没有验收过。
-- 多块不放行脚本。
+- 脚本和 `plate`、`channel` 算例互斥。配 CGNS 网格（`external_flow`）也能挂脚本，
+  单块和多块都可以；要在单块 CGNS 网格上用函数式的写法，用 1.5 的边界函数。
+  内置网格的 `sod`、`tg` 照旧能挂；`poiseuille` 配 CGNS 网格也能挂上，但没有验收过。
+- 多块的脚本按块调用：`build_special_boundary(case)` 拿到的 `case` 里多一个
+  `"blocks"`（`{块名: 网格信息}`，和 1.5 的 `info` 同一种）和 `"params"`；
+  `bc_apply` 要写成 `bc_apply(q, info)`，每个块每个子步各调用一次，`q` 和 `info`
+  都是本块的。权限和 1.5 的边界函数相同：只许改本块物理面的窗口（面上边界点一层 +
+  外面的鬼胞），窗口外的改动丢弃，接口槽旁边的鬼胞永远不在窗口里。返回形状不对、
+  单参的 `bc_apply(q)` 在多块上都拒绝。没有物理面的块不调回调。脚本和 1.5 的边界函数
+  不能同时用（配置里有脚本时 `boundary=` 不收）。
 - 带脚本的运行能续算，但不保证和不中断的运行在阈值内一致，启动时会提示一句。
 - 脚本以求解器进程的权限运行。`src/special_boundaries/` 里只能放自己看过、信得过的脚本。
 
@@ -297,6 +329,178 @@ WENO7-SYMBO 不支持它。
 - 单块网格的一个面上分几段。
 - 湍流模型：程序只能算层流。
 
+### 1.4 多块网格怎么跑
+
+多块比单块多两样：一份旁记，`input.json` 里的一组参考尺度。两样都由拼整块的工具
+`Grid/assemble_single.py` 一次给齐。拿五块、拼起来 300×50×50 的 `Grid/Multi/Multiblock.cgns`
+举例。先在仓库根目录 `opencfd_jax/` 下拼整块、配旁记：
+
+```
+python Grid/assemble_single.py --mesh Grid/Multi/Multiblock.cgns --out-dir D:/work/multiblock
+```
+
+它做三件事，都写进指定的目录，不往网格原来的目录里写：
+
+1. 把各块拼成一个整块 `Multiblock-single.cgns`。拼得出来，说明各块确实是按下标面切开的一个
+   长方体、共享的顶点两份坐标逐位相同；拼不出来会报错说原因。
+2. 把多块网格复制一份 `Multiblock.cgns`，旁边写一份同名的旁记 `Multiblock.json`：等价整块的
+   顶点数，各块在整块里的起止下标。程序只认网格旁边的同名旁记，所以多块要拿这份副本跑。
+3. 打印多块运行要填的参考尺度。300×50×50 对应 `2401 14651 14651`。
+
+工具认一种布局：整块被下标面切成几块，块与块之间是同向的 1to1 普通切口。跨块的周期接缝拼不
+成整块。不给 `--out-dir` 时，输出放到系统临时目录的 `opencfd_assembled/网格名/` 下。
+
+在这个目录里放一份 `input.json`，网格写副本的名字：
+
+```json
+{
+  "case": {"name": "external_flow"},
+  "mesh": {"format": "cgns", "file": "Multiblock.cgns"},
+  "boundary": {"aoa": 0.0, "aoss": 0.0, "wall_temperature": 1.0},
+  "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
+  "numerics": {"scheme": "WENO7", "viscous": true, "vis_order": "CD8",
+               "flux_scale": [2401, 14651, 14651]},
+  "time": {"dt": 0.00001, "end_step": 2},
+  "output": {"dir": "output", "kstep_show": 1, "kstep_save": 1}
+}
+```
+
+```
+python -m opencfd_jax.src.main --config D:/work/multiblock/input.json
+```
+
+求解器的命令在工作区根目录 `D:\Desktop\ocfd2jax` 下运行。这张网格的入口是 `BCFarfield`，所以不写 `inflow_profile`。网格里有 `BCInflow` 面时才写，行数
+是整块 j 方向的点数。出口的 `outlet_ghost` 多块和单块一样给（`keep` 是缺省，`copy` 是零梯度
+延拓，见 1.3 的“出口”）。
+
+**参考尺度** `numerics.flux_scale`（命令行 `--flux-scale`，多块必填）。WENO 的 ε 要按等价整块的
+顶点数换算：把等价整块的顶点数记作 (Ni, Nj, Nk)，第 axis 个分量是其余两轴 (N−1) 的乘积。它不是
+某一块的尺寸，按某一块填会让接口上的值差出 2×10⁻⁵。拼整块的工具会把这三个数打印出来，照抄
+就行。整块走单块路径时不用给，程序按同一个算法自己算。
+
+**启动时报告 CFL 数。** 检查点读完以后打印一行，这张网格、`dt = 1e-5` 时是：
+
+```
+cfl_convective: i=0.000109633 j=0.001 k=9.8e-05 max=0.001
+```
+
+这是对流 CFL 数，和右端项用同一套度量算：方向 α 上是 dt × |Ajac| × (|u·Aα| + c·‖Aα‖) ÷ hα，
+在内区上取最大；多块每个方向先在各块里取最大。直角网格上就是 dt·(|u|+c)/Δx。算的是初场或
+检查点内区的状态（入口剖面和壁面点在第一个右端项里才写）。只报告，程序不改步长。
+
+#### 多块和整块对得上吗
+
+`experiment/test_multiblock_real.py` 在上面这张网格上验：多块和拼出来的整块从同一份光滑扰动场
+起步，各走两个整步，无粘、CD8、CD6 下每一步的末态在四层里（全域、接口邻域、物理边界带、
+其余）都在第六步验收的阈值内，实测最大的差不到容差的 0.01%。网格不入库，不在时这条测试跳过。
+
+### 1.5 当库用：在自己的 Python 里 `import oj`
+
+库的名字是 `openjaxYUM`，代码里 `import oj`。装好以后，在自己的脚本里读 `input.json` 和网格、
+一步一步算、把流场拿回来；还可以传一个自己写的边界函数。
+
+**安装。** 两个环境（Windows 的 `.venv` 和 WSL 的 `/root/venv-jax`）2026-11-28 都装好了，是可编辑
+的安装：仓库里改了代码，`import oj` 立刻用新的。要重装时：
+
+```
+uv pip install --python D:/Desktop/ocfd2jax/.venv/Scripts/python.exe --no-deps -e D:/Desktop/ocfd2jax/opencfd_jax
+```
+
+```
+/root/venv-jax/bin/pip install --no-deps -e /mnt/d/Desktop/ocfd2jax/opencfd_jax
+```
+
+`--no-deps` 是为了不动已经装好的 jax、numpy、h5py。装好以后在任何目录都能 `import oj`，启动要
+0.4 到 0.5 秒。打包的配置是仓库根目录的 `pyproject.toml`：包 `opencfd_jax.src` 指向 `src/`，
+入口是根目录的 `oj.py`。
+
+**三个入口。**
+
+| 入口 | 做什么 |
+| --- | --- |
+| `oj.load("input.json")` | 读配置，连带读网格，返回一个对象。配置写错了抛 `ConfigError` 或 `SetupError`，消息就是命令行写的那一行去掉开头的类别。多 zone 的网格按 1.4 走多块路径，校验和命令行同一套 |
+| `oj.run(case)` | 从头算到尾，返回最终的流场。单块是一个 NumPy 数组，形状 `(5, nk, nj, ni)`，依次是 ρ、u、v、w、T；多块按 zone 名交出每块的数组（如 `{"blk-4": …}`）。都只有内区。一步都没走时返回起点的流场 |
+| `oj.steps(case)` | 一步一步算，每算完一步交出 `(步号, 时间, 流场)`。流场同 `run`。交出去的流场已经换成了原始变量，留住它不受下一步的影响 |
+
+`run` 和 `steps` 都可以再传一个 `boundary=`。检查点、诊断、续算都照 `input.json`，和命令行一样；
+不传边界函数时，库交出来的流场和命令行存下的检查点在同一台设备上逐位相同（单块是 `b0`，
+多块是各块的 `b0`、`b1`、…）。
+
+精度是按算例设的全局开关。`run` 算完或抛错以后，库把它还成你调用前的设置；`steps` 每交出
+一步以前也先还回去，下一次 `next` 再重新设上。所以取到一步之后，你自己的 JAX 运算用的还是
+你自己的精度，交错推进两种精度的算例也不串。
+
+**一个完整的例子。** 在工作区根目录下运行：
+
+```python
+import numpy as np
+import oj
+
+
+def my_boundary(q, info):
+    """把入口外面四层鬼胞里的密度固定成 2。"""
+    return q.at[(0, *info.ghosts("i-"))].set(2.0)
+
+
+case = oj.load("opencfd_jax/src/input.json")     # 读配置，连带网格
+plain = oj.run(case)                             # 最终流场，(5, nk, nj, ni)，依次是 ρ、u、v、w、T
+touched = oj.run(case, boundary=my_boundary)
+print(np.abs(touched - plain).max())             # 3.9e-05
+
+for step, t, field in oj.steps(case, boundary=my_boundary):
+    ...                                          # 每一步的流场
+```
+
+这个例子是可以检查的：`src/input.json` 的网格、粘性 CD8、`dt = 1e-4` 走一步，挂上 `my_boundary` 和
+不挂相比，内区最大的差是 3.9e-5；密度的最大差是 8.9e-6，在紧挨着入口的第二列（i = 1），入口
+那一列（i = 0）的密度不变；从第 14 列起只在舍入误差内（2.2e-16）。什么也不改的函数
+（`lambda q, info: q`）和不挂逐位相同。
+
+**边界函数拿到的两样东西。** `q` 是带鬼胞的守恒量，形状 `(5, nk+8, nj+8, ni+8)`，三根空间轴依次
+是 k、j、i。`info` 是网格信息：
+
+- `ni`、`nj`、`nk` 是内区的点数，`lap` 是鬼胞的层数（4）。
+- `coords` 是 `{"x", "y", "z"}`，内区各点的物理坐标，形状 `(nk, nj, ni)`。
+- `faces` 是六个面各是哪种边条，比如 `{"i-": "inflow", "j-": "wall", "k+": "periodic"}`。
+- `inner` 是内区的位置，`ghosts(面)` 是那个面外面四层鬼胞的位置，`edge(面)` 是紧挨着那个面的
+  一层内点。这三个都是三根空间轴上的切片，用在 `q` 的一个分量上，比如 `q[0, *info.ghosts("i-")]`。
+
+**边界函数的约定。**
+
+- 签名固定是 `boundary(q, info)`，返回同样形状的数组。里面只能做数组的运算，不能读写文件，不能
+  按数值分支：它被编译进右端项。
+- 它在每个子步的常规边界处理之后调用。入口、壁面、远场、出口、周期该写的都写完了，它只改它要
+  改的地方。
+- 改哪里的鬼胞有用：壁面外面没有用，那里的鬼胞不进内区的计算（壁面旁用单侧差分），改了内区逐位
+  不变；远场外面无粘时也没有用，粘性打开时有一点用（把上面函数里的 `"i-"` 换成 `"j+"`，最大差
+  5e-7）；入口、周期、出口外面的鬼胞会被模板读到。
+- 现在不带时间。以后要带，加在 `info.t` 上，不用改写好的函数。
+- 同一次运行里不能再用配置里的特殊边界脚本（`specificboundary`）。
+
+**多块的边界函数。** 每个块各调用一次，`info` 按块给：`ni/nj/nk`、`coords`、`inner`、
+`ghosts`、`edge` 是本块的；`faces` 六面齐全，和邻居相接的面记作 `"interface"`；
+`position` 是本块在等价整块里的窗口（`((k0,k1),(j0,j1),(i0,i1))`，网格旁记没有记位置时
+是 `None`）。
+
+权限是**本块物理面的读写窗口**：面上边界点一层 + 外面的鬼胞（块内周期面也算本块的
+物理面）。函数返回后，程序只把窗口里的改动合并进状态，窗口外的改动丢弃——改了等于
+没改。接口面旁边的鬼胞永远在窗口外：它每个 RK 阶段由交换从邻居的内点写过来，改了
+会被覆盖，所以权限固定不开放。改接口槽不生效（和不传逐位相同）；窗口内的改动生效，
+并且通过接口交换传给邻居——块间传播本来就该有。
+
+**切口层归靠前的那块写。** 物理面和切口相交的那条线（比如远场面和切口相交的一列边界点）
+两块各存一份，在等价整块里是同一批点。两边的函数都改它时，只有靠前的那块写的生效
+（切口是它的高侧面，`i+`、`j+`、`k+` 这样的面）；靠后那块写的等于没改，它那份由程序在
+每个 RK 阶段准备好以后从靠前的那块同步过来。所以两块在切口层上始终是一份状态，切口处
+守恒，拼回整块也没有两可。想让切口层取某个值，在靠前的那块上写，或者两边写同一个值。
+这一步同步只在挂了边界函数或特殊边界脚本时才有，不挂时多块的结果和以前一样。
+
+读的时候没有限制：`q` 是这一块的整个数组，窗口外的值读得到，包括接口面旁边的鬼胞。
+注意那些鬼胞是上一轮交换写进来的，不是本阶段刚换的——本阶段的交换在所有块的函数都
+返回以后才做。周期接缝两侧的点是周期像、不重合，各写各的，没有上面的约定。
+
+现在的范围：单块和多块 CGNS 网格都能算，边界函数单块和多块都收；随时间变的边界函数
+以后。
 
 
 ***
@@ -409,6 +613,7 @@ WENO7-SYMBO 不支持它。
 * `--dt` / JSON `time.dt` 必须显式给出，且为正的有限数；缺失或非正会在启动前报错。
 * 最后一步按 `end_time` 缩短以准确到达终止时间。
 * `compute_dt()`、`--cfl`、`--adaptive-dt` 和 JSON `time.cfl` 已删除；没有 CFL 自适应路径。
+* 启动时报告对流 CFL 数（1.4）：`cfl_convective: i=… j=… k=… max=…`，和右端项用同一套度量，算的是初场或检查点内区的状态；只报告，不改步长。
 
 ### 4.2 SSP-RK3：三个子步推进守恒量
 
@@ -571,7 +776,7 @@ du = -(F_right - F_left) / h
 | 出流     | `boundary.py`             | 保持已有状态鬼层，不覆盖出口边界点；缺省不开单侧带       |
 | 槽道双壁      | `channel.py`              | 只写壁面层；压力 / 温度按壁面类型外推；鬼层清零 + 该侧单侧带      |
 | 平板入口      | `boundary.py` + `plate.py` | 通用 INFLOW：写边界点 + 四层鬼层同一剖面，可来自 1D 剖面文件 |
-| 平板出口      | `boundary.py`             | 保持已有状态鬼层；CGNS plate 的初始出口鬼层为零              |
+| 平板出口      | `boundary.py`             | 保持已有状态鬼层；CGNS 的 `external_flow` 初始出口鬼层为零              |
 | 无反射出流    | `boundary.py` + `schemes.py` | 原码 `NON_REFLETION` 口径：鬼层、Ev、边界带与出流相同；无粘 RHS 在边界内点只留一半分裂通量差（低侧丢正分裂、高侧丢负分裂） |
 | 平板下壁 / 顶部 | `plate.py` / `boundary.py` | 下壁只写壁面点（ρ 两点外推 + 无滑移 + ρ Cv Tw）；顶部远场只写最后一层内点，鬼层清零 + 该侧单侧带 |
 | 通用体积力     | `cases.py::apply_forcing` | 动量源 `rho*G`，可选能量做功源 `rho*u*G`        |
@@ -612,11 +817,11 @@ LAP 鬼胞坐标并计算 CD6 度量。
 `BCOutflowSubsonic` 映射 `OUTFLOW`，`BCFarfield` 映射单面的 `FARFIELD`。
 本项目约定 `BCSymmetryPolar` 为周期，须同轴正负整面成对；`BCSymmetryPlane`
 不支持；`BCOutflowSupersonic` 映射 `NONREFLECTING`（原码 `NON_REFLETION` 口径，
-SIDS 字面是"全部外推"，与此不同；零梯度出流用 `outflow` 加 `boundary.outlet_ghost="copy"`，目前只有 CGNS plate
+SIDS 字面是"全部外推"，与此不同；零梯度出流用 `outflow` 加 `boundary.outlet_ghost="copy"`，目前只有 CGNS 的 `external_flow`
 消费该开关；内置 plate 与其他算例给出时会在配置解析阶段报错。
 `BCWallViscous*` 和其他 `BCInflow*` 类型不在执行子集内。CGNS 不解析 `BCDataSet`。
-CGNS plate 的入口、远场原始量和壁温由 JSON 的 `boundary` 提供；
-其他算例的默认来流按各自配置确定。真实 plate 的一步三阶段 RHS 与末态已与
+配 CGNS 网格的 `external_flow`，入口、远场原始量和壁温由 JSON 的 `boundary` 提供；
+其他算例的默认来流按各自配置确定。真实平板网格的一步三阶段 RHS 与末态已与
 原码对拍签收，范围与待验项见 `experiment/step49_progress_2026-11-19.md`。
 `validate=False` 保留所有原始 `BCType` 供诊断，但仍拒绝
 `CellCenter`、`Rind>0`、`PointList`、`Periodic_t` 和二维 zone。
@@ -637,20 +842,25 @@ CGNS plate 的入口、远场原始量和壁温由 JSON 的 `boundary` 提供；
 
 启动后依次做两件事：
 
-1. **放行**：多块路径只验收过一组配置，不在清单里的在读坐标之前报错。这一步只读
+1. **放行**：多块路径先核对配置，不在放行范围里的在读坐标之前报错。这一步只读
    各 zone 的名字、类型和尺寸；文件里不止一个 zone 而其中有读不出来的（不是
    `Structured`、节点残缺、尺寸解不出），也在这里按多块网格的校验报错。只有一个
    zone 的文件出了任何问题都交回单块路径，由它报初始化错误：消息以“初始化失败”开头，
    带着原始异常的类型和文字。
-   - 生效值：算例 `plate`、格式 `WENO7`、FP64、固定的正步长、不带特殊边界脚本。
+   - 生效值：算例 `external_flow`、固定的正步长。格式、精度、粘性、特殊边界脚本都放行，
+     范围和单块一样。验收过的组合：`WENO7` + FP64 配无粘、CD6、CD8（出口 `keep` 和
+     `copy` 都验了）；其余格式（`UP7`、`NND2`、`WENO5`、`OMP6` 系列）和 FP32 各验了
+     无粘两步。一处例外：`WENO7-SYMBO` 在 CGNS 度量加参考尺度的组合上有既有的未完成项
+     （ε 等未按尺度换算），单块和多块都会在预热期报同一个运行期错误。
    - 粘性项可以打开（第 7 步）。打开时粘性导数的阶数取 `CD6` 或 `CD8` 都放行（CD6 是
-     补尾巴 C1 加的）；粘性关闭时阶数不参与计算。
-   - 不能显式给出，取值与缺省相同也不行：`--weno-tv`、`--outlet-ghost`、`--ni`、`--nj`、
-     `--nk`、`--tw`、`--inflow-profile`、`--plate-x0`、`--plate-x1`、`--plate-h`、
-     `--plate-dif-bound`（单块的内置 plate 用它显式给 DIF_BOUND 的六个开关，写法是六个 0 或 1，
-     用空格或逗号分开）。
-   - 入口、远场状态和壁温只从 JSON 的 `boundary` 读，壁温要大于 0，命令行没有对应的
-     选项。
+     补尾巴 C1 加的）；粘性关闭时阶数不参与计算。`--weno-tv` 是 `WENO7-SYMBO` 的开关，
+     只在那个格式下起作用。
+   - 不能显式给出，取值与缺省相同也不行：`--ni`、`--nj`、`--nk`、`--tw`、`--plate-x0`、
+     `--plate-x1`、`--plate-h`、`--plate-dif-bound`（单块的内置 plate 用它显式给 DIF_BOUND
+     的六个开关，写法是六个 0 或 1，用空格或逗号分开）。这几项多块用不着：尺寸由各 zone
+     的 `VertexSize` 定，壁温走 `boundary.wall_temperature`，平板参数属于内置网格。
+   - 自由来流的两个角和壁温只从 JSON 的 `boundary` 读，壁温要大于 0，命令行没有对应的
+     选项。入口剖面可以由 JSON 或命令行给：网格有入口面时必须给，没有时不能给。
    - 参考尺度（`numerics.flux_scale` 或 `--flux-scale SX SY SZ`，多块必填）：WENO 的
      ε 要按等价单块的全局顶点数换算。把等价单块的全局顶点数记作 (Ni, Nj, Nk)，第 axis
      个分量是其余两轴 (N−1) 的乘积，与单块路径按网格尺寸推断的是同一个算法。
@@ -691,7 +901,8 @@ CGNS plate 的入口、远场原始量和壁温由 JSON 的 `boundary` 提供；
 NaN，内区三个阶段的粘性分项逐位不变；把块角的坐标换成 NaN 后重算度量，内区的度量逐位
 不变。所以块角处的坐标不需要另外处理。
 
-`Grid/split_cgns.py` 切网格时，在网格旁边写一份同名的 JSON（旁记），记着源网格、
+`Grid/split_cgns.py` 切网格、`Grid/assemble_single.py` 拼整块时，都在网格旁边写一份同名的
+JSON（旁记），记着源网格、
 等价单块的全局顶点数 `global_vertices` 和每块在全局上的起止下标。多块运行用其中的
 `global_vertices` 给物理面旁的坐标鬼层选规则，与等价单块相同。没有旁记文件、或旁记
 里没记这一项时，各块按自己的轴长选。文件在而读不出来，或者这一项不是三个 1 到
@@ -722,7 +933,12 @@ NaN，内区三个阶段的粘性分项逐位不变；把块角的坐标换成 N
 分四层：全域、接口邻域、物理边界带、其余。物理边界带是各块里紧挨着打开了单侧公式的那
 一面的几层，验收网格上只有壁面；切口面不套单侧公式，有测试盯着。
 
-还没做的：plate 以外算例的粘性、和原码多块结果的对拍（这台机器没有 MPI 的编译器）、
+入口剖面的行也靠旁记：多块网格里有 `BCInflow` 面时，有入口面的块按旁记里自己的 j 向范围取
+剖面的行，网格旁边没有可用的旁记就报配置错误。只有一块的网格用不着旁记。
+
+自己的多块网格怎么跑、怎么验，见 1.4。
+
+还没做的：`external_flow` 以外算例的粘性、和原码多块结果的对拍（原码的构建和对比排在数值验证里）、
 翻转和轴交换的连接（第 10 步再定）、特殊边界脚本配多块。
 
 ### 7.2 统一边界执行与扩展入口（第 2 步）
@@ -761,18 +977,21 @@ NaN，内区三个阶段的粘性分项逐位不变；把块角的坐标换成 N
 
 ### 7.2.2 边界带按面配置
 
-构造 face 时 `dif_band(kind)` 为壁面和远场提供默认值；实际执行读取每个 `FaceBoundary.dif_band`，经 `dif_axis_map` 组成六侧 `DIF_BOUND`。CGNS plate 参考明确设置远场为 0、壁面为 1，以匹配当前 OCFD 参考配置；其他 case 可以根据自身口径设置。算例字典里的旧 `dif_bound` 只留档。
+构造 face 时 `dif_band(kind)` 为壁面和远场提供默认值；实际执行读取每个 `FaceBoundary.dif_band`，经 `dif_axis_map` 组成六侧 `DIF_BOUND`。CGNS 的 external_flow 参考明确设置远场为 0、壁面为 1，以匹配当前 OCFD 参考配置；其他 case 可以根据自身口径设置。算例字典里的旧 `dif_bound` 只留档。
 
 ### 7.2.3 INFLOW 剖面
 
-`write_faces` 对 INFLOW 面写“边界点 + 四层鬼层”，剖面来源按优先级：
+`write_faces` 对 INFLOW 面写“边界点 + 四层鬼层”，值取自 `case["inflow"]`：
 
-1. `case["inflow"]`：用户给的剖面（形状 `(5, nk, nj)`），平板可由
-   `--inflow-profile` / `input.json` 的 `case.inflow_profile` 指定 OCFD 1D 文件
-   （`inflow.py`：首行表头，其后 `y rho u v T`，`w≡0`，与格点逐点对应、不插值，
-   点数不等于 `nj` 直接 `SetupError`）；
-2. 没有剖面文件时回落到 `case["farfield"]` 自由来流常数；
-3. 两者都没有（旧式特殊入口）时不赋值，整段交给算例回调。
+- `external_flow`（CGNS 网格，单块和多块）：`case["inflow"]` 是剖面文件读进来的守恒量，单块是
+  `(5, 1, nj)`，多块每块是自己那几行。剖面文件由 `boundary.inflow_profile` 或 `--inflow-profile`
+  给，整张网格有没有入口面决定它是必须给还是不能给（1.3）。`inflow.py` 读文件：首行表头，其后
+  `y rho u v T`，`w≡0`，与格点逐点对应、不插值，行数要等于整张网格 j 方向的点数。
+- 内置的平板（不配 CGNS 网格）：`case["inflow"]` 是 `(5, nk, nj)`，可以由 `case.inflow_profile`
+  指定 OCFD 1D 文件；不指定时是均匀来流常数。
+- 没有 `case["inflow"]` 而给了 `case["farfield"]` 时，入口按自由来流常数写；两者都没有（旧式
+  特殊入口）时不赋值，整段交给算例回调。正式入口上 `external_flow` 有入口面时一定给了剖面，
+  走不到这两种。
 
 
 运行时用脚本文件挂接特殊边界的做法见 1.3 的“特殊边界脚本”。下面是直接在算例字典上
@@ -820,6 +1039,7 @@ case["bc_apply"] = special.apply
 | `tg`         | `make_initial_tg()` 生成周期正余弦速度场        | x/y；周期边界                 | 可叠加粘性              | `tests/test_taylor_green.py`      |
 | `poiseuille` | 内置 `make_initial_poiseuille()`，或 CGNS `Vertex` 坐标 | x/y；x/z 周期，y 双壁          | 始终计算粘性；x 向恒体积力；CGNS 带曲线度量 | 稳态层流剖面；Step 4 NPZ 对齐 |
 | `plate`      | 均匀来流，边界层从入口向下游发展                      | x/y；入口 / 出口、下壁 / 顶部、z 周期 | 使用平板专用边界和鬼层口径      | `blasius.py` 提供相似解和 Cf 基准         |
+| `external_flow` | 读 CGNS 网格：初场是均匀的自由来流 | 由文件里的边条决定；单块和多块 | 壁面等温；自由来流、入口剖面和壁温由 JSON 给；多块要给参考尺度 | 第六步、第七步的验收；多块对整块 |
 
 ### 9.1 CGNS 单块网格路径
 
@@ -837,34 +1057,39 @@ python -m opencfd_jax.src.main --case poiseuille `
 `--cgns-zone` 指定一个 zone，且默认严格模式会拒绝 `BCInflow*`/`BCWallViscous*` 等
 未执行边界；`BCFarfield` 已执行，但来流状态需由算例提供。
 
-#### 多块 plate
+#### 多块 external_flow
 
-多 zone 的 CGNS 文件不给 `--cgns-zone`，在 `plate` 上走多块路径（7.1.2）。入口、
-远场和壁温只有 JSON 能给，所以配一份 `input.json`，网格路径相对这个文件：
+多 zone 的 CGNS 文件不给 `--cgns-zone`，在 `external_flow` 上走多块路径（7.1.2）。自由来流的
+两个角和壁温只有 JSON 能给，还必须给参考尺度，所以配一份 `input.json`，网格路径相对这个
+文件。自己的多块网格怎么配旁记、怎么算参考尺度，见 1.4。下面是一份能跑的例子：x2 是从
+参考网格切出来的两块，连着旁记可以用
+`python Grid/split_cgns.py --preset x2 --out-dir 多块目录` 切出来；它的第一块有入口面，所以要把
+常数剖面 `Grid/testcgnstest-inlet-const.dat` 拷到同一个目录（这两条都在仓库根目录 `opencfd_jax/` 下
+运行）。
 
 ```json
 {
-  "case": {"name": "plate"},
+  "case": {"name": "external_flow"},
   "mesh": {"format": "cgns", "file": "x2.cgns"},
   "boundary": {
-    "inflow": {"rho": 1, "u": 1, "v": 0, "w": 0, "T": 1},
-    "farfield": {"rho": 1, "u": 1, "v": 0, "w": 0, "T": 1},
-    "wall_temperature": 1.0
+    "aoa": 0.0,
+    "aoss": 0.0,
+    "wall_temperature": 1.0,
+    "inflow_profile": "testcgnstest-inlet-const.dat"
   },
-  "numerics": {"scheme": "WENO7", "viscous": false, "flux_scale": [1521, 3861, 3861]},
+  "numerics": {"scheme": "WENO7", "viscous": false, "vis_order": "CD8", "flux_scale": [1521, 3861, 3861]},
   "time": {"dt": 0.0001, "end_time": 0.0001, "end_step": 1},
-  "output": {"dir": "output", "kstep_save": 1}
+  "output": {"dir": "output", "kstep_show": 1, "kstep_save": 1}
 }
 ```
 
 ```powershell
-python -m opencfd_jax.src.main --config 多块目录\input.json --kstep-show 1
+python -m opencfd_jax.src.main --config 多块目录\input.json
 ```
 
-`x2.cgns` 可以用 `python Grid/split_cgns.py --preset x2 --out-dir 多块目录` 从 plate 单块
-网格切出来。运行时先打印接口报告，再每个显示步每块一行诊断，输出一个检查点
+运行时先打印接口报告和一行对流 CFL 数，再每个显示步每块一行诊断，输出一个检查点
 `x2-istep-00000001.npz`，里面两块各一个数组 `b0`、`b1`，带块清单。
-`flux_scale` 是等价单块 100×40×40 的参考尺度，换别的网格要按 7.1.2 的算法重算。
+
 
 要打开粘性，把 `numerics` 里的 `viscous` 改成 `true`、`vis_order` 写成 `"CD8"`，再给一份
 `physics`：
@@ -916,14 +1141,15 @@ python -m opencfd_jax.src.main --case plate `
 
 | 文件                 | 责任                                |
 | ------------------ | --------------------------------- |
-| `main.py`           | 命令行、正式主循环、RHS 总装、滤波 / 诊断 / 存盘节奏   |
+| `main.py` | 命令行、单块路径的准备（`start`）和推进循环（`advance`，命令行和库共用）、RHS 总装、诊断 / 存盘节奏 |
+| `library.py` | 库接口：`load`、`run`、`steps`，边界函数拿到的网格信息（1.5） |
 | `init.py`           | 初始化编排：解析配置、精度、网格、数组、初场和边界组装 |
 | `runtime_config.py`| `input.json` 读取 / 校验 / 合并 / 输出前缀（第 3 步） |
 | `cases.py`         | 四个命令行算例的网格、物性、初值、边界与通用体积力            |
 | `fields.py`        | 守恒量数组布局、`Grid`、canonical 边界入口重新导出          |
 | `axes.py`          | 计算 i/j/k 词表、尺寸和六侧标签工具                  |
 | `boundary.py`      | 通用鬼胞填充、壁面镜像、Ev 与统一边界执行配置       |
-| `solver.py`        | 单方向 / 多方向无粘 RHS、声速、SSP-RK3；无 CFL 步长 |
+| `solver.py`        | 单方向 / 多方向无粘 RHS、声速、SSP-RK3、启动时报告的对流 CFL 数；没有 CFL 自适应步长 |
 | `schemes.py`       | Steger–Warming 分裂、各对流格式、边界面通量带    |
 | `viscous.py`       | 物性、CD6/CD8、单侧导数、应力与粘性通量散度；`viscous_fluxes` 和 `viscous_divergence` 两段供多块在中间交换 `Ev` |
 | `mesh_cgns.py`     | CGNS/HDF5 读取（单块与多 zone）、执行子集校验、BlockMesh 适配与度量（第 4、6 步） |
@@ -941,6 +1167,10 @@ python -m opencfd_jax.src.main --case plate `
 | `blasius.py`       | 平板 Blasius 相似解，仅用于验证              |
 | `config.py`        | JAX FP64/FP32 开关                  |
 | `__init__.py`      | 包级说明和核心模块导出                       |
+
+打包和库的入口在仓库根目录，不在 `src/` 里：`pyproject.toml`（发行名 `openjaxyum`）和 `oj.py`（只转出 `load`、`run`、`steps` 三个名字）。
+
+网格工具在 `Grid/` 下，不在 `src/` 里：
 
 
 

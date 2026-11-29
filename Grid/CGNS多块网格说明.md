@@ -328,12 +328,12 @@ ZoneBC_t
 | `BCOutflowSupersonic` | `NONREFLECTING` | 项目约定：原码 `NON_REFLETION` 口径的无反射出口；SIDS 字面是「全部外推」 |
 | `BCSymmetryPolar` | `PERIODIC` | 项目约定；须同轴正负整面成对 |
 | `BCSymmetryPlane` | 不执行 | 严格说要单独的滑移镜像；现有代码没有 symmetry kind |
-| `BCWall` | `WALL` | 无滑移；热条件由算例给出，CGNS plate 设为等温壁。`BCWallViscous` 不执行 |
+| `BCWall` | `WALL` | 无滑移；热条件由算例给出，配 CGNS 的 `external_flow` 设为等温壁。`BCWallViscous` 不执行 |
 | `BCWallViscousIsothermal` + `BCDataSet/DirichletData/Temperature` | 不执行 | 等温壁的数据集尚未接入 |
 | `BCWallViscousHeatFlux` | 不执行 | 定热流；现有代码没有热流入口 |
 | 同块 identity 整面自连接（同轴两个面互补） | `PERIODIC` | 单块路径只接受 `Transform=(1,2,3)` 的相对整面；多块路径还接受跨块的 1to1，见 §7 |
 | 1to1 跨块连接 | 只在多块路径执行 | 接口面不进六侧描述，由 `src/multiblock.py` 按静态交换表处理；同样只接受 `Transform=(1,2,3)` |
-| 平板底面的等温壁（原码 `plate`） | 不经 CGNS | 读取器不产生 `PLATE`；CGNS plate 准例的壁面是 `BCWall`→`WALL` |
+| 平板底面的等温壁（原码 `plate`） | 不经 CGNS | 读取器不产生 `PLATE`；CGNS 的 `external_flow` 里壁面是 `BCWall`→`WALL` |
 
 ### 5.4 实测：CFL3D 写出来的 BC 长什么样
 

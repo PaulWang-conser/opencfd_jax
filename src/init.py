@@ -40,14 +40,13 @@ def configure_precision(args) -> None:
         config.enable_x64()
 
 
-def attach_specificboundary(args, case) -> None:
-    """按 ``args.specificboundary`` 加载特殊边界脚本并挂到 case（JIT 前）。
+def load_script(args):
+    """加载特殊边界脚本，返回 ``build_special_boundary`` 入口函数（未调用）。
 
-    脚本契约（4.n）：入口 ``build_special_boundary(case)`` 返回带
-    ``name``/``bc_apply`` 的对象（``faces`` 可选，缺省继承已解析六侧）。
-    非法文件名、非 .py、目录外目标（symlink 逃逸）、缺脚本、缺入口、缺回调、
-    与 plate/channel 冲突、脚本自己出的错，都在此报 ``SetupError``，消息带出处：
+    文件名、后缀、目录逃逸、缺文件、缺入口都报 ``SetupError``，消息带出处：
     ``specificboundary（命令行 --specificboundary，JSON specificboundary）：原因``。
+    单块（:func:`attach_specificboundary`）和多块（``multiblock.attach_script_boundaries``）
+    共用；与哪些算例互斥由两边各自查。
 
     信任边界：文件名校验不提供执行隔离——脚本由 ``exec_module`` 以求解器
     进程权限执行，**必须**由运行者信任并部署到 ``SPECIAL_BOUNDARY_DIR``；
@@ -55,7 +54,7 @@ def attach_specificboundary(args, case) -> None:
     """
     name = getattr(args, "specificboundary", None)
     if not name:
-        return
+        return None
 
     def fail(text: str) -> None:
         from . import runtime_config          # main 引用本模块，用到时再导入
@@ -67,11 +66,6 @@ def attach_specificboundary(args, case) -> None:
         fail(f"只接受 {SPECIAL_BOUNDARY_DIR} 下的纯文件名，得到 {name!r}")
     if not name.endswith(".py"):
         fail(f"只接受 .py 脚本，得到 {name!r}")
-    case_name = str(getattr(args, "case", "") or "").strip().lower()
-    if (case.get("plate") is not None or case.get("channel_bc") is not None
-            or case_name in ("plate", "channel")):
-        fail("与 plate/channel 特殊边界互斥"
-             f"（case={getattr(args, 'case', None)!r}）")
     path = SPECIAL_BOUNDARY_DIR / name
     if not path.is_file():
         fail(f"脚本不存在：{path}（只接受该目录下的 .py 文件名）")
@@ -92,6 +86,18 @@ def attach_specificboundary(args, case) -> None:
     entry = getattr(module, "build_special_boundary", None)
     if not callable(entry):
         fail(f"{path} 缺少入口 build_special_boundary(case)")
+    return entry
+
+
+def call_script(entry, case, args) -> object:
+    """调脚本的入口，包装它自己出的错；确认返回对象带可调用的 ``bc_apply``。"""
+    sources = getattr(args, "config_sources", None)
+    name = getattr(args, "specificboundary", None)
+
+    def fail(text: str) -> None:
+        from . import runtime_config          # main 引用本模块，用到时再导入
+        raise SetupError(runtime_config.blame(sources, "specificboundary", text))
+
     try:
         special = entry(case)
     except Exception as exc:
@@ -99,9 +105,37 @@ def attach_specificboundary(args, case) -> None:
              f"{type(exc).__name__}: {exc}")
     callback = getattr(special, "bc_apply", None)
     if not callable(callback):
-        fail(f"{path} 的 build_special_boundary 返回对象缺少 bc_apply")
+        fail(f"{SPECIAL_BOUNDARY_DIR / name} 的 build_special_boundary 返回对象缺少 bc_apply")
+    return special
+
+
+def attach_specificboundary(args, case) -> None:
+    """按 ``args.specificboundary`` 加载特殊边界脚本并挂到 case（JIT 前）。
+
+    脚本契约（4.n）：入口 ``build_special_boundary(case)`` 返回带
+    ``name``/``bc_apply`` 的对象（``faces`` 可选，缺省继承已解析六侧）。
+    加载和入口调用在 :func:`load_script` / :func:`call_script`（多块共用）；与
+    plate、channel 互斥在这里查（external_flow 从 2026-11-28 起不再互斥，多块
+    和单块一致）。报错的消息带出处：
+    ``specificboundary（命令行 --specificboundary，JSON specificboundary）：原因``。
+    """
+    name = getattr(args, "specificboundary", None)
+    if not name:
+        return
+
+    def fail(text: str) -> None:
+        from . import runtime_config          # main 引用本模块，用到时再导入
+        raise SetupError(runtime_config.blame(
+            getattr(args, "config_sources", None), "specificboundary", text))
+
+    case_name = str(getattr(args, "case", "") or "").strip().lower()
+    if (case.get("plate") is not None or case.get("channel_bc") is not None
+            or case_name in ("plate", "channel")):
+        fail("与 plate/channel 特殊边界互斥"
+             f"（case={getattr(args, 'case', None)!r}）")
+    special = call_script(load_script(args), case, args)
     case["special_boundary"] = special
-    case["bc_apply"] = callback
+    case["bc_apply"] = special.bc_apply
 
 
 def prepare(args) -> InitState:

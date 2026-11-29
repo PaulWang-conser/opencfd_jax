@@ -16,6 +16,8 @@ import os
 import sys
 import time
 
+from types import SimpleNamespace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -25,7 +27,7 @@ from .ana import check_nan, diagnostic_line
 from .cases import apply_forcing
 from .errors import RuntimeExecutionError, SetupError
 from .mesh_data import from_case
-from .solver import flux_scales_for, inviscid_rhs, rk3_step
+from .solver import cfl_report, convective_cfl, flux_scales_for, inviscid_rhs, rk3_step
 from .viscous import viscous_rhs
 
 
@@ -115,10 +117,12 @@ def build_parser(explicit_only=False):
         help="显式 DIF_BOUND 六开关；缺省按算例：plate 用 OCFD 口径 "
              "0 0 0 0 1 0，其余按 kind 派生")
     add("--specificboundary", default=None,
-        help="src/special_boundaries/ 下的脚本名（与 plate/channel 互斥）")
+        help="src/special_boundaries/ 下的脚本名（与 plate、channel 互斥）")
     add("--inflow-profile", default=None,
-        help="入口剖面文件（OCFD 1D 格式：首行表头，其后 y rho u v T）；"
-             "空着表示用自由来流常数，剖面必须与网格 j 点逐点对应")
+        help="入口剖面文件（OCFD 1D 格式：首行表头，其后 y rho u v T），与网格 j 向的点逐点对应；"
+             "external_flow 的网格有入口面（BCInflow）时必须给，没有入口面时不能给"
+             "（JSON 的键是 boundary.inflow_profile）；内置 plate 空着用自由来流常数"
+             "（JSON 的键是 case.inflow_profile）")
     add("--tw", type=float, default=None,
         help="壁面温度（无量纲，对应原码 IBC 壁面的 Tw）；缺省与来流同温")
     add("--outlet-ghost", dest="boundary_outlet_ghost", default=None,
@@ -256,6 +260,9 @@ def _restart(args, state):
     messages = []
     if unchecked:
         messages.append("检查点里没有记这些项，没有核对：" + "、".join(unchecked))
+    note = io.legacy_case_note(meta, args.case)
+    if note:
+        messages.append(note)
     dtype = np.asarray(state.cons0).dtype
     if field.dtype != dtype:
         messages.append(f"精度变了：检查点是 {field.dtype}，这一次是 {dtype}，续出来的值会跟着变")
@@ -269,19 +276,25 @@ def run(args):
 
     ``args`` 通常由 :func:`main` 的命令行解析器生成；计算到 ``end_time`` 或
     ``end_step`` 中任一条件满足时停止。输出只写物理内区，不包含鬼胞。
+
+    单块路径分两段：:func:`start` 做准备，:func:`advance` 推进。库接口（``library.py``）
+    走的也是这两段。
     """
     multi = multiblock.enter(args)        # 多块网格的入口判定与放行校验
     if multi is not None:
         return multiblock.run(args, multi)
-    for name in ("kstep_show", "kstep_save"):
-        if getattr(args, name, 0) <= 0:
-            raise runtime_config.ConfigError(runtime_config.blame(
-                getattr(args, "config_sources", None), name,
-                f"输出间隔 {name} 必须是正数，得到 {getattr(args, name)}"))
-    # 建算例这一步出的任何异常都算初始化失败：读的是用户的文件，还执行用户的特殊边界脚本，
-    # 抛什么类型枚举不完。已经分好类的两类原样往上走。
+    for _ in advance(start(args)):
+        pass
+
+
+def prepare_state(args):
+    """建算例。
+
+    这一步出的任何异常都算初始化失败：读的是用户的文件，还执行用户的特殊边界脚本，抛什么
+    类型枚举不完。已经分好类的两类原样往上走。
+    """
     try:
-        state = init.prepare(args)
+        return init.prepare(args)
     except (SetupError, runtime_config.ConfigError):
         raise
     except Exception as exc:
@@ -291,6 +304,23 @@ def run(args):
             f"mesh_format={getattr(args, 'mesh_format', None)} "
             f"mesh={getattr(args, 'mesh', None)} "
             f"原始异常={type(exc).__name__}: {exc}") from exc
+
+
+def start(args, state=None) -> SimpleNamespace:
+    """单块路径的准备：从校验做到推进以前。
+
+    ``state`` 给出时不再建算例（库接口带着边界函数时这样用），其余和命令行同一段代码：装配
+    RHS、预热、启动信息、续算的检查点、报告 CFL 数。返回推进要用的东西：``args``、``state``、
+    ``rhs``，起点 ``cons``、``t``、``step``，还有 ``grid``、``params``、``prefix`` 和
+    ``effective_viscous``。
+    """
+    for name in ("kstep_show", "kstep_save"):
+        if getattr(args, name, 0) <= 0:
+            raise runtime_config.ConfigError(runtime_config.blame(
+                getattr(args, "config_sources", None), name,
+                f"输出间隔 {name} 必须是正数，得到 {getattr(args, name)}"))
+    if state is None:
+        state = prepare_state(args)
     case = state.case
     desc = state.desc
     execution = state.execution
@@ -343,15 +373,38 @@ def run(args):
     if effective_viscous and case.get("viscous_convention_note"):
         print(f"WARNING: {case['viscous_convention_note']}")
 
-    cons, t, step = state.cons0, 0.0, 0
+    # 起点拷一份自己的：推进时整步的 jit 会把起点的缓冲捐出去，算例里存的那一份不能动它
+    # （库接口拿同一个算例反复算，每次都要用它）
+    cons, t, step = jnp.array(state.cons0), 0.0, 0
     if getattr(args, "restart", None):            # 给了空字符串也算没给，从头算
         cons, t, step, messages = _restart(args, state)
+        cons = jnp.array(cons)
         print(f"restart: file={args.restart} step={step} t={t}")
         for message in messages:
             print(f"提示：{message}")
         if getattr(args, "specificboundary", None):
             print("提示：带了特殊边界脚本，不保证与不中断的运行在阈值内一致")
+    # 续算以后才报告。算的是初场或检查点内区的状态（入口剖面和壁面点在首个右端项里才写）；
+    # 只报告，不改步长
+    print(cfl_report(convective_cfl(cons, grid, params, desc.metrics, desc.dxs, args.dt,
+                                    desc.axes)))
 
+    return SimpleNamespace(args=args, state=state, rhs=rhs, cons=cons, t=t, step=step,
+                           grid=grid, params=params, prefix=prefix,
+                           effective_viscous=effective_viscous)
+
+
+def advance(started):
+    """推进循环，每算完一步交出 ``(step, t, cons)``。诊断和存盘都在这里，命令行和库接口共用。
+
+    交出的 ``cons`` 带鬼胞，到下一步开始以前有效：整步的 jit 把输入的缓冲捐出去了，下一步
+    一开始它就不能再用。要留住这一步的流场，先拷走或者换成原始变量（库接口的 ``steps`` 就是
+    这么做的）。
+    """
+    args, grid, params = started.args, started.grid, started.params
+    cons, t, step = started.cons, started.t, started.step
+    execution, rhs = started.state.execution, started.rhs
+    prefix, effective_viscous = started.prefix, started.effective_viscous
     t0 = time.time()
     # 定 dt 时可以 jit 整步 + donate 输入缓冲（省一次全场分配，也把 3 次 RHS
     # dispatch 合成 1 次）。变 dt 时 dt 是参数，仍走同一编译体（不重新编译）。
@@ -387,6 +440,7 @@ def run(args):
                     f"case={args.case} step={step} t={t} dt={dt} "
                     f"grid={grid.ni}x{grid.nj}x{grid.nk} "
                     f"输出路径={path} 原始异常={type(exc).__name__}: {exc}") from exc
+        yield step, t, cons
     print(f"done: t={t:.4f}, steps={step}, wall={time.time() - t0:.2f}s")
 
 
@@ -405,7 +459,7 @@ def _validate_input_paths(args):
         if value and not os.path.isfile(value):
             wrong = "文件不存在或不可读" if not os.path.exists(value) else "不是普通文件"
             raise runtime_config.ConfigError(
-                f"{runtime_config.where(name)}："
+                f"{runtime_config.where(name, getattr(args, 'case', None))}："
                 f"{runtime_config.given_by(sources, name)}{wrong}：{value}")
 
 

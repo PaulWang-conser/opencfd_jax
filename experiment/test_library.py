@@ -1,0 +1,683 @@
+"""库接口：``import oj`` 以后的 ``load``、``run``、``steps`` 和边界函数（新计划 L 组，Covers AE11 到 AE15）。
+
+jisen 2026-11-27 定的：在自己的 Python 里 ``import oj``，读 ``input.json`` 和网格，传一个自己写的
+边界函数，算完把流场拿回来。第一版只管单块 CGNS 网格；边界函数不带时间。
+
+锁五件事：
+  1. ``load`` 读配置、连带读网格，给出网格信息；配置有错时，报的错和命令行的一样、带出处。
+  2. 不传边界函数：库每一步交出的流场，和命令行存下的 ``b0`` 逐位相同；从头算和续算都比。
+  3. ``steps`` 交出的步号、时间和检查点对得上；最后一步等于 ``run`` 的返回值；一步都没走时
+     ``steps`` 什么都不交出，``run`` 返回起点的流场（和检查点里的那一份在阈值内相同：读回时有一次
+     原始量和守恒量的来回换算）。
+  4. 边界函数：在入口外面的鬼胞里改密度，入口那一列 i=0 不变（入口面每个子步都按剖面重写），
+     i=1 变得最多，第 6 列起降到次正规；什么也不改的函数和不传逐位相同。壁面外面的鬼胞不进内区
+     的计算（壁面开着单侧差分带），改了逐位不变。
+  5. 多块网格在 ``load`` 里、装配以前就拒绝；文件里不止一个 zone 而只算其中一个时，和命令行的
+     ``--cgns-zone`` 一样走单块路径。单 zone 上给了多块专属的参数（``flux_scale``）也拒。
+"""
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from opencfd_jax.src import config
+
+config.enable_x64()
+
+REPO = Path(__file__).resolve().parents[1]
+for path in (REPO, REPO / "experiment"):
+    sys.path.insert(0, str(path))
+
+import oj  # noqa: E402
+import step6_support as support  # noqa: E402
+from opencfd_jax.src import io, main, mesh_cgns, runtime_config  # noqa: E402
+from opencfd_jax.src.errors import RuntimeExecutionError, SetupError  # noqa: E402
+
+SOURCE = support.SOURCE                       # 100×40×40，i- 入口、i+ 出口、j- 壁面、j+ 远场、k 周期
+CONST = support.CONST_PROFILE
+PREFIX = SOURCE.stem
+X2 = support.mesh_path("x2")                  # 法向切两块的合成网格（多块的库测试用）
+X2_PREFIX = X2.stem
+DT = 1e-4
+pytestmark = pytest.mark.skipif(not SOURCE.exists(), reason="缺少源网格")
+
+
+def _config(out, **changes):
+    """external_flow 的一份配置：参考网格、常数剖面、无粘、每步存盘、走一步。``changes`` 按点路径改，
+    值是 None 表示删掉这一项。"""
+    cfg = {"case": {"name": "external_flow"},
+           "mesh": {"format": "cgns", "file": str(SOURCE)},
+           "boundary": {"aoa": 0.0, "aoss": 0.0, "wall_temperature": 1.0,
+                        "inflow_profile": str(CONST)},
+           "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
+           "numerics": {"scheme": "WENO7", "viscous": False, "vis_order": "CD8"},
+           "time": {"dt": DT, "end_step": 1},
+           "output": {"dir": str(out), "kstep_show": 1, "kstep_save": 1}}
+    for dotted, value in changes.items():
+        section, key = dotted.split(".")
+        if value is None:
+            cfg[section].pop(key, None)
+        else:
+            cfg[section][key] = value
+    return cfg
+
+
+def _write(tmp_path, cfg, name):
+    path = tmp_path / f"{name}.json"
+    path.write_text(json.dumps(cfg), encoding="utf-8")
+    return path
+
+
+def _load(tmp_path, cfg, name, **options):
+    return oj.load(_write(tmp_path, cfg, name), **options)
+
+
+def _saved(directory, step):
+    """命令行（或库）存下的第 ``step`` 步检查点里的流场。"""
+    return io.load_checkpoint(str(directory / io.checkpoint_name(PREFIX, step)))[2][0]
+
+
+# ---- 1. load ----
+
+def test_load_reads_the_config_and_the_mesh(tmp_path):
+    info = _load(tmp_path, _config(tmp_path / "out"), "case").info
+    assert (info.ni, info.nj, info.nk) == (100, 40, 40) and info.lap == 4
+    assert info.faces == {"i-": "inflow", "i+": "outflow", "j-": "wall", "j+": "farfield",
+                          "k-": "periodic", "k+": "periodic"}
+    assert info.inner == (slice(4, 44), slice(4, 44), slice(4, 104))
+    assert info.ghosts("i-") == (slice(4, 44), slice(4, 44), slice(0, 4))
+    assert info.ghosts("k+") == (slice(44, 48), slice(4, 44), slice(4, 104))
+    assert info.edge("j-") == (slice(4, 44), slice(4, 5), slice(4, 104))
+    assert info.edge("i+") == (slice(4, 44), slice(4, 44), slice(103, 104))
+    zone = mesh_cgns.read_cgns_zone(SOURCE)
+    for name, key in zip("xyz", ("Axx", "Ayy", "Azz")):
+        assert info.coords[name].shape == (40, 40, 100)
+        np.testing.assert_array_equal(info.coords[name], zone.coords[key])
+    assert (tmp_path / "out").is_dir()                 # 输出目录在建算例以前就建好
+
+
+def test_load_reports_errors_like_the_command_line(tmp_path, capsys):
+    broken = tmp_path / "broken.cgns"
+    broken.write_text("这不是一个 HDF5 文件", encoding="utf-8")
+    cases = [
+        ("JSON 里一个字段的类型不对", _config(tmp_path / "out", **{"boundary.aoa": "5"})),
+        ("网格文件不在", _config(tmp_path / "out", **{"mesh.file": str(tmp_path / "nope.cgns")})),
+        ("网格读不出来", _config(tmp_path / "out", **{"mesh.file": str(broken)})),
+        ("有入口面，没给剖面", _config(tmp_path / "out", **{"boundary.inflow_profile": None})),
+        ("没给步长", _config(tmp_path / "out", **{"time.dt": None})),
+    ]
+    for number, (what, cfg) in enumerate(cases):
+        path = _write(tmp_path, cfg, f"bad{number}")
+        with pytest.raises((runtime_config.ConfigError, SetupError)) as library:
+            oj.load(path)
+        with pytest.raises(SystemExit) as cli:
+            main.main(["--config", str(path)])
+        assert cli.value.code == 2
+        kind = "配置错误" if isinstance(library.value, runtime_config.ConfigError) else "初始化错误"
+        assert capsys.readouterr().err.splitlines() == [f"{kind}：{library.value}"], what
+
+
+# ---- 2、3. 不传边界函数：和命令行逐位相同 ----
+
+def test_without_a_boundary_function_the_library_is_the_command_line(tmp_path, capsys):
+    three = {"time.end_step": 3}
+    main.main(["--config", str(_write(tmp_path, _config(tmp_path / "cli", **three), "cli"))])
+    capsys.readouterr()
+    got = list(oj.steps(_load(tmp_path, _config(tmp_path / "lib", **three), "lib")))
+    assert [(step, t) for step, t, _ in got] == [
+        (meta["step"], meta["t"]) for meta in
+        (io.load_checkpoint(str(tmp_path / "cli" / io.checkpoint_name(PREFIX, n)))[0] for n in (1, 2, 3))]
+    for step, _, field in got:                        # 每一步都和命令行存下的 b0 逐位相同
+        support.same_bits(field, _saved(tmp_path / "cli", step))
+    assert sorted(p.name for p in (tmp_path / "lib").iterdir()) == [        # 库也照 input.json 存盘
+        io.checkpoint_name(PREFIX, n) for n in (1, 2, 3)]
+    support.same_bits(_saved(tmp_path / "lib", 3), _saved(tmp_path / "cli", 3))
+    capsys.readouterr()
+    final = oj.run(_load(tmp_path, _config(tmp_path / "again", **three), "again"))
+    support.same_bits(final, got[-1][2])              # run 的返回值是最后一步交出的流场
+    assert isinstance(final, np.ndarray) and final.shape == (5, 40, 40, 100)
+
+    # 续算：从命令行存下的第 2 步接着算两步，和命令行自己的续算比
+    again = {"time.restart": str(tmp_path / "cli" / io.checkpoint_name(PREFIX, 2)), "time.end_step": 4}
+    main.main(["--config", str(_write(tmp_path, _config(tmp_path / "cli2", **again), "cli2"))])
+    capsys.readouterr()
+    again_case = _load(tmp_path, _config(tmp_path / "lib2", **again), "lib2")
+    got = list(oj.steps(again_case))
+    assert [step for step, _, _ in got] == [3, 4]
+    for step, _, field in got:
+        support.same_bits(field, _saved(tmp_path / "cli2", step))
+    support.same_bits(oj.run(again_case), got[-1][2])           # 同一个 case 续算两遍，逐位相同
+
+
+def test_nothing_to_advance(tmp_path, capsys):
+    """起点已经在终点：steps 什么都不交出，不写检查点；run 返回起点的流场。
+
+    起点的流场和检查点里的那一份在阈值内相同，不逐位相同：读回时要经过原始量到守恒量再回来
+    的一次换算，差在舍入量级。
+    """
+    main.main(["--config", str(_write(tmp_path, _config(tmp_path / "cli", **{"time.end_step": 2}), "cli"))])
+    capsys.readouterr()
+    done = {"time.restart": str(tmp_path / "cli" / io.checkpoint_name(PREFIX, 2)), "time.end_step": 2}
+    assert list(oj.steps(_load(tmp_path, _config(tmp_path / "lib", **done), "lib"))) == []
+    assert not list((tmp_path / "lib").iterdir())
+    support.compare(_saved(tmp_path / "cli", 2),
+                    oj.run(_load(tmp_path, _config(tmp_path / "lib", **done), "again")), "起点的流场")
+
+
+# ---- 4. 边界函数 ----
+
+def _density_under(side):
+    """把 ``side`` 外面四层鬼胞里的密度固定成 2。"""
+    return lambda q, info: q.at[(0, *info.ghosts(side))].set(2.0)
+
+
+def _same(one, other):
+    one, other = np.asarray(one), np.asarray(other)
+    return one.shape == other.shape and one.tobytes() == other.tobytes()
+
+
+def test_a_boundary_function_changes_only_what_it_should(tmp_path, capsys):
+    case = _load(tmp_path, _config(tmp_path / "out"), "case")       # 同一个 case 反复用
+    plain = oj.run(case)
+    capsys.readouterr()
+    touched = oj.run(case, boundary=_density_under("i-"))
+    assert touched.shape == plain.shape == (5, 40, 40, 100)
+    along = np.abs(touched - plain).max(axis=(0, 1, 2))          # 每一列 i 上的最大差
+    assert along[0] == 0.0 and along[1] > 1e-8 and np.all(along[6:] < 1e-12)
+    # 实测（无粘，参考网格，沿 i 轴）：入口那一列 i=0 不变（入口面每个子步都按剖面重写），
+    # i=1 差最大 3.4e-5，i=2..5 依次衰减，第 6 列起是舍入量级（CPU 上 1e-41 次正规，GPU 上
+    # 2.2e-16：两个设备的编译次序不同，和 1.2 说的是同一件事），阈值给 1e-12
+    assert _same(oj.run(case, boundary=lambda q, info: q), plain)       # 什么也不改的函数：逐位相同
+    assert _same(oj.run(case, boundary=_density_under("j-")), plain)    # 壁面开着单侧带，外面的鬼胞不进内区
+    # 起点的状态不因为算过一次就不能用了：推进时它的一份拷贝被捐出去，算例里的那一份还在
+    assert _same(oj.run(case), plain)
+    assert _same([field for _, _, field in oj.steps(case)][-1], plain)
+
+
+# ---- 5. 多块网格 ----
+
+def test_the_precision_of_one_case_does_not_leak(tmp_path, capsys):
+    """先 load FP64、再 load FP32，回头算 FP64 的算例还是 float64；反过来也是。"""
+    fp64 = _load(tmp_path, _config(tmp_path / "p64"), "p64")
+    cfg = _config(tmp_path / "p32")
+    cfg["precision"] = "fp32"                       # 顶层单值字段，不在 _config 的点路径里
+    fp32 = _load(tmp_path, cfg, "p32")
+    assert np.asarray(oj.run(fp64)).dtype == np.float64
+    assert np.asarray(oj.run(fp32)).dtype == np.float32
+    assert np.asarray(oj.run(fp64)).dtype == np.float64
+
+
+def _fp32(tmp_path, name, **changes):
+    """FP32 的算例（``precision`` 是顶层单值字段，不走 ``_config`` 的点路径）。"""
+    cfg = _config(tmp_path / name, **changes)
+    cfg["precision"] = "fp32"
+    return _load(tmp_path, cfg, name)
+
+
+def test_the_caller_keeps_his_own_precision_between_steps(tmp_path):
+    """第 4 轮必须改 1：``steps`` 交出结果的间隙里，全局精度是调用者的。交错推进 FP64 和
+    FP32 两个算例、提前关闭，精度都不串用；交错取步的结果和各自单独跑逐位相同。"""
+    two = {"time.end_step": 2}
+    fp64 = _load(tmp_path, _config(tmp_path / "a64", **two), "a64")
+    fp32 = _fp32(tmp_path, "a32", **two)
+    assert config.precision_name() == "float64"      # 建生成器不动精度
+    first, second = oj.steps(fp64), oj.steps(fp32)
+    got64, got32 = [next(first)], [next(second)]     # 交错取第一步
+    assert config.precision_name() == "float64"      # 取完一步，调用者的精度还在
+    assert np.asarray(got64[0][2]).dtype == np.float64
+    assert np.asarray(got32[0][2]).dtype == np.float32
+    got64.append(next(first))
+    got32.append(next(second))
+    assert config.precision_name() == "float64"
+    second.close()                                   # 提前关闭：还原
+    assert config.precision_name() == "float64"
+    alone64 = _load(tmp_path, _config(tmp_path / "b64", **two), "b64")
+    for got, alone in ((got64, alone64), (got32, _fp32(tmp_path, "b32", **two))):
+        for (_, _, mine), (_, _, solo) in zip(got, oj.steps(alone)):
+            support.same_bits(mine, solo)
+
+
+def test_a_step_generator_respects_precision_changes_in_the_gap(tmp_path):
+    """第 4 轮复审必须改 1：调用者在两次取步之间**主动改**自己的精度，改动被保留——
+    第二步交出后他停在改后的精度上；暂停后关闭、推进抛错，也还原到最近一次进入时的
+    设置。"""
+    two = {"time.end_step": 2}
+    case = _load(tmp_path, _config(tmp_path / "chg", **two), "chg")
+    stream = oj.steps(case)
+    next(stream)                                     # 第一步：交出后调用者在 FP64
+    assert config.precision_name() == "float64"
+    config.disable_x64()                             # 调用者在间隙切到 FP32
+    try:
+        step, t, field = next(stream)                # 第二步：交出后还原到 FP32
+        assert config.precision_name() == "float32"
+        assert np.asarray(field).dtype == np.float64  # 交出的流场仍是算例精度算的
+    finally:
+        config.enable_x64()                          # 测试自己收尾
+    stream.close()                                   # 生成器关闭：还原到最近一次进入时的设置
+    assert config.precision_name() == "float32"      # 当时调用者是 FP32，就保留 FP32
+    config.enable_x64()                              # 测试自己收尾
+
+
+def test_an_advance_error_gives_the_current_precision_back(tmp_path, monkeypatch):
+    """三审必须改 2：异常要来自推进路径，还原目标是**当次进入时**的精度——调用者取完
+    第一步切到 FP32，第二次推进（存盘）抛错，异常抛出后他停在 FP32。撤掉生成器的异常
+    恢复时，全局会留在算例的 FP64，这条回归会挂。"""
+    two = {"time.end_step": 2, "output.kstep_save": 1}
+    case = _load(tmp_path, _config(tmp_path / "adv", **two), "adv")
+    real, calls = io.save_checkpoint, {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise OSError("第二次存盘失败")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(io, "save_checkpoint", flaky)
+
+    stream = oj.steps(case)
+    next(stream)                                     # 第一步：存盘放行，交出后 FP64
+    assert config.precision_name() == "float64"
+    config.disable_x64()                             # 调用者在间隙切到 FP32
+    try:
+        with pytest.raises(RuntimeExecutionError, match="第二次存盘失败"):
+            next(stream)                             # 第二步：存盘抛错（不是别处的错）
+        assert config.precision_name() == "float32"  # 还原到当次进入时的设置
+    finally:
+        config.enable_x64()                          # 测试自己收尾
+
+
+def test_a_failing_case_gives_the_precision_back(tmp_path):
+    """第 4 轮必须改 1：FP32 算例在 load 或 run 里抛错，调用者不留在 float32。"""
+    config.enable_x64()                              # 前置：调用者以 FP64 进入
+    cfg = _config(tmp_path / "bad")
+    cfg["precision"], cfg["specificboundary"] = "fp32", "absent.py"
+    with pytest.raises(SetupError, match="脚本不存在"):
+        oj.load(_write(tmp_path, cfg, "bad"))
+    assert config.precision_name() == "float64"
+    with pytest.raises(RuntimeExecutionError):
+        oj.run(_fp32(tmp_path, "out"), boundary=lambda q, info: q[0, 0, 0, 0, 0, 0])
+    assert config.precision_name() == "float64"
+
+
+def test_flux_scale_is_rejected_on_a_single_block(tmp_path):
+    """单 zone 配置带 flux_scale：库和命令行一样报配置错误（此前库放过了它）。"""
+    cfg = _config(tmp_path / "out", **{"numerics.flux_scale": list(support.FLUX_SCALE)})
+    with pytest.raises(runtime_config.ConfigError, match="flux_scale"):
+        oj.load(_write(tmp_path, cfg, "single"))
+
+
+# ---- 6. 多块网格 ----
+
+def _two_lonely_zones(tmp_path):
+    """一个文件里两个互不相连的 zone，各是参考网格的一整块；入口面换成出口，免去
+    剖面旁记（这里只看多块跑得起来，不看来流）。"""
+    from Grid.make_cgns_fixture import ZoneSpec, build_multizone
+    zone = mesh_cgns.read_cgns_zone(SOURCE, validate=False)
+    path = tmp_path / "lonely.cgns"
+    build_multizone(path, [ZoneSpec(name, dict(zone.coords), tuple(
+        (bc.name, "BCOutflow" if bc.bc_type == "BCInflow" else bc.bc_type,
+         tuple(tuple(v + 1 for v in end) for end in bc.point_range))
+        for bc in zone.bcs)) for name in ("first", "second")])
+    return path
+
+
+def _multiblock_config(out, **changes):
+    """x2（法向切两块）的多块配置：参考尺度给足，其余同单块。"""
+    return _config(out, **{"mesh.file": str(X2),
+                           "numerics.flux_scale": list(support.FLUX_SCALE), **changes})
+
+
+def test_two_lonely_zones_run_as_two_blocks_and_one_zone_runs_alone(tmp_path):
+    """互不相连的两个 zone 也是一份多块网格（每块算自己的边条）：库按 zone 交出两块；
+    显式选一个 zone 的和命令行的 --cgns-zone 一样走单块路径（不给多块专属的参数）。"""
+    mesh = _two_lonely_zones(tmp_path)
+    cfg = _config(tmp_path / "out", **{"mesh.file": str(mesh),
+                                       "numerics.flux_scale": list(support.FLUX_SCALE),
+                                       "boundary.inflow_profile": None})
+    fields = oj.run(_load(tmp_path, cfg, "two"))
+    assert sorted(fields) == ["first", "second"]
+    assert all(field.shape == (5, 40, 40, 100) for field in fields.values())
+    solo = _config(tmp_path / "out2", **{"mesh.file": str(mesh),
+                                         "boundary.inflow_profile": None})
+    case = oj.load(_write(tmp_path, solo, "one"), zone="second")
+    assert oj.run(case).shape == (5, 40, 40, 100)
+
+
+def test_multiblock_needs_the_reference_scale(tmp_path):
+    """多块不给 flux_scale：load 报配置错误，和命令行一样带出处。"""
+    cfg = _config(tmp_path / "out", **{"mesh.file": str(X2)})
+    with pytest.raises(runtime_config.ConfigError, match="flux_scale"):
+        oj.load(_write(tmp_path, cfg, "noscale"))
+
+
+def _multiblock_saved(directory, step):
+    """命令行（或库）存下的第 ``step`` 步检查点：块名清单和各块的原始变量。"""
+    _, blocks, fields = io.load_checkpoint(str(directory / io.checkpoint_name(X2_PREFIX, step)))
+    return [entry["name"] for entry in blocks["blocks"]], fields
+
+
+def test_multiblock_library_matches_the_command_line(tmp_path, capsys):
+    """多块的库对命令行（AE2）：每步每块逐位相同；run 返回最后一步；续算；一步没走返回起点。"""
+    three = {"time.end_step": 3}
+    main.main(["--config",
+               str(_write(tmp_path, _multiblock_config(tmp_path / "cli", **three), "cli"))])
+    capsys.readouterr()
+    got = list(oj.steps(_load(tmp_path, _multiblock_config(tmp_path / "lib", **three), "lib")))
+    names, _ = _multiblock_saved(tmp_path / "cli", 1)
+    assert len(got) == 3 and all(isinstance(fields, dict) and list(fields) == names
+                                 for _, _, fields in got)
+    for step, _, fields in got:                 # 每一步都和命令行存下的各块 b{i} 逐位相同
+        saved_names, saved = _multiblock_saved(tmp_path / "cli", step)
+        assert saved_names == names
+        for index, name in enumerate(names):
+            support.same_bits(fields[name], saved[index])
+    assert sorted(p.name for p in (tmp_path / "lib").iterdir()) == [        # 库也照 input.json 存盘
+        io.checkpoint_name(X2_PREFIX, n) for n in (1, 2, 3)]
+    capsys.readouterr()
+    final = oj.run(_load(tmp_path, _multiblock_config(tmp_path / "again", **three), "again"))
+    for name, field in final.items():           # run 的返回值是最后一步交出的各块流场
+        support.same_bits(field, got[-1][2][name])
+
+    # 续算：从命令行存下的第 2 步接着算两步，和命令行自己的续算比
+    again = {"time.restart": str(tmp_path / "cli" / io.checkpoint_name(X2_PREFIX, 2)),
+             "time.end_step": 4}
+    main.main(["--config",
+               str(_write(tmp_path, _multiblock_config(tmp_path / "cli2", **again), "cli2"))])
+    capsys.readouterr()
+    again_case = _load(tmp_path, _multiblock_config(tmp_path / "lib2", **again), "lib2")
+    got = list(oj.steps(again_case))
+    assert [step for step, _, _ in got] == [3, 4]
+    for step, _, fields in got:
+        saved_names, saved = _multiblock_saved(tmp_path / "cli2", step)
+        for index, name in enumerate(saved_names):
+            support.same_bits(fields[name], saved[index])
+    final = oj.run(again_case)                  # 同一个 case 续算两遍，逐位相同
+    for name, field in final.items():
+        support.same_bits(field, got[-1][2][name])
+
+
+def test_multiblock_nothing_to_advance(tmp_path, capsys):
+    """起点已经在终点：steps 什么都不交出，不写检查点；run 返回起点的各块流场（阈值内）。"""
+    main.main(["--config",
+               str(_write(tmp_path, _multiblock_config(tmp_path / "cli"), "cli"))])
+    capsys.readouterr()
+    done = {"time.restart": str(tmp_path / "cli" / io.checkpoint_name(X2_PREFIX, 1)),
+            "time.end_step": 1}
+    assert list(oj.steps(_load(tmp_path, _multiblock_config(tmp_path / "lib", **done), "lib"))) == []
+    assert not list((tmp_path / "lib").iterdir())
+    fields = oj.run(_load(tmp_path, _multiblock_config(tmp_path / "again", **done), "again"))
+    names, saved = _multiblock_saved(tmp_path / "cli", 1)
+    for index, name in enumerate(names):
+        support.compare(saved[index], fields[name], f"起点 {name}")
+
+
+def test_the_precision_of_a_multiblock_case_does_not_leak(tmp_path):
+    """多块的 load 前后，调用者的全局精度保持不变（enter 里的精度设置挪到了 start）。"""
+    before = config.precision_name()
+    _load(tmp_path, _multiblock_config(tmp_path / "out"), "case")
+    assert config.precision_name() == before
+
+
+# ---- 8. 多块的特殊边界脚本（MO4）：按块调用，权限和边界函数相同 ----
+
+MULTIBLOCK_SCRIPT = '''
+from types import SimpleNamespace
+
+
+def build_special_boundary(case):
+    """多块脚本：case["blocks"] 是 {块名: MeshInfo}；只改等价整块 i 起点 0 那块的
+    k- 周期鬼胞，值里带上块数（2），验证块清单真的给到了脚本。"""
+    count = len(case["blocks"])
+
+    def bc_apply(q, info):
+        if info.position[2][0] == 0:
+            return q.at[(0, *info.ghosts("k-"))].set(1.0 + count)
+        return q
+    return SimpleNamespace(name="per_block", bc_apply=bc_apply)
+'''
+
+SINGLE_ARG_SCRIPT = '''
+from types import SimpleNamespace
+
+
+def build_special_boundary(case):
+    def bc_apply(q):
+        return q
+    return SimpleNamespace(name="single", bc_apply=bc_apply)
+'''
+
+BAD_SHAPE_SCRIPT = '''
+import jax.numpy as jnp
+from types import SimpleNamespace
+
+
+def build_special_boundary(case):
+    def bc_apply(q, info):
+        return jnp.zeros((5, 7, 7, 7))
+    return SimpleNamespace(name="badshape", bc_apply=bc_apply)
+'''
+
+
+def _with_script(tmp_path, text, monkeypatch, name="script.py"):
+    """把脚本目录指到临时目录，写一份脚本，返回文件名。"""
+    import opencfd_jax.src.init as init
+    d = tmp_path / "special"
+    d.mkdir(exist_ok=True)
+    (d / name).write_text(text, encoding="utf-8")
+    monkeypatch.setattr(init, "SPECIAL_BOUNDARY_DIR", d)
+    return name
+
+
+def _multiblock_with_script(tmp_path, monkeypatch, text, name="script.py"):
+    """多块配置加一份脚本（specificboundary 是顶层单值字段，不走点路径）。"""
+    cfg = _multiblock_config(tmp_path / "out")
+    cfg["specificboundary"] = _with_script(tmp_path, text, monkeypatch, name)
+    return cfg
+
+
+def test_a_multiblock_script_runs_per_block(tmp_path, monkeypatch):
+    """AE4：脚本按块调用，case["blocks"] 给到每块的网格信息（块数 2 写进回调的值）；
+    端到端跑通且改动进了计算。末态的鬼胞会被最后一次准备重写，所以回调直接写的值
+    在装配层验。"""
+    from opencfd_jax.src import multiblock
+
+    # 装配层：直接调每块的回调，验证块清单给到了脚本、按块改
+    cfg = _multiblock_with_script(tmp_path, monkeypatch, MULTIBLOCK_SCRIPT, "per_block.py")
+    case = _load(tmp_path, cfg, "case")
+    built = multiblock.attach_script_boundaries(
+        multiblock.build_blocks(case.setup.topology, case.args,
+                                multiblock._global_sizes(case.args.mesh)),
+        case.setup.topology, case.args)
+    starts = {block.name: block.window[0][0] for block in built.blocks}
+    target = next(name for name, start in starts.items() if start == 0)
+    out = next(b.execution.callback(b.cons0) for b in built.blocks if b.name == target)
+    assert float(np.asarray(out)[0, 0, 4, 4]) == pytest.approx(3.0)    # 1.0 + 块数 2
+    for name in (n for n in starts if n != target):
+        out = next(b.execution.callback(b.cons0) for b in built.blocks if b.name == name)
+        assert float(np.asarray(out)[0, 0, 4, 4]) == pytest.approx(0.0)  # 没改（初值鬼胞是零）
+
+    # 端到端：改动进了计算（和不带脚本的运行不一样）
+    plain = oj.run(_load(tmp_path, _multiblock_config(tmp_path / "out2"), "plain"))
+    cfg2 = _multiblock_with_script(tmp_path, monkeypatch, MULTIBLOCK_SCRIPT, "per_block.py")
+    touched = oj.run(_load(tmp_path, cfg2, "again"))
+    assert [n for n in touched if not _same(touched[n], plain[n])], "脚本没有任何效果"
+
+
+def test_a_single_argument_script_is_refused_on_multiblock(tmp_path, monkeypatch):
+    """单参 bc_apply 在多块上拒绝：拿不到 info 分不清块。"""
+    cfg = _multiblock_with_script(tmp_path, monkeypatch, SINGLE_ARG_SCRIPT, "single.py")
+    with pytest.raises(SetupError, match="bc_apply"):
+        oj.run(_load(tmp_path, cfg, "case"))
+
+
+def test_a_wrong_shape_is_refused_on_multiblock(tmp_path, monkeypatch):
+    """回调返回错形状：包装成带块名的错误（预热期抛出，套着 RuntimeExecutionError）。"""
+    cfg = _multiblock_with_script(tmp_path, monkeypatch, BAD_SHAPE_SCRIPT, "badshape.py")
+    with pytest.raises((SetupError, RuntimeExecutionError), match="形状"):
+        oj.run(_load(tmp_path, cfg, "case"))
+
+
+def test_a_missing_multiblock_script_reports_the_origin(tmp_path):
+    """多块配不存在的脚本：报带出处的初始化错误，不套"装配失败"的壳。"""
+    cfg = _multiblock_config(tmp_path / "out")
+    cfg["specificboundary"] = "absent.py"
+    with pytest.raises(SetupError, match="specificboundary.*脚本不存在"):
+        oj.run(_load(tmp_path, cfg, "case"))
+
+
+SAME_RULE_SCRIPT = '''
+from types import SimpleNamespace
+
+
+def build_special_boundary(case):
+    def bc_apply(q, info):
+        return q.at[(0, *info.ghosts("k-"))].set(2.0)
+    return SimpleNamespace(name="same_rule", bc_apply=bc_apply)
+'''
+
+
+def test_a_script_and_a_boundary_function_do_the_same_thing(tmp_path, monkeypatch):
+    """AE4 补（sol 第 4 轮）：同一个操作——k- 周期鬼胞的密度守恒量写成 2——写成库的边界
+    函数和写成特殊边界脚本，多块上各跑一步，每块的末态逐位相同。"""
+    def rule(q, info):
+        return q.at[(0, *info.ghosts("k-"))].set(2.0)
+    via_function = oj.run(_load(tmp_path, _multiblock_config(tmp_path / "fn"), "fn"),
+                          boundary=rule)
+    cfg = _multiblock_config(tmp_path / "script")
+    cfg["specificboundary"] = _with_script(tmp_path, SAME_RULE_SCRIPT, monkeypatch, "same_rule.py")
+    via_script = oj.run(_load(tmp_path, cfg, "script"))
+    assert _same_blocks(via_function, via_script)
+
+
+def test_a_block_with_only_interfaces_never_calls_the_boundary_function():
+    """AE4 补（sol 第 4 轮）：per3 是 3×3×3 的全周期立方体，27 块的六面全是接口——
+    块间的普通切口和最外侧的周期接缝——没有物理面：物理准备整块跳过，边界函数一次
+    也不跑，挂了和不挂的末态逐位相同。"""
+    from opencfd_jax.src import multiblock
+
+    built = support.blocks("per3")
+    assert all(not block.faces for block in built.blocks)
+    seen = []
+
+    def spy(q, info):
+        seen.append(info.position)
+        return q
+
+    plain = multiblock.solve_step(
+        multiblock.compile_blocks(built, (576.0, 576.0, 576.0)),     # 25×25×25 的等价单块
+        {block.name: block.cons0 for block in built.blocks}, DT)
+    attached = multiblock.attach_boundaries(built, support.topology("per3"), spy)
+    trace = multiblock.solve_step(
+        multiblock.compile_blocks(attached, (576.0, 576.0, 576.0)),
+        {block.name: block.cons0 for block in attached.blocks}, DT)
+    assert seen == []                              # 没有物理面，回调一次也不跑
+    for block in built.blocks:                     # 挂了和不挂逐位相同
+        support.same_bits(np.asarray(trace.final[block.name]),
+                          np.asarray(plain.final[block.name]))
+
+
+# ---- 7. 多块的边界函数（MO3）：按块调用，只许改本块物理面的窗口 ----
+
+def _same_blocks(one, other):
+    """两份多块流场逐块逐位相同。"""
+    return one.keys() == other.keys() and all(_same(one[name], other[name]) for name in one)
+
+
+def test_a_multiblock_boundary_function_runs_per_block_with_window_rights(tmp_path):
+    """AE3：按块调用、info 按块给；空回调逐位相同；接口槽的改动不生效；
+    本块周期鬼胞的改动只影响本块；position 两块拼起来是整块。"""
+    seen = []
+    case = _load(tmp_path, _multiblock_config(tmp_path / "out"), "case")
+
+    def spy(q, info):
+        seen.append((info.ni, info.nj, info.nk, info.faces["i+"], info.faces["i-"],
+                     info.position))
+        return q
+
+    plain = oj.run(case)
+    _ = oj.run(case, boundary=spy)
+    assert len(seen) == 2, seen                        # 每块一次
+    assert sorted((ni, nj, nk) for ni, nj, nk, _, _, _ in seen) == [
+        (50, 40, 40), (51, 40, 40)]                    # 法向切块的两段，长短不一样
+    assert {s[3] for s in seen} == {"interface", "outflow"}     # 块 0 的 i+ 接口、块 1 的出口
+    assert {s[4] for s in seen} == {"inflow", "interface"}      # 块 0 的入口、块 1 的 i- 接口
+    starts = sorted(position[2][0] for *_, position in seen)    # position 的 i 向起点
+    assert starts == [0, 50]                           # 两块的窗口拼起来是整块（100）
+
+    assert _same_blocks(oj.run(case, boundary=lambda q, info: q), plain)   # 空回调逐位相同
+
+    # 改接口槽（每块自己的接口侧）：交换照常写，改动不生效——和不传逐位相同
+    def touch_interface(q, info):
+        side = "i+" if info.faces["i+"] == "interface" else "i-"
+        return q.at[(0, *info.ghosts(side))].set(2.0)
+    assert _same_blocks(oj.run(case, boundary=touch_interface), plain)
+
+    # 只改块 0（等价整块 i 起点 0 的那块）的 k- 周期鬼胞：本块生效；块 1 跟着变是
+    # 接口交换把变了的供体内点写了过来——块间传播本来就该有（多块对整块的一致性）
+    def first_block_ghost(q, info):
+        if info.position[2][0] == 0:
+            return q.at[(0, *info.ghosts("k-"))].set(2.0)
+        return q
+    touched = oj.run(case, boundary=first_block_ghost)
+    changed = [name for name in plain if not _same(touched[name], plain[name])]
+    assert changed, "没有任何块变化：窗口里的改动没有生效"
+
+
+def _cut_layer_rule(low_value, high_value):
+    """两块的回调各自改 j+ 远场面边界点层里、落在切口层上的那一列：低侧那块（左）写
+    ``low_value``，高侧那块（右）写 ``high_value``。"""
+    def rule(q, info):
+        low = info.position[2][0] == 0
+        cut = slice(4 + info.ni - 1, 4 + info.ni) if low else slice(4, 5)
+        return q.at[(0, slice(4, 4 + info.nk), slice(3 + info.nj, 4 + info.nj), cut)].set(
+            low_value if low else high_value)
+    return rule
+
+
+def test_the_cut_layer_has_one_writer(tmp_path):
+    """切口层归低侧那块管（jisen 2026-11-29 定，第 4 轮必须改 2）：两块在切口层同一个
+    物理点上故意写不同的值。末态里两份逐位相同，是低侧写的那个；高侧写的等于没改，
+    它那份由程序从低侧同步过来（没同步的话高侧那份还是来流值）。"""
+    case = _load(tmp_path, _multiblock_config(tmp_path / "out"), "case")
+    fields = oj.run(case, boundary=_cut_layer_rule(2.0, 3.0))
+    left, right = (np.asarray(fields[name]) for name in ("blk-i0j0k0", "blk-i1j0k0"))
+    on_far = (slice(None), slice(None), -1)        # j+ 远面的边界点层，每块的 (变量, k)
+    support.same_bits(left[on_far + (-1,)], right[on_far + (0,)])   # 两份逐位相同
+    assert (left[0, :, -1, -1] == 2.0).all()       # 低侧写的 2；高侧写的 3 没生效
+
+
+def _far_rule(start_of_block):
+    """j+ 远场面边界点层里、全局 i 下标不小于 30 的点，密度守恒量写成 1.5。
+    ``start_of_block`` 给出本块在等价整块里 i 向的起点（整块是 0）。"""
+    def rule(q, info):
+        ni, nj, nk = info.ni, info.nj, info.nk
+        low = max(30 - start_of_block(info), 0)
+        if low >= ni:
+            return q
+        return q.at[(0, slice(4, 4 + nk), slice(3 + nj, 4 + nj), slice(4 + low, 4 + ni))].set(1.5)
+    return rule
+
+
+def test_with_a_boundary_function_the_multiblock_still_matches_the_whole_block(tmp_path):
+    """挂了边界函数，多块拼回来仍然和等价整块对得上：同一个规则（远场边界点按全局
+    i 下标分区）在整块上写一次，在多块上每块各写一次。切口层（左块的最后一列、右块
+    的第一列）两边都归左块写，右块那份靠同步。走两步，末态在阈值内；规则确实生效
+    （末态里被改的那段远场边界点就是写进去的值——回调在每次准备的最后执行）。"""
+    two = {"time.end_step": 2}
+    runs = (("whole", _load(tmp_path, _config(tmp_path / "whole", **two), "whole"),
+             _far_rule(lambda info: 0), PREFIX),
+            ("multi", _load(tmp_path, _multiblock_config(tmp_path / "multi", **two), "multi"),
+             _far_rule(lambda info: info.position[2][0]), X2_PREFIX))
+    saved = {}
+    for kind, case, rule, prefix in runs:
+        oj.run(case, boundary=rule)
+        meta, listing, fields = io.load_checkpoint(str(tmp_path / kind / io.checkpoint_name(prefix, 2)))
+        saved[kind] = (listing, [np.asarray(io.conservative_of(f, io.phys_from_meta(meta)))
+                                 for f in fields])
+    back = io.assemble(saved["multi"][0], dict(zip(
+        [entry["name"] for entry in saved["multi"][0]["blocks"]], saved["multi"][1])))
+    support.compare(saved["whole"][1][0], back, "挂了边界函数的两步末态")
+    for field in (saved["whole"][1][0], saved["multi"][1][0]):      # 全局 i≥30 的远场边界点
+        np.testing.assert_allclose(field[0, :, 39, 30:], 1.5)

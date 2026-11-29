@@ -8,13 +8,16 @@ faces / dif_bound / plate 等边界、源项、曲线网格或几何信息。
 
 from collections.abc import MutableMapping
 from dataclasses import dataclass, fields, replace
+import math
 from typing import Any
 
 import numpy as np
 
 import jax.numpy as jnp
 
+from . import inflow
 from .boundary import FARFIELD
+from .errors import SetupError
 from .fields import INFLOW, NONREFLECTING, OUTFLOW, PERIODIC, PLATE, WALL, Grid
 from .viscous import PhysParams
 
@@ -61,8 +64,55 @@ def cons_from_state(value, params) -> Any:
                         rho*(params.Cv*T + 0.5*(u*u + v*v + w*w))])
 
 
-def plate_faces(faces, wall_temperature, outlet_ghost="keep"):
-    """plate 的 CGNS 面改写：壁面等温并带壁温，远场关带。
+def free_stream(aoa, aoss, params):
+    """自由来流的守恒量 (5,)：密度 1、温度 1、速度大小 1（无量纲），方向由攻角 ``aoa`` 和
+    侧滑角 ``aoss`` 定，单位是度：u = cos(aoa)·cos(aoss)，v = sin(aoa)，w = cos(aoa)·sin(aoss)。
+    攻角大于 0 速度往 +y 偏，侧滑角大于 0 往 +z 偏。两个角都是 0 时就是 (1, 1, 0, 0, 1)。
+
+    两个角对远场的状态和流场初始化都有效，对 inflow 边界无效（jisen 2026-11-28 澄清）：入口面
+    （BCInflow）的值来自入口剖面文件，方向由文件里的 u、v 给。external_flow 的远场状态和初场、
+    单块和多块，都从这里取；inflow 边界用 ``cases.inlet_profile`` 读的剖面。
+    """
+    aoa, aoss = math.radians(float(aoa)), math.radians(float(aoss))
+    return cons_from_state({"rho": 1.0, "u": math.cos(aoa) * math.cos(aoss),
+                            "v": math.sin(aoa), "w": math.cos(aoa) * math.sin(aoss),
+                            "T": 1.0}, params)
+
+
+def _profile_error(args, text):
+    """入口剖面的配置错误，带出处。"""
+    from . import runtime_config          # runtime_config 引用本模块，只能用到时再导入
+    return runtime_config.ConfigError(runtime_config.blame(
+        getattr(args, "config_sources", None), "inflow_profile", text, case=args.case))
+
+
+def check_inlet_profile(args, has_inlet):
+    """网格有没有入口面，和给没给剖面文件（``inflow_profile``），两样要对得上；对不上是配置错误。"""
+    given = getattr(args, "inflow_profile", None)
+    if has_inlet and not given:
+        raise _profile_error(args, "网格有入口面，必须给剖面文件")
+    if given and not has_inlet:
+        raise _profile_error(args, "网格没有入口面，不要给剖面文件")
+
+
+def inlet_profile(args, inlet_sides, nj, params):
+    """external_flow 的入口剖面：读剖面文件，返回守恒量 (5, nj)。
+
+    ``inlet_sides`` 是入口面的名字，只能有 i 方向法向的。行数要等于整张网格 j 方向的点数
+    ``nj``，不插值。入口面不在 i 方向、文件读不了、行数不对，都是带出处的配置错误。
+    """
+    off = sorted({side for side in inlet_sides if side[0] != "i"})
+    if off:
+        raise _profile_error(
+            args, f"网格的入口面在 {'、'.join(off)} 面上；入口剖面只认 i 方向法向的入口面")
+    try:
+        return inflow.read_inflow_profile(args.inflow_profile, nj, params.Cv)
+    except SetupError as exc:
+        raise _profile_error(args, str(exc)) from exc
+
+
+def external_flow_faces(faces, wall_temperature, outlet_ghost="keep"):
+    """external_flow（CGNS 外部网格）的面改写：壁面等温并带壁温，远场关带。
 
     ``outlet_ghost="copy"`` 时出口的状态鬼层改成零梯度延拓；缺省保持原值
     （原码口径）。只改状态鬼层，黏性通量 Ev 的出口鬼层仍清零。
@@ -392,6 +442,52 @@ def _build_channel(args, params, nk):
                 scheme_vis=s.get("SCHEME_VIS"))
 
 
+def _build_external_flow(args, params, nk):
+    # 外部网格（CGNS，单块）：边条从文件里读，逐面执行。远场的来流和初场都按两个角给；inflow
+    # 边界不用这两个角，入口面的值来自剖面文件。平板、压缩拐角这类壁面绕流都用它。多块网格不
+    # 在这里，走 multiblock。
+    from . import mesh_cgns
+    if getattr(args, "mesh_format", "builtin") != "cgns":
+        raise ValueError("external_flow 要配 CGNS 网格：给 mesh.file（或 --mesh）")
+    if getattr(args, "plate_dif_bound", None) is not None:
+        raise ValueError(
+            "--plate-dif-bound 只用于内置 plate；CGNS 网格的边界带"
+            "由边条 kind 派生（WALL 开带、FARFIELD 关带），不支持手填")
+    keys = ("boundary_wall_temperature",)
+    missing = [key for key in keys if getattr(args, key, None) is None]
+    if missing:
+        raise ValueError(f"external_flow 缺少 boundary 参数: {missing}")
+    if args.boundary_wall_temperature <= 0:
+        raise ValueError("external_flow 等温壁的 boundary.wall_temperature 必须大于 0")
+    zone = mesh_cgns.read_cgns_zone(args.mesh, zone=getattr(args, "cgns_zone", None))
+    explicit = getattr(args, "config_sources", {})
+    for name, got in (("ni", zone.ni), ("nj", zone.nj), ("nk", zone.nk)):
+        value = getattr(args, name, None)
+        if explicit.get(name) == "cli" and int(value) != got:
+            raise ValueError(
+                f"显式 --{name}={value} 与 CGNS VertexSize 的 {got} 不一致")
+    block = mesh_cgns.build_cgns_block(zone, axes=(0, 1, 2))
+    grid = block.grid
+    stream = free_stream(getattr(args, "boundary_aoa", 0.0),
+                         getattr(args, "boundary_aoss", 0.0), params)
+    cons = grid.alloc().at[grid.inner()].set(stream.reshape(5, 1, 1, 1))
+    inlet_sides = [f.side for f in block.faces if f.kind == INFLOW]
+    check_inlet_profile(args, bool(inlet_sides))
+    inlet = inlet_profile(args, inlet_sides, grid.nj, params) if inlet_sides else None
+    # 出口状态鬼层缺省保持原值（原码口径）；boundary.outlet_ghost="copy"
+    # 时按零梯度延拓。只改状态鬼层，黏性通量 Ev 的出口鬼层仍清零。
+    outlet_ghost = getattr(args, "boundary_outlet_ghost", None) or "keep"
+    faces = external_flow_faces(block.faces, args.boundary_wall_temperature,
+                               outlet_ghost)
+    return CaseSpec(grid=grid, cons0=cons, bcs=block.bcs, faces=faces,
+                    dxs=block.dxs, axes=block.axes, params=params,
+                    forcing=None, gamma=params.gamma, metrics=block.metrics,
+                    coords=block.coords, dif_bound=block.dif_bound,
+                    dif_axis_map=block.dif_axis_map,
+                    inflow=None if inlet is None else inlet.reshape(5, 1, grid.nj),
+                    farfield=stream)
+
+
 def _build_plate(args, params, nk):
     # 平板层流边界层（JAX 自身正确性验证）：均匀来流（入口=顶面=远场），
     # 底板无滑移等温壁，x 上侧零梯度，z 周期。边界层从入口（前缘）自然发展。
@@ -399,40 +495,7 @@ def _build_plate(args, params, nk):
     # Re_x = x·Re、M∞ = U∞/sqrt(γ R T) = Ama。验收基准是 blasius.py。
     from . import blasius, channel, inflow, plate
     if getattr(args, "mesh_format", "builtin") == "cgns":
-        from . import mesh_cgns
-        if getattr(args, "plate_dif_bound", None) is not None:
-            raise ValueError(
-                "--plate-dif-bound 只用于内置 plate；CGNS 网格的边界带"
-                "由边条 kind 派生（WALL 开带、FARFIELD 关带），不支持手填")
-        keys = ("boundary_inflow", "boundary_farfield", "boundary_wall_temperature")
-        missing = [key for key in keys if getattr(args, key, None) is None]
-        if missing:
-            raise ValueError(f"plate CGNS 缺少 boundary 参数: {missing}")
-        if args.boundary_wall_temperature <= 0:
-            raise ValueError("plate CGNS 等温壁的 boundary.wall_temperature 必须大于 0")
-        zone = mesh_cgns.read_cgns_zone(args.mesh, zone=getattr(args, "cgns_zone", None))
-        explicit = getattr(args, "config_sources", {})
-        for name, got in (("ni", zone.ni), ("nj", zone.nj), ("nk", zone.nk)):
-            value = getattr(args, name, None)
-            if explicit.get(name) == "cli" and int(value) != got:
-                raise ValueError(
-                    f"显式 --{name}={value} 与 CGNS VertexSize 的 {got} 不一致")
-        block = mesh_cgns.build_cgns_block(zone, axes=(0, 1, 2))
-        grid = block.grid
-        initial = cons_from_state(args.boundary_inflow, params)
-        cons = grid.alloc().at[grid.inner()].set(initial.reshape(5, 1, 1, 1))
-        inlet = initial.reshape(5, 1, 1)
-        far = cons_from_state(args.boundary_farfield, params)
-        # 出口状态鬼层缺省保持原值（原码口径）；boundary.outlet_ghost="copy"
-        # 时按零梯度延拓。只改状态鬼层，黏性通量 Ev 的出口鬼层仍清零。
-        outlet_ghost = getattr(args, "boundary_outlet_ghost", None) or "keep"
-        faces = plate_faces(block.faces, args.boundary_wall_temperature,
-                            outlet_ghost)
-        return CaseSpec(grid=grid, cons0=cons, bcs=block.bcs, faces=faces,
-                    dxs=block.dxs, axes=block.axes, params=params,
-                    forcing=None, gamma=params.gamma, metrics=block.metrics,
-                    coords=block.coords, dif_bound=block.dif_bound,
-                    dif_axis_map=block.dif_axis_map, inflow=inlet, farfield=far)
+        raise ValueError("算例 plate 用的是内置网格；配 CGNS 网格要用算例 external_flow")
     ni = int(_dimension(args, "ni", 256))
     nj = int(_dimension(args, "nj", 64))
     x0 = float(getattr(args, "plate_x0", 0.1))
@@ -490,10 +553,12 @@ def _build_plate(args, params, nk):
 # 公开算例：CLI choices 与 JSON case.name 都从这里派生
 # （runtime_config.CASE_NAMES 引用 PUBLIC_CASE_NAMES）。
 CASE_BUILDERS = {"sod": _build_sod, "tg": _build_tg,
-                 "poiseuille": _build_poiseuille, "plate": _build_plate}
+                 "poiseuille": _build_poiseuille, "plate": _build_plate,
+                 "external_flow": _build_external_flow}
 PUBLIC_CASE_NAMES = tuple(CASE_BUILDERS)
-# 支持 CGNS 网格的算例（runtime_config 的两处白名单引用）
-CGNS_CASES = ("poiseuille", "plate")
+# 支持 CGNS 网格的算例（runtime_config 的两处白名单引用）。``plate`` 是内置网格的平板，
+# 不在其中：2026-11-27 起 CGNS 这条路叫 ``external_flow``
+CGNS_CASES = ("poiseuille", "external_flow")
 
 
 def build_case(args):

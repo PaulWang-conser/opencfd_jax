@@ -144,7 +144,7 @@ def _compare_interior(plain, again, grid, label):
 
 @needs_source
 def test_restart_through_the_entry_matches_an_uninterrupted_run(tmp_path, capsys):
-    """plate 的 CGNS 源网格，粘性 CD8。第二张检查点在阈值内一致，步号和时间接续。"""
+    """external_flow 的 CGNS 源网格（平板），粘性 CD8。第二张检查点在阈值内一致，步号和时间接续。"""
     whole, part = tmp_path / "whole", tmp_path / "part"
     whole.mkdir()
     part.mkdir()
@@ -432,7 +432,7 @@ def test_missing_restart_file_is_a_config_error(tmp_path, capsys):
 # ---- 7. 多块续算（U4）----
 
 FLOW = np.array([1.0, 1.0, 0.0, 0.0, 1.0])       # 均匀来流的原始变量：ρ、u、v、w、T
-PLATE = argparse.Namespace(case="plate", scheme="WENO7", vis_order="CD8")
+FLOW_ARGS = argparse.Namespace(case="external_flow", scheme="WENO7", vis_order="CD8")
 
 
 def _multi_checkpoint(path, built, final, params, step, t, viscous=True):
@@ -441,7 +441,7 @@ def _multi_checkpoint(path, built, final, params, step, t, viscous=True):
         str(path),
         {f"b{index}": io.primitive_field(final[block.name], block.grid, params)
          for index, block in enumerate(built.blocks)},
-        io.checkpoint_meta(PLATE, params, t, step, DT, viscous=viscous,
+        io.checkpoint_meta(FLOW_ARGS, params, t, step, DT, viscous=viscous,
                            mesh={"format": "cgns", "file": ""}),
         blocks={"blocks": [{"name": block.name,
                             "size": [block.grid.ni, block.grid.nj, block.grid.nk]}
@@ -453,7 +453,7 @@ def _crafted(path, listing, params):
     fields = {f"b{index}": np.broadcast_to(
         FLOW[:, None, None, None], (5, size[2], size[1], size[0]))
         for index, entry in enumerate(listing["blocks"]) for size in [entry["size"]]}
-    meta = io.checkpoint_meta(PLATE, params, DT, 1, DT, viscous=False,
+    meta = io.checkpoint_meta(FLOW_ARGS, params, DT, 1, DT, viscous=False,
                               mesh={"format": "cgns", "file": ""})
     io.save_checkpoint(str(path), fields, meta, blocks=listing)
 
@@ -561,7 +561,7 @@ def test_multiblock_restart_works_without_positions_in_the_block_list(tmp_path):
     out.mkdir()
     again.mkdir()
     args = argparse.Namespace(**{
-        **vars(support.plate_args(support.MESH_DIR / "step7-stair.cgns")),
+        **vars(support.external_flow_args(support.MESH_DIR / "step7-stair.cgns")),
         "flux_scale": (144.0, 144.0, 144.0), "out_dir": str(out),
         "end_step": 1, "kstep_save": 1, "kstep_show": 1})
     main.run(args)
@@ -579,7 +579,7 @@ def test_multiblock_restart_rejects_a_single_block_checkpoint(tmp_path):
     field = io.primitive_field(built.blocks[0].cons0, built.blocks[0].grid,
                                step7.reference().case["params"])
     io.save_checkpoint(str(single), {"b0": field},
-                       io.checkpoint_meta(PLATE, step7.reference().case["params"], DT, 1, DT,
+                       io.checkpoint_meta(FLOW_ARGS, step7.reference().case["params"], DT, 1, DT,
                                           viscous=False, mesh={"format": "cgns", "file": ""}))
     with pytest.raises(SetupError, match="单块"):
         main.run(_restarting(args, restart=str(single)))
@@ -784,7 +784,7 @@ def test_restart_path_that_is_a_directory_is_a_config_error(tmp_path, capsys):
 def test_a_stale_mesh_file_in_json_is_reported_when_the_json_is_read(tmp_path):
     """``mesh.file`` 的行为不变：JSON 里失效的路径在读 JSON 时就报错，不看命令行。"""
     path = tmp_path / "case.json"
-    path.write_text(json.dumps({"case": {"name": "plate"},
+    path.write_text(json.dumps({"case": {"name": "external_flow"},
                                 "mesh": {"format": "cgns", "file": "nope.cgns"}}),
                     encoding="utf-8")
     with pytest.raises(runtime_config.ConfigError, match="mesh.file 指向的文件不存在"):

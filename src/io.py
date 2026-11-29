@@ -218,6 +218,21 @@ def clobber_step(restart, out_dir, prefix, step):
     return int(digits)
 
 
+def legacy_case_note(meta, case) -> str | None:
+    """检查点是改名以前写的、算例名要按新名字认的时候，返回一句提示；其余返回 None。
+
+    配 CGNS 网格的那条路（单块和多块）2026-11-27 起叫 ``external_flow``，以前叫
+    ``plate``。改名以前写的检查点，算例名记的还是 plate，网格格式记的是 cgns：
+    认作 external_flow。内置网格的 plate 检查点网格格式不是 cgns，不在其列。
+    """
+    mesh = meta.get("mesh")
+    if (meta.get("case") == "plate" and case == "external_flow"
+            and isinstance(mesh, dict) and mesh.get("format") == "cgns"):
+        return (f"检查点的算例名记的是 'plate'，这是 CGNS 这条路改名以前的写法，"
+                f"按 {case!r} 续算")
+    return None
+
+
 def check_mesh(meta, case, zones, blocks=None) -> tuple[list, list]:
     """核对检查点记的网格与这一次的是不是同一个：算例名，以及每个 zone 的名字和顶点数。
 
@@ -228,7 +243,7 @@ def check_mesh(meta, case, zones, blocks=None) -> tuple[list, list]:
     """
     problems, unchecked = [], []
     if "case" in meta:
-        if meta["case"] != case:
+        if meta["case"] != case and legacy_case_note(meta, case) is None:
             problems.append(f"算例名不同：检查点是 {meta['case']!r}，这一次是 {case!r}")
     else:
         unchecked.append("算例名")

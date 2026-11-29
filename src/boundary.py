@@ -41,8 +41,9 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional, Tuple
 
 import jax.numpy as jnp
+import numpy as np
 
-from .axes import SIDES, grid_extent
+from .axes import SIDES, grid_extent, side_axis
 
 LAP = 4
 NVARS = 5
@@ -85,6 +86,50 @@ HALO_ZERO = "zero"
 # 壁面执行来源里，会把“壁面点”写掉的那些：这类壁面的鬼层没有物理意义，
 # 差分必须走边界带（否则中心模板读到 0）。
 WALL_BAND_EXECUTORS = ("callback", "callback+halo")
+
+
+class MeshInfo:
+    """边界函数拿到的网格信息，由网格部件算出来，不另存一份。
+
+    下标都按 (k, j, i) 给，和数组一致。``inner``、``ghosts(side)``、``edge(side)`` 返回三根空间轴
+    上的切片，用在 ``q`` 的一个分量上，比如 ``q[0, *info.ghosts("i-")]``。
+
+    ni, nj, nk     内区的点数
+    lap            鬼胞的层数
+    coords         {"x", "y", "z"}：内区各点的物理坐标，形状 (nk, nj, ni)
+    faces          {面: 边条的类别}，面是 "i-"、"i+"、"j-"、"j+"、"k-"、"k+"；多块的接口
+                   面记作 "interface"，它旁边的鬼胞由交换写，边界函数改了不生效
+    inner          内区
+    ghosts(side)   side 外面的 lap 层鬼胞
+    edge(side)     紧挨着 side 的那一层内点
+    position       本块在等价整块里的窗口 ((k0,k1),(j0,j1),(i0,i1))，左闭右开；单块、或
+                   网格旁记没有记位置时是 None
+    """
+
+    def __init__(self, grid, coords, faces, position=None):
+        self.ni, self.nj, self.nk = grid.ni, grid.nj, grid.nk
+        self.lap = LAP
+        self.coords = {name: np.asarray(value) for name, value in zip("xyz", coords.values())}
+        self.faces = {face.side: face.kind for face in faces}
+        self.inner = tuple(slice(LAP, LAP + n) for n in (self.nk, self.nj, self.ni))
+        self.position = position
+
+    def _face(self, side, low, high):
+        """``side`` 的法向取 ``low``（低侧）或 ``high``（高侧）给的切片，另外两轴取内区。"""
+        axis = side_axis(side)
+        index = list(self.inner)
+        index[2 - axis] = low if side.endswith("-") else high
+        return tuple(index)
+
+    def ghosts(self, side):
+        """side 外面的 lap 层鬼胞。"""
+        n = (self.ni, self.nj, self.nk)[side_axis(side)]
+        return self._face(side, slice(0, LAP), slice(LAP + n, LAP + n + LAP))
+
+    def edge(self, side):
+        """紧挨着 side 的那一层内点（边界点）。"""
+        n = (self.ni, self.nj, self.nk)[side_axis(side)]
+        return self._face(side, slice(LAP, LAP + 1), slice(LAP + n - 1, LAP + n))
 
 
 def halo_mode(kind):
@@ -759,12 +804,15 @@ def validate_special_sides(faces, bcs):
                 f"special_boundary axis={axis} 有回调面，轴级 bcs 必须是 "
                 f"INFLOW/PLATE（no-op 占位），得到 {bc!r}")
         if not callback_faces and bc not in (PERIODIC, OUTFLOW, NONREFLECTING,
-                                             FARFIELD, WALL):
+                                             FARFIELD, WALL, INFLOW):
             # WALL 无回调面是合法组合（通用 WALL 的状态鬼层由 fill_faces 清零、
-            # Ev 侧另有规则；Poiseuille 派生六侧曾在此被误拒——2026-11-23 Astra 复审）
+            # Ev 侧另有规则；Poiseuille 派生六侧曾在此被误拒——2026-11-23 Astra 复审）。
+            # INFLOW 无回调面也是合法组合：CGNS 的普通入口按剖面写边界点和鬼胞
+            # （executor=halo，轴级代表值取低侧的 inflow），脚本回调在常规处理之后
+            # 调用，两者共存——2026-11-29 放开（第 4 轮审查必须改 5）
             raise ValueError(
                 f"special_boundary axis={axis} 没有回调面，轴级 bcs 只能是 "
-                f"PERIODIC/OUTFLOW/NONREFLECTING/FARFIELD/WALL，得到 {bc!r}")
+                f"PERIODIC/OUTFLOW/NONREFLECTING/FARFIELD/WALL/INFLOW，得到 {bc!r}")
         if bc == WALL and axis != 1:
             raise ValueError("special_boundary 的 WALL 只支持计算 j 方向")
     for face in faces:

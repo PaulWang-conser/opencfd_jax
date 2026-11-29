@@ -773,7 +773,7 @@ def to_block_mesh(zone: CgnsZone, axes: Iterable[int] = (0, 1, 2),
     # 轴级 bcs 只是代表值；真正的执行语义在六侧 faces。
     bcs = tuple(sides[AXIS_NAMES[a] + "-"][0] for a in range(3))
     # DIF_BOUND 由边条 kind 派生（4.9.13 口径：CGNS 边条驱动，WALL/FARFIELD
-    # 开带；plate 的"远场关带"由 cases 的 plate-CGNS 分支按面覆盖）
+    # 开带；external_flow 的"远场关带"由 cases 的 _build_external_flow 按面覆盖）
     faces = []
     for side in SIDES:
         faces.append(face_boundary(side, sides[side][0], f"CGNS {sides[side][1]}"))

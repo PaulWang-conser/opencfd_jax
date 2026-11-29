@@ -1,14 +1,16 @@
 """specificboundary 配置入口的行为测试（Step 4.n ⑥，2026-11-23）。
 
 覆盖：合法脚本挂载并走 custom 执行链、非法文件名、缺脚本、缺入口、
-与 plate 互斥、load_config 顶层键解析。脚本目录用 monkeypatch 指向
-临时目录，不污染 src/special_boundaries/。
+与 plate、channel 互斥（external_flow 从 MO4 起不再互斥）、load_config 顶层键解析。
+脚本目录用 monkeypatch 指向临时目录，不污染 src/special_boundaries/。
 这些配置错一律报 SetupError，消息带出处（补尾巴 A 组，jisen 2026-11-27 定的）。
+多块的脚本验收在 experiment/test_library.py（复用那里的多块配置）。
 """
 
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from opencfd_jax.src import config
@@ -137,13 +139,53 @@ def test_rejects_non_py_and_directory_escape(tmp_path, monkeypatch):
             init.attach_specificboundary(args, build_case(args))
 
 
-def test_rejects_cgns_plate_by_case_name(tmp_path, monkeypatch):
-    """CGNS plate 无 plate marker——互斥须按 case 名兜住。"""
+def test_external_flow_is_no_longer_exclusive(tmp_path, monkeypatch):
+    """external_flow 从 MO4 起不再与脚本互斥（多块和单块一致）；plate/channel 照旧拒绝。"""
     monkeypatch.setattr(init, "SPECIAL_BOUNDARY_DIR", _make_script(tmp_path))
-    args = _base_args(case="plate", specificboundary="demo.py",
+    args = _base_args(case="external_flow", specificboundary="demo.py",
                       mesh_format="cgns", mesh="x.cgns")
-    with pytest.raises(SetupError, match="互斥"):
-        init.attach_specificboundary(args, {"plate": None})  # CGNS case 无 marker
+    case = {"plate": None}                     # CGNS case 无 marker
+    init.attach_specificboundary(args, case)
+    assert case["special_boundary"].name == "demo"
+
+
+def test_single_block_cgns_with_plain_inflow_mounts_and_runs(tmp_path, monkeypatch):
+    """MO4 收尾（第 4 轮必须改 5）：单块 CGNS 的普通入口按剖面写（executor=halo，
+    轴级代表值取低侧的 inflow），挂脚本走真实的初始化和一步推进——旧校验曾在这里
+    把这条组合拦住。脚本在内区一角注入密度 2，走一步后内区有变化、最大差在注入点。"""
+    import json
+    import sys
+
+    repo = Path(__file__).resolve().parents[1]
+    for path in (repo, repo / "experiment"):
+        if str(path) not in sys.path:
+            sys.path.insert(0, str(path))
+    import oj
+    import step6_support as support
+
+    monkeypatch.setattr(init, "SPECIAL_BOUNDARY_DIR", _make_script(tmp_path))
+
+    def load(name, script=None):
+        cfg = {"case": {"name": "external_flow"},
+               "mesh": {"format": "cgns", "file": str(support.SOURCE)},
+               "boundary": {"aoa": 0.0, "aoss": 0.0, "wall_temperature": 1.0,
+                            "inflow_profile": str(support.CONST_PROFILE)},
+               "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
+               "numerics": {"scheme": "WENO7", "viscous": False, "vis_order": "CD8"},
+               "time": {"dt": 1e-4, "end_step": 1},
+               "output": {"dir": str(tmp_path / name), "kstep_show": 1, "kstep_save": 1}}
+        if script is not None:
+            cfg["specificboundary"] = script
+        path = tmp_path / f"{name}.json"
+        path.write_text(json.dumps(cfg), encoding="utf-8")
+        return oj.load(path)
+
+    plain = np.asarray(oj.run(load("plain")))
+    touched = np.asarray(oj.run(load("script", "demo.py")))
+    assert touched.shape == plain.shape == (5, 40, 40, 100)
+    gap = np.abs(touched - plain)
+    assert gap[0, 0, 0, 0] > 1e-6                # 注入点（k=j=i=4 是内区第一个点）
+    assert np.unravel_index(gap.argmax(), gap.shape)[1:] == (0, 0, 0)
 
 
 def test_cgns_rejects_hand_written_dif_bound():
@@ -152,12 +194,11 @@ def test_cgns_rejects_hand_written_dif_bound():
     from opencfd_jax.src.cases import build_case
     from pathlib import Path as _P
     FIXTURE = _P(__file__).resolve().parents[1] / "Grid" / "fixtures" / "poiseuille_box.cgns"
-    for case in ("poiseuille", "plate"):
+    for case in ("poiseuille", "external_flow"):
         kw = dict(case=case, ni=16, nj=16, nk=8, Re=1000.0, Ama=0.1,
                   p_grad=0.0, scheme="UP7", viscous=True, vis_order="CD8",
                   ref_t=288.15, pr=0.7, plate_dif_bound="0 0 0 0 1 0",
                   mesh_format="cgns", mesh=str(FIXTURE),
-                  boundary_inflow=None, boundary_farfield=None,
                   boundary_wall_temperature=None)
         with _pytest.raises(ValueError, match="不支持手填"):
             build_case(_base_args(**kw))

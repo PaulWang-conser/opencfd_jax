@@ -235,7 +235,9 @@ def test_plate_blocks_carry_wall_band_inflow_and_farfield(preset):
         execution = block.execution
         assert execution.band == (0, 0, int(wall), 0, 0, 0)
         assert execution.phys is not None
-        assert execution.inflow is not None and execution.farfield is not None
+        # 入口剖面只有带入口面的块带着；远场状态（自由来流）各块都带着
+        assert (execution.inflow is not None) == (boundary.INFLOW in kinds)
+        assert execution.farfield is not None
         for face in block.faces:
             if face.kind == boundary.WALL:
                 assert face.thermal == "isothermal" and face.params == {"Tw": 1.0}

@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openjaxyum"
+version = "0.1.0"
+description = "OpenCFD-SCU 的 JAX 移植：import oj 以后用 load、run、steps"
+requires-python = ">=3.12"
+dependencies = ["jax", "numpy", "h5py"]
+
+# 仓库根目录本身就是包目录 opencfd_jax（没有 __init__.py，是命名空间包）。装完以后
+# import opencfd_jax.src 照旧；oj 是一个很薄的入口模块，只有 load、run、steps 三个名字。
+[tool.setuptools]
+package-dir = {"opencfd_jax.src" = "src"}
+packages = ["opencfd_jax.src"]
+py-modules = ["oj"]

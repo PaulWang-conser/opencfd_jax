@@ -49,10 +49,11 @@ _SCHEMA = {
         "tw": ("number", "tw"),
     },
     "boundary": {
-        "inflow": ("state", "boundary_inflow"),
-        "farfield": ("state", "boundary_farfield"),
         "wall_temperature": ("number", "boundary_wall_temperature"),
+        "aoa": ("number", "boundary_aoa"),
+        "aoss": ("number", "boundary_aoss"),
         "outlet_ghost": ("str", "boundary_outlet_ghost"),
+        "inflow_profile": ("path", "inflow_profile"),
     },
     "numerics": {
         "scheme": ("str", "scheme"),
@@ -84,28 +85,55 @@ _SCHEMA = {
 }
 
 # 字段只在列出的算例中生效；其余算例出现即报错，避免静默忽略。
+# plate 是内置网格的平板。配 CGNS 网格的那条路（单块和多块）叫 external_flow，
+# 2026-11-27 改的名，以前也叫 plate。
+# 入口剖面 inflow_profile 有两个 JSON 键：内置的 plate 读 case.inflow_profile，external_flow
+# 读 boundary.inflow_profile；命令行两边都是 --inflow-profile。判断适用范围时按给出值的
+# 那个键算，见 _scope_ok。
 _CASE_SCOPE = {
-    "mesh.file": {"poiseuille", "plate"},
-    "boundary.inflow": {"plate"},
-    "boundary.farfield": {"plate"},
-    "boundary.wall_temperature": {"plate"},
-    "boundary.outlet_ghost": {"plate"},
+    "mesh.file": {"poiseuille", "external_flow"},
+    "boundary.wall_temperature": {"external_flow"},
+    "boundary.aoa": {"external_flow"},
+    "boundary.aoss": {"external_flow"},
+    "boundary.outlet_ghost": {"external_flow"},
+    "case.inflow_profile": {"plate"},
+    "boundary.inflow_profile": {"external_flow"},
     "case.p_grad": {"poiseuille"},
     "case.forcing_work": {"poiseuille"},
     "case.plate_x0": {"plate"},
     "case.plate_x1": {"plate"},
     "case.plate_h": {"plate"},
-    "numerics.flux_scale": {"plate"},
+    "numerics.flux_scale": {"external_flow"},
 }
 
-# 参数名 → JSON 键。精度由 fp32、fp64 两个参数合用顶层的 precision
-_JSON_KEY = {dest: f"{section}.{name}"
-             for section, spec in _SCHEMA.items() for name, (_, dest) in spec.items()}
+# 每个参数的 JSON 键。只有 inflow_profile 有两个（见 _PROFILE_KEY）
+_DEST_KEYS: dict[str, list[str]] = {}
+for _section, _spec in _SCHEMA.items():
+    for _name, (_, _dest) in _spec.items():
+        _DEST_KEYS.setdefault(_dest, []).append(f"{_section}.{_name}")
+
+# 参数名 → JSON 键，只有一个键的参数才有。精度由 fp32、fp64 两个参数合用顶层的 precision
+_JSON_KEY = {_dest: _keys[0] for _dest, _keys in _DEST_KEYS.items() if len(_keys) == 1}
 _JSON_KEY.update({"specificboundary": "specificboundary", "fp32": "precision",
                   "fp64": "precision"})
 
 
-def origins(name: str) -> list[str]:
+# 有两个 JSON 键的参数只有 inflow_profile：内置的 plate 读 case.inflow_profile，external_flow
+# 读 boundary.inflow_profile；命令行两边都是 --inflow-profile。报错里写哪一个键按算例选
+_PROFILE_KEY = {"plate": "case.inflow_profile", "external_flow": "boundary.inflow_profile"}
+
+
+def _json_key(name: str, case: str | None) -> str | None:
+    """参数的 JSON 键。``inflow_profile`` 按 ``case`` 选；算例不是 plate、external_flow 时两个键都列。"""
+    keys = _DEST_KEYS.get(name)
+    if not keys:                         # 不按“节 → 字段”写的：specificboundary、precision
+        return _JSON_KEY.get(name)
+    if len(keys) == 1:
+        return keys[0]
+    return _PROFILE_KEY.get(case) or " / ".join(_PROFILE_KEY.values())
+
+
+def origins(name: str, case: str | None = None) -> list[str]:
     """参数的各个入口：``"命令行 <选项>"``、``"JSON <键>"``，没有的那一边不列。
 
     命令行选项从 ``main.build_parser`` 的选项表反查，JSON 键从 ``_SCHEMA`` 反查。
@@ -116,14 +144,14 @@ def origins(name: str) -> list[str]:
                       if positive == name)
     options = [option for action in main.build_parser()._actions
                if action.dest in (name, *negatives) for option in action.option_strings]
-    key = _JSON_KEY.get(name)
+    key = _json_key(name, case)
     return [text for text in ("命令行 " + " 和 ".join(options) if options else "",
                               f"JSON {key}" if key else "") if text]
 
 
-def where(name: str) -> str:
+def where(name: str, case: str | None = None) -> str:
     """参数的出处：``<参数名>（命令行 <选项>，JSON <键>）``，只有一边有的只写那一边。"""
-    listed = origins(name)
+    listed = origins(name, case)
     return f"{name}（{'，'.join(listed)}）" if listed else name
 
 
@@ -139,10 +167,10 @@ def given_by(sources, name: str) -> str:
     return "" if not source or source == "default" else "JSON 给的"
 
 
-def blame(sources, name: str, reason: str) -> str:
+def blame(sources, name: str, reason: str, case: str | None = None) -> str:
     """配置错误的原因加上出处：``<出处>：<原因>``，值的来源查得到时在后面注明。"""
     who = given_by(sources, name)
-    return f"{where(name)}：{reason}" + (f"（{who}）" if who else "")
+    return f"{where(name, case)}：{reason}" + (f"（{who}）" if who else "")
 
 
 @dataclass
@@ -229,11 +257,6 @@ def _resolve_out_dir(value: str, directory: Path) -> str:
 
 
 def _validate_value(kind: str, value: Any, dotted: str, directory: Path) -> Any:
-    if kind == "state":
-        keys = ("rho", "u", "v", "w", "T")
-        if not isinstance(value, dict) or set(value) != set(keys):
-            raise ConfigError(f"{dotted} 需要 rho/u/v/w/T 五个字段")
-        return {k: _check_number(value[k], f"{dotted}.{k}") for k in keys}
     if kind == "str":
         return _check_string(value, dotted)
     if kind == "path":
@@ -268,6 +291,30 @@ def _validate_value(kind: str, value: Any, dotted: str, directory: Path) -> Any:
     raise AssertionError(f"未实现的字段类型 {kind}")
 
 
+def _cgns_only(case: str) -> str:
+    """算例配不了 CGNS 网格时的原因。内置的 plate 是最容易撞上的，单独说清楚。"""
+    if case == "plate":
+        return ("算例 plate 用的是内置网格；配 CGNS 网格要用算例 external_flow"
+                "（CGNS 这条路 2026-11-27 以前叫 plate）")
+    return (f"{case} 不支持 CGNS 网格；mesh.format=\"cgns\" 只适用于 "
+            f"{'/'.join(CGNS_CASES)}")
+
+
+def _scope_ok(dest: str, dotted: str, case: str, sources) -> bool:
+    """``dest`` 的值按它的来源看，在算例 ``case`` 里适不适用。
+
+    参数只有一个 JSON 键时只看这个键。有两个键的（``inflow_profile``）：JSON 的某一个键给的，
+    只看那个键；命令行给的，两个键的算例都行。
+    """
+    keys = _DEST_KEYS[dest]
+    if len(keys) == 1:
+        return case in _CASE_SCOPE[dotted]
+    given = (sources or {}).get(dest)
+    if given in keys:
+        return given != dotted or case in _CASE_SCOPE[dotted]
+    return any(case in _CASE_SCOPE[key] for key in keys)
+
+
 def _validate_applicability(values: dict[str, Any], case: str,
                             sources: dict[str, str] | None = None) -> None:
     """JSON 中已给出的字段是否适用于最终生效的算例。"""
@@ -275,14 +322,14 @@ def _validate_applicability(values: dict[str, Any], case: str,
     if fmt == "cgns" and case not in CGNS_CASES:
         raise ConfigError(blame(
             sources, "case",
-            f"{case} 不支持 CGNS 网格；mesh.format=\"cgns\" 只适用于 poiseuille/plate"))
+            _cgns_only(case), case))
     for dotted, allowed in _CASE_SCOPE.items():
         section, name = dotted.split(".")
         dest = _SCHEMA[section][name][1]
-        if dest in values and case not in allowed:
+        if dest in values and not _scope_ok(dest, dotted, case, sources):
             raise ConfigError(blame(
                 sources, dest,
-                f"{section}.{name} 只适用于算例 {sorted(allowed)}，当前为 {case!r}"))
+                f"{section}.{name} 只适用于算例 {sorted(allowed)}，当前为 {case!r}", case))
 
 
 def _semantic_checks(values: dict[str, Any], sources: dict[str, str],
@@ -317,10 +364,13 @@ def _semantic_checks(values: dict[str, Any], sources: dict[str, str],
         raise ConfigError(blame(sources, "mesh", "mesh.file 只在 mesh.format=\"cgns\" 时可用"))
     if fmt == "cgns" and "mesh" not in values:
         raise ConfigError(blame(sources, "mesh", "mesh.format=\"cgns\" 需要 mesh.file"))
-    if fmt == "cgns" and case == "plate":
-        missing = [k for k in ("boundary_inflow", "boundary_farfield", "boundary_wall_temperature") if k not in values]
+    if fmt == "cgns" and case == "external_flow":
+        missing = [k for k in ("boundary_wall_temperature",) if k not in values]
         if missing:
-            raise ConfigError(f"plate CGNS 缺少 boundary 参数: {missing}")
+            raise ConfigError(f"external_flow 缺少 boundary 参数: {missing}")
+    if fmt != "cgns" and case == "external_flow":
+        raise ConfigError(blame(
+            sources, "mesh", "external_flow 要配 CGNS 网格：给 mesh.file"))
 
     _validate_applicability(values, case, sources)
 
@@ -357,6 +407,7 @@ def load_config(path: str | os.PathLike[str],
     directory = config_path.resolve().parent
     values: dict[str, Any] = {}
     sources: dict[str, str] = {}
+    declared: dict[str, str] = {}          # 参数名 → 先读到的 JSON 键；一个参数两个键时用
 
     allowed_top = set(_SCHEMA) | {"precision", "specificboundary"}
     unknown = sorted(set(raw) - allowed_top)
@@ -374,6 +425,10 @@ def load_config(path: str | os.PathLike[str],
                 "specificboundary 需要是 src/special_boundaries/ 下的脚本名字符串"))
         values["specificboundary"] = value.strip()
 
+    # 先把每个字段登记成 (section, name, kind, dest, dotted, value)，查重后再校验值：
+    # 一个参数有两个 JSON 键（inflow_profile），查重必须走在路径校验的前面，否则错键的
+    # 值会先在路径解析时报错，把"两个键同时给了"这件事盖住。
+    entries = []
     for section, spec in _SCHEMA.items():
         block = raw.get(section)
         if block is None:
@@ -382,15 +437,28 @@ def load_config(path: str | os.PathLike[str],
             raise ConfigError(f"{section} 需要对象，得到 {type(block).__name__}")
         unknown_fields = sorted(set(block) - set(spec))
         if unknown_fields:
-            raise ConfigError(f"未知字段：{[f'{section}.{u}' for u in unknown_fields]}")
+            text = f"未知字段：{[f'{section}.{u}' for u in unknown_fields]}"
+            if section == "boundary" and {"inflow", "farfield"} & set(unknown_fields):
+                # 2026-11-27 起取消的两个字段：给出改法，免得照着旧 input.json 改半天
+                text += ("；这两个字段已取消，来流改用 boundary.aoa、boundary.aoss 和"
+                         " boundary.inflow_profile（README 1.3）")
+            raise ConfigError(text)
         for name, value in block.items():
             kind, dest = spec[name]
-            dotted = f"{section}.{name}"
-            sources[dest] = dotted
-            try:
-                values[dest] = _validate_value(kind, value, dotted, directory)
-            except ConfigError as exc:
-                raise ConfigError(blame(sources, dest, str(exc))) from exc
+            entries.append((section, name, kind, dest, f"{section}.{name}", value))
+
+    for _section, _name, _kind, dest, dotted, _value in entries:
+        if dest in declared:
+            raise ConfigError(
+                f"{where(dest)}：{declared[dest]} 和 {dotted} 同时给了这个参数，写一个就好")
+        declared[dest] = dotted
+
+    for section, name, kind, dest, dotted, value in entries:
+        sources[dest] = dotted
+        try:
+            values[dest] = _validate_value(kind, value, dotted, directory)
+        except ConfigError as exc:
+            raise ConfigError(blame(sources, dest, str(exc))) from exc
 
     if "precision" in raw:
         precision = raw["precision"]
@@ -468,13 +536,16 @@ def resolve_args(explicit: Mapping[str, Any], config: Config | None,
     if fmt == "cgns" and merged.get("case", "sod") not in CGNS_CASES:
         raise ConfigError(blame(
             sources, "case",
-            f"{merged.get('case')} 不支持 CGNS 网格；mesh.format=\"cgns\" 只适用于 poiseuille/plate"))
+            _cgns_only(merged.get("case", "sod"))))
+    if fmt != "cgns" and merged.get("case") == "external_flow":
+        raise ConfigError(blame(
+            sources, "mesh", "external_flow 要配 CGNS 网格：给 mesh.file"))
     # outlet_ghost 只有 CGNS 装配分支消费。内置网格的 plate 显式给出时此前
     # 静默通过，用户会以为跑了零梯度出口（Astra 第十一轮）。
     if fmt != "cgns" and "boundary_outlet_ghost" in given:
         raise ConfigError(blame(
             sources, "boundary_outlet_ghost",
-            "boundary.outlet_ghost 只适用于 CGNS 网格的 plate：内置网格不消费该开关"))
+            "boundary.outlet_ghost 只适用于 CGNS 网格的 external_flow：内置网格不消费该开关"))
 
     # 网格尺寸只保留 i/j/k 入口。JSON 不提供维数（Step 3 口径），
     # 命令行与默认值必须给出正整数。

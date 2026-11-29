@@ -1,10 +1,11 @@
 {
-  "case": {"name": "plate"},
+  "case": {"name": "external_flow"},
   "mesh": {"format": "cgns", "file": "../../Grid/testcgnstest_yb45.cgns"},
   "boundary": {
-    "inflow": {"rho": 1.0, "u": 1.0, "v": 0.0, "w": 0.0, "T": 1.0},
-    "farfield": {"rho": 1.0, "u": 1.0, "v": 0.0, "w": 0.0, "T": 1.0},
-    "wall_temperature": 1.0
+    "aoa": 0.0,
+    "aoss": 0.0,
+    "wall_temperature": 1.0,
+    "inflow_profile": "../../Grid/testcgnstest-inlet-const.dat"
   },
   "physics": {"Re": 1000.0, "Ama": 2.0, "ref_t": 288.15, "pr": 0.72},
   "numerics": {"scheme": "WENO7", "vis_order": "CD8", "viscous": true},
