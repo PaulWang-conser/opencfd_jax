@@ -550,17 +550,19 @@ def flux_band_faces(Fp, Fm, fp, fm, lo=True, hi=True,
     （见 _weno7_face_P 的说明）。
     """
     if m_boundary not in ("p", "m"):
-        raise ValueError("m_boundary 必须是 p 或 m")
+        raise ValueError("m_boundary must be p or m")
     for template, kind in ((p_template, "p"), (m_template, m_boundary)):
         ka, kb = template
         if not (-3 <= ka <= -2 if kind == "p" else -4 <= ka <= -2):
-            raise ValueError("模板左边界超出 OCFD 边界宏支持范围")
+            raise ValueError("stencil left boundary is outside the range supported by the OCFD "
+                             "boundary macros")
         if not (2 <= kb <= 4 if kind == "p" else 2 <= kb <= 3):
-            raise ValueError("模板右边界超出 OCFD 边界宏支持范围")
+            raise ValueError("stencil right boundary is outside the range supported by the OCFD "
+                             "boundary macros")
 
     n = fp.shape[-1] - 2 * LAP
     if n < 6:
-        raise ValueError("启用面通量边界带至少需要 6 个节点")
+        raise ValueError("enabling the face-flux boundary band requires at least 6 nodes")
     e = 12.0 * (_BAND_EP if band_eps is None else band_eps)
 
     def reconstruct(g, base, kind, branch):

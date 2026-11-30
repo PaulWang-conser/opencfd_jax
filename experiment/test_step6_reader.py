@@ -70,7 +70,7 @@ def _assert_same_zone(a, b):
     pytest.param(POISEUILLE, id="poiseuille"),
     pytest.param(CFL3D, id="cfl3d",
                  marks=pytest.mark.skipif(not CFL3D.exists(),
-                                          reason="缺少 CFL3D 样例")),
+                                          reason="CFL3D sample missing")),
 ])
 def test_zones_match_the_single_reader(path):
     zones = mesh_cgns.read_cgns_zones(path)
@@ -90,10 +90,12 @@ def test_zones_come_in_file_order_with_original_names(tmp_path):
     assert [zone.coords["Axx"].shape for zone in zones] == [(4, 5, 6), (3, 4, 5)]
 
 
-CROSS_SEAM = ("Zone 1/cut 带 Periodic_t，是跨块的周期接缝；不支持，周期要留在同一个块内"
-              "（BCSymmetryPolar 同轴正负成对，或同块的 1to1 自连接）")
-SELF_WITH_PERIODIC = ("Zone 1/self 是同块自连接却带 Periodic_t；"
-                      "块内周期直接写 1to1 自连接，不带 Periodic_t")
+CROSS_SEAM = ("Zone 1/cut carries Periodic_t, a periodic seam across blocks; not supported, "
+              "periodicity must stay in the same block (BCSymmetryPolar with its + and - faces "
+              "paired on the same axis, or a same-block 1to1 self-connection)")
+SELF_WITH_PERIODIC = ("Zone 1/self is a same-block self-connection but carries Periodic_t; "
+                      "write the in-block periodic directly as a 1to1 self-connection, "
+                      "without Periodic_t")
 PERIODIC_RANGES = (((6, 1, 1), (6, 4, 3)), ((1, 1, 1), (1, 4, 3)))
 TRANSLATION = {"Translation": (0.0, 0.0, 3.0)}
 
@@ -205,7 +207,7 @@ def _damaged(tmp_path, mutate):
 def test_general_connectivity_is_rejected_by_name(tmp_path):
     path = _damaged(tmp_path, lambda f: _add_node(
         f["Base/Zone 1/ZoneGridConnectivity"], "abutting", "GridConnectivity_t"))
-    with pytest.raises(CgnsError, match="Zone 1/abutting.*一般连接"):
+    with pytest.raises(CgnsError, match="Zone 1/abutting.*is a general connection"):
         mesh_cgns.read_cgns_zones(path)
 
 
@@ -222,7 +224,7 @@ def test_positive_rind_is_rejected_by_name(tmp_path):
 def test_several_bases_are_rejected_by_name(tmp_path):
     path = _damaged(tmp_path, lambda f: _add_node(
         f, "Base 2", "CGNSBase_t", [3, 3]))
-    with pytest.raises(CgnsError, match="2 个 CGNSBase_t.*Base 2"):
+    with pytest.raises(CgnsError, match="2 CGNSBase_t nodes.*Base 2"):
         mesh_cgns.read_cgns_zones(path)
 
 
@@ -354,9 +356,9 @@ def test_zone_metadata_reports_every_zone_in_file_order(tmp_path):
         "Zone  2", "Structured", (6, 5, 4), (5, 4, 3), None)
     assert (unstructured.name, unstructured.zone_type, unstructured.vertex_size) == (
         "Zone 1", "Unstructured", None)
-    assert unstructured.problem == "Zone 1 的 ZoneType='Unstructured'；只支持 Structured"
+    assert unstructured.problem == "Zone 1: ZoneType='Unstructured'; only Structured is supported"
     assert (misshapen.name, misshapen.vertex_size, misshapen.problem) == (
-        "Zone 3", None, "Zone 3 的 Zone_t data 需要 (3,3)，得到 (3, 1)")
+        "Zone 3", None, "Zone 3: the Zone_t data needs shape (3,3), got (3, 1)")
     with pytest.raises(CgnsError) as info:        # 读取器对同一个 zone 的报错
         mesh_cgns.read_cgns_zone(path, zone="Zone 1")
     assert str(info.value) == unstructured.problem

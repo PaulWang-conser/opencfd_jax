@@ -29,13 +29,13 @@ def test_gamma_defaults_to_params():
 
 
 def test_required_fields_and_shape_validated():
-    with pytest.raises(ValueError, match="必选字段"):
+    with pytest.raises(ValueError, match="required CaseSpec field"):
         _spec(grid=None)
     with pytest.raises(ValueError, match="bcs"):
         _spec(bcs=("outflow", "outflow"))
     with pytest.raises(ValueError, match="axes"):
         _spec(axes=(0, 0))
-    with pytest.raises(ValueError, match="cons0 形状"):
+    with pytest.raises(ValueError, match="cons0 shape"):
         _spec(cons0=jnp.ones((5, 4, 4, 4)))
 
 
@@ -96,6 +96,6 @@ def test_registry_drives_both_entries(tmp_path, monkeypatch, capsys):
 
     # 未注册名：报可选名（含临时注册的 minimal）
     import types
-    with pytest.raises(ValueError, match="可选.*minimal"):
+    with pytest.raises(ValueError, match="options:.*minimal"):
         cases.build_case(types.SimpleNamespace(
             case="nope", Ama=0.1, Re=100.0, nk=4))

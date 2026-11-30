@@ -43,7 +43,7 @@ PREFIX = SOURCE.stem
 X2 = support.mesh_path("x2")                  # 法向切两块的合成网格（多块的库测试用）
 X2_PREFIX = X2.stem
 DT = 1e-4
-pytestmark = pytest.mark.skipif(not SOURCE.exists(), reason="缺少源网格")
+pytestmark = pytest.mark.skipif(not SOURCE.exists(), reason="source mesh missing")
 
 
 def _config(out, **changes):
@@ -117,8 +117,8 @@ def test_load_reports_errors_like_the_command_line(tmp_path, capsys):
         with pytest.raises(SystemExit) as cli:
             main.main(["--config", str(path)])
         assert cli.value.code == 2
-        kind = "配置错误" if isinstance(library.value, runtime_config.ConfigError) else "初始化错误"
-        assert capsys.readouterr().err.splitlines() == [f"{kind}：{library.value}"], what
+        kind = "config error" if isinstance(library.value, runtime_config.ConfigError) else "init error"
+        assert capsys.readouterr().err.splitlines() == [f"{kind}: {library.value}"], what
         with pytest.raises(type(library.value)) as given:            # 同一份配置写成字典：消息相同
             oj.load(cfg)
         assert str(given.value) == str(library.value), what
@@ -162,13 +162,13 @@ def test_relative_paths_in_a_dict_are_taken_from_the_current_directory(tmp_path,
     with pytest.raises(runtime_config.ConfigError) as info:
         oj.load(cfg)
     message = str(info.value)
-    assert "mesh.file 指向的文件不存在" in message and str(tmp_path / SOURCE.relative_to(REPO)) in message
+    assert "file pointed to by mesh.file does not exist" in message and str(tmp_path / SOURCE.relative_to(REPO)) in message
 
 
 def test_a_dict_config_must_be_a_dict_at_the_top(tmp_path):
     with pytest.raises(runtime_config.ConfigError) as info:
         oj.load([_config(tmp_path / "out")])
-    assert str(info.value) == "配置字典的顶层必须是对象，得到 list"
+    assert str(info.value) == "top level of the config dict must be an object, got list"
 
 
 class _FsPath:
@@ -361,7 +361,7 @@ def test_a_failing_case_gives_the_precision_back(tmp_path):
     config.enable_x64()                              # 前置：调用者以 FP64 进入
     cfg = _config(tmp_path / "bad")
     cfg["precision"], cfg["specificboundary"] = "fp32", "absent.py"
-    with pytest.raises(SetupError, match="脚本不存在"):
+    with pytest.raises(SetupError, match="script does not exist"):
         oj.load(_write(tmp_path, cfg, "bad"))
     assert config.precision_name() == "float64"
     with pytest.raises(RuntimeExecutionError):
@@ -583,7 +583,7 @@ def test_a_single_argument_script_is_refused_on_multiblock(tmp_path, monkeypatch
 def test_a_wrong_shape_is_refused_on_multiblock(tmp_path, monkeypatch):
     """回调返回错形状：包装成带块名的错误（预热期抛出，套着 RuntimeExecutionError）。"""
     cfg = _multiblock_with_script(tmp_path, monkeypatch, BAD_SHAPE_SCRIPT, "badshape.py")
-    with pytest.raises((SetupError, RuntimeExecutionError), match="形状"):
+    with pytest.raises((SetupError, RuntimeExecutionError), match="same shape"):
         oj.run(_load(tmp_path, cfg, "case"))
 
 
@@ -591,7 +591,7 @@ def test_a_missing_multiblock_script_reports_the_origin(tmp_path):
     """多块配不存在的脚本：报带出处的初始化错误，不套"装配失败"的壳。"""
     cfg = _multiblock_config(tmp_path / "out")
     cfg["specificboundary"] = "absent.py"
-    with pytest.raises(SetupError, match="specificboundary.*脚本不存在"):
+    with pytest.raises(SetupError, match="specificboundary.*script does not exist"):
         oj.run(_load(tmp_path, cfg, "case"))
 
 

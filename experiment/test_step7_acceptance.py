@@ -52,7 +52,7 @@ DT = 1e-4
 STEPS = 2
 PRESETS = acceptance.PRESETS
 ORDERS = ("CD8", "CD6")
-pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
+pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="source mesh missing")
 
 _check, _neighbourhood = acceptance._check, acceptance._neighbourhood
 _chains, _solved = {}, {}       # 每种阶数的单块参考和多块运行，各算一次

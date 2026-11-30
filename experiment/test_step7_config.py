@@ -42,7 +42,7 @@ DT = 1e-4
 STEPS = 2
 NAMES = ["blk-i0j0k0", "blk-i1j0k0"]
 ConfigError = runtime_config.ConfigError
-pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
+pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="source mesh missing")
 
 
 def _run(out, **changes):
@@ -108,9 +108,9 @@ def test_viscous_run_through_the_entry_matches_the_viscous_single_block(tmp_path
 ], ids=["JSON", "命令行", "JSON 的阶数加命令行的开关", "开关和阶数都在命令行"])
 def test_cd6_with_viscosity_is_released_before_coordinates_are_read(tmp_path, overrides, argv):
     broken = step6._broken_mesh(tmp_path)          # 读坐标会报错
-    with pytest.raises(SetupError, match="多块网格没有通过校验") as info:
+    with pytest.raises(SetupError, match="the multi-block mesh failed validation") as info:
         multiblock.enter(step6._resolve(tmp_path, overrides, argv, mesh=broken))
-    assert "不放行" not in str(info.value)         # 放行校验过了，拦住的是后面的读坐标
+    assert "not allowed" not in str(info.value)         # 放行校验过了，拦住的是后面的读坐标
 
 
 def test_cd6_without_viscosity_is_still_released(tmp_path):

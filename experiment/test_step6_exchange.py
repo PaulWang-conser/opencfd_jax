@@ -38,7 +38,7 @@ from step6_support import (stair_blocks, strip_blocks, t_blocks,  # noqa: E402
                            two_blocks)
 
 COORDS = support.COORDS
-pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
+pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="source mesh missing")
 
 
 def _mesh(tmp_path, zones):
@@ -306,16 +306,18 @@ def test_table_self_check_compares_the_slots_and_the_faces(tmp_path):
     top = _topology(tmp_path, two_blocks())
     first, second = multiblock.build_exchange_tables(top)
     multiblock._check_single_writer(top, (first, second))            # 原样通过
-    with pytest.raises(CgnsError, match=r"Zone 1 的 i\+ 面上应收 196 个鬼胞槽，交换表写到 392 个"):
+    with pytest.raises(CgnsError, match=r"Zone 1 i\+ face should receive 196 ghost cell slots, but the exchange "
+               r"tables write 392"):
         multiblock._check_single_writer(top, (first, first, second))  # 写重了
     moved = first.slots.copy()
     moved[:, 0] = 0                                                  # 个数不变，槽不对
-    with pytest.raises(CgnsError, match=r"Zone 1 的 i\+ 面上应收 196 个鬼胞槽"):
+    with pytest.raises(CgnsError, match=r"Zone 1 i\+ face should receive 196 ghost cell slots"):
         multiblock._check_single_writer(top, (replace(first, slots=moved), second))
-    with pytest.raises(CgnsError, match=r"Zone 2 的 i- 面上应收 196 个鬼胞槽，交换表写到 0 个"):
+    with pytest.raises(CgnsError, match=r"Zone 2 i- face should receive 196 ghost cell slots, but the exchange "
+               r"tables write 0"):
         multiblock._check_single_writer(top, (first,))               # 少了一个方向
     stray = replace(first, interface=replace(first.interface, side="i-"))
-    with pytest.raises(CgnsError, match="不是接口面"):               # 挂到了入口面上
+    with pytest.raises(CgnsError, match="which is not an interface face"):               # 挂到了入口面上
         multiblock._check_single_writer(top, (first, second, stray))
 
 

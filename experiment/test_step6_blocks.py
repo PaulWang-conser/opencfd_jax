@@ -37,7 +37,7 @@ from opencfd_jax.src.boundary import LAP  # noqa: E402
 
 COORDS = support.COORDS
 PLATE_PRESETS = [preset for preset in support.PRESETS if preset != "box27"]
-pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
+pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="source mesh missing")
 
 
 def _inner(field_grid):

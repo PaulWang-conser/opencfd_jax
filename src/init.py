@@ -63,29 +63,30 @@ def load_script(args):
 
     if (name != Path(name).name or "/" in name or "\\" in name
             or name in (".", "..")):
-        fail(f"只接受 {SPECIAL_BOUNDARY_DIR} 下的纯文件名，得到 {name!r}")
+        fail(f"only a plain file name under {SPECIAL_BOUNDARY_DIR} is accepted, got {name!r}")
     if not name.endswith(".py"):
-        fail(f"只接受 .py 脚本，得到 {name!r}")
+        fail(f"only .py scripts are accepted, got {name!r}")
     path = SPECIAL_BOUNDARY_DIR / name
     if not path.is_file():
-        fail(f"脚本不存在：{path}（只接受该目录下的 .py 文件名）")
+        fail(f"script does not exist: {path} (only .py file names under that directory are "
+             f"accepted)")
     # resolve 后仍在目录内：挡 symlink 指向目录外的执行（Astra 复审）
     resolved = path.resolve()
     if resolved.parent != SPECIAL_BOUNDARY_DIR.resolve():
-        fail(f"解析到目录外：{resolved}（不允许 symlink 逃逸）")
+        fail(f"resolves outside the directory: {resolved} (symlink escape is not allowed)")
     spec = importlib.util.spec_from_file_location(
         f"opencfd_jax_special_boundaries.{path.stem}", resolved)
     if spec is None or spec.loader is None:
-        fail(f"无法为 {resolved} 构建模块加载器")
+        fail(f"cannot build a module loader for {resolved}")
     module = importlib.util.module_from_spec(spec)
     # 脚本是用户自己的代码，抛什么类型都有可能：点名脚本，带着原始异常的类型和文字
     try:
         spec.loader.exec_module(module)
     except Exception as exc:
-        fail(f"特殊边界脚本 {name} 载入时出错：{type(exc).__name__}: {exc}")
+        fail(f"error while loading the special boundary script {name}: {type(exc).__name__}: {exc}")
     entry = getattr(module, "build_special_boundary", None)
     if not callable(entry):
-        fail(f"{path} 缺少入口 build_special_boundary(case)")
+        fail(f"{path} has no entry build_special_boundary(case)")
     return entry
 
 
@@ -101,11 +102,12 @@ def call_script(entry, case, args) -> object:
     try:
         special = entry(case)
     except Exception as exc:
-        fail(f"特殊边界脚本 {name} 的 build_special_boundary(case) 出错："
+        fail(f"error in build_special_boundary(case) of the special boundary script {name}: "
              f"{type(exc).__name__}: {exc}")
     callback = getattr(special, "bc_apply", None)
     if not callable(callback):
-        fail(f"{SPECIAL_BOUNDARY_DIR / name} 的 build_special_boundary 返回对象缺少 bc_apply")
+        fail(f"the object returned by build_special_boundary of {SPECIAL_BOUNDARY_DIR / name} has "
+             f"no bc_apply")
     return special
 
 
@@ -131,8 +133,8 @@ def attach_specificboundary(args, case) -> None:
     case_name = str(getattr(args, "case", "") or "").strip().lower()
     if (case.get("plate") is not None or case.get("channel_bc") is not None
             or case_name in ("plate", "channel")):
-        fail("与 plate/channel 特殊边界互斥"
-             f"（case={getattr(args, 'case', None)!r}）")
+        fail("mutually exclusive with the plate/channel special boundary"
+             f" (case={getattr(args, 'case', None)!r})")
     special = call_script(load_script(args), case, args)
     case["special_boundary"] = special
     case["bc_apply"] = special.bc_apply

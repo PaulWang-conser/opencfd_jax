@@ -44,9 +44,9 @@ from Grid.split_cgns import split_zone  # noqa: E402
 SOURCE = support.SOURCE                   # 100×40×40，i- 是入口面
 CONST = REPO / "Grid" / "testcgnstest-inlet-const.dat"
 JISEN = REPO / "Grid" / "Multi" / "Multiblock.cgns"
-needs_mesh = pytest.mark.skipif(not SOURCE.exists(), reason="缺少源网格")
-needs_jisen = pytest.mark.skipif(not JISEN.exists(), reason="jisen 的多块网格不在")
-ORIGIN = "inflow_profile（命令行 --inflow-profile，JSON boundary.inflow_profile）"
+needs_mesh = pytest.mark.skipif(not SOURCE.exists(), reason="source mesh missing")
+needs_jisen = pytest.mark.skipif(not JISEN.exists(), reason="jisen's multi-block mesh is not present")
+ORIGIN = "inflow_profile (CLI --inflow-profile, JSON boundary.inflow_profile)"
 
 
 def _config(mesh, profile=None, aoa=0.0, aoss=0.0, flux_scale=None, out="out"):
@@ -160,7 +160,7 @@ def test_zero_angles_are_the_old_free_stream(tmp_path):
 @needs_mesh
 def test_an_inlet_face_without_a_profile_is_a_config_error(tmp_path, capsys):
     lines = _startup(capsys, "--config", str(_write(tmp_path, _config(SOURCE, out=str(tmp_path / "out")))))
-    assert lines == [f"配置错误：{ORIGIN}：网格有入口面，必须给剖面文件"]
+    assert lines == [f"config error: {ORIGIN}: the mesh has an inflow face, a profile file must be given"]
 
 
 def test_a_profile_without_an_inlet_face_is_a_config_error(tmp_path, capsys):
@@ -169,11 +169,11 @@ def test_a_profile_without_an_inlet_face_is_a_config_error(tmp_path, capsys):
     build_fixture(mesh, ni=16, nj=16, nk=8)
     cfg = _config(mesh, CONST, out=str(tmp_path / "out"))
     lines = _startup(capsys, "--config", str(_write(tmp_path, cfg)))
-    assert lines == [f"配置错误：{ORIGIN}：网格没有入口面，不要给剖面文件（JSON 给的）"]
+    assert lines == [f"config error: {ORIGIN}: the mesh has no inflow face, do not give a profile file (from JSON)"]
     bare = _config(mesh, out=str(tmp_path / "out"))
     lines = _startup(capsys, "--config", str(_write(tmp_path, bare, "bare.json")),
                      "--inflow-profile", str(CONST))
-    assert lines == [f"配置错误：{ORIGIN}：网格没有入口面，不要给剖面文件（命令行给的）"]
+    assert lines == [f"config error: {ORIGIN}: the mesh has no inflow face, do not give a profile file (from CLI)"]
 
 
 @needs_mesh
@@ -181,14 +181,14 @@ def test_multiblock_inlet_without_a_profile_is_a_config_error(tmp_path, capsys):
     x2 = support.mesh_path("x2")                     # 第一块的 i- 面是入口
     cfg = _config(x2, flux_scale=support.FLUX_SCALE, out=str(tmp_path / "out"))
     lines = _startup(capsys, "--config", str(_write(tmp_path, cfg)))
-    assert lines == [f"配置错误：{ORIGIN}：网格有入口面，必须给剖面文件"]
+    assert lines == [f"config error: {ORIGIN}: the mesh has an inflow face, a profile file must be given"]
 
 
 @needs_jisen
 def test_jisen_mesh_has_no_inlet_face(tmp_path, capsys):
     cfg = _config(JISEN, CONST, flux_scale=(2401, 14651, 14651), out=str(tmp_path / "out"))
     lines = _startup(capsys, "--config", str(_write(tmp_path, cfg)))
-    assert lines == [f"配置错误：{ORIGIN}：网格没有入口面，不要给剖面文件（JSON 给的）"]
+    assert lines == [f"config error: {ORIGIN}: the mesh has no inflow face, do not give a profile file (from JSON)"]
 
 
 # ---- 3. 单块的剖面 ----
@@ -221,8 +221,9 @@ def test_another_profile_changes_the_result(tmp_path):
 def test_a_profile_with_the_wrong_number_of_rows_is_a_config_error(tmp_path, capsys):
     profile, _ = _profile(tmp_path, lambda j: 1.0, rows=30)
     lines = _startup(capsys, "--config", str(_write(tmp_path, _config(SOURCE, profile, out=str(tmp_path / "out")))))
-    assert lines == [f"配置错误：{ORIGIN}：入口剖面 {profile} 有 30 个点，网格 j 方向是 40 个点；"
-                     "剖面必须与格点逐点对应（程序不做插值）（JSON 给的）"]
+    assert lines == [f"config error: {ORIGIN}: inflow profile {profile} has 30 points, the mesh "
+                     "has 40 points along j; the profile must match the grid points one for one "
+                     "(the program does not interpolate) (from JSON)"]
 
 
 @needs_mesh
@@ -235,7 +236,8 @@ def test_an_inlet_face_off_the_i_direction_is_a_config_error(tmp_path, capsys):
         (bc.name, swap.get(bc.bc_type, bc.bc_type),
          tuple(tuple(v + 1 for v in end) for end in bc.point_range)) for bc in zone.bcs))])
     lines = _startup(capsys, "--config", str(_write(tmp_path, _config(mesh, CONST, out=str(tmp_path / "out")))))
-    assert lines == [f"配置错误：{ORIGIN}：网格的入口面在 j+ 面上；入口剖面只认 i 方向法向的入口面（JSON 给的）"]
+    assert lines == [f"config error: {ORIGIN}: the mesh has inflow faces on j+; the inflow profile only supports "
+                     "inflow faces whose normal is in the i direction (from JSON)"]
 
 
 # ---- 4. 多块逐块取行 ----
@@ -285,8 +287,9 @@ def test_multiblock_without_a_sidecar_cannot_take_the_rows(tmp_path, capsys):
     mesh, _ = _split_inlet_mesh(tmp_path)                 # 原文件旁边没有旁记
     cfg = _config(mesh, CONST, flux_scale=support.FLUX_SCALE, out=str(tmp_path / "out"))
     lines = _startup(capsys, "--config", str(_write(tmp_path, cfg)))
-    assert lines == [f"配置错误：{ORIGIN}：多块网格有入口面，网格旁边没有可用的旁记，取不到各块"
-                     "该用剖面的哪几行；用 Grid/assemble_single.py 生成一份（JSON 给的）"]
+    assert lines == [f"config error: {ORIGIN}: the multi-block mesh has an inflow face but has no "
+                     "usable sidecar next to it, so the profile rows of each block cannot be "
+                     "determined; generate one with Grid/assemble_single.py (from JSON)"]
     assert not list((tmp_path / "out").iterdir())
 
 
@@ -305,8 +308,9 @@ def test_a_shifted_sidecar_is_rejected(tmp_path, capsys):
     profile, _ = _profile(tmp_path, lambda j: 1.0 + 0.01 * j, rows=41)
     cfg = _config(mesh, profile, flux_scale=support.FLUX_SCALE, out=str(tmp_path / "out"))
     lines = _startup(capsys, "--config", str(_write(tmp_path, cfg)))
-    assert lines == [f"配置错误：{ORIGIN}：多块网格的旁记里，等价整块有 3861 个面元不属于任何块；"
-                     "旁记的窗口和网格对不上（JSON 给的）"]
+    assert lines == [f"config error: {ORIGIN}: in the sidecar of the multi-block mesh, 3861 face "
+                     "cells of the equivalent whole block belong to no block; the sidecar windows "
+                     "do not match the mesh (from JSON)"]
 
 
 @needs_mesh
@@ -321,9 +325,10 @@ def test_a_sidecar_whose_global_size_disagrees_with_the_windows_is_rejected(tmp_
     mesh.with_suffix(".json").write_text(json.dumps(note), encoding="utf-8")
     cfg = _config(mesh, CONST, flux_scale=support.FLUX_SCALE, out=str(tmp_path / "out"))
     lines = _startup(capsys, "--config", str(_write(tmp_path, cfg)))
-    assert lines == [f"初始化错误：多块网格的旁记 {mesh.with_suffix('.json')} 自相矛盾："
-                     "global_vertices=(101, 40, 40)，但各块的窗口拼起来是 (100, 40, 40)；"
-                     "两处要用同一份等价整块尺寸"]
+    assert lines == [f"init error: the sidecar {mesh.with_suffix('.json')} of the multi-block "
+                     "mesh contradicts itself: global_vertices=(101, 40, 40), but the block "
+                     "windows add up to (100, 40, 40); both must use the same equivalent "
+                     "whole-block size"]
     assert not list((tmp_path / "out").iterdir())       # 没写出任何检查点
 
 

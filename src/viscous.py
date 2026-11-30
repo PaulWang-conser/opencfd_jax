@@ -77,7 +77,8 @@ def band_one_sided(d, f, axis, h, lo=True, hi=True):
     f = jnp.moveaxis(f, axis, -1)
     n = f.shape[-1] - 2 * LAP
     if n < 7:
-        raise ValueError(f"边界带宽 {n} < 7，无法用小侧单侧公式")
+        raise ValueError(f"boundary band width {n} < 7, the one-sided formula for the small side "
+                         f"cannot be used")
 
     st = LAP
     if lo:

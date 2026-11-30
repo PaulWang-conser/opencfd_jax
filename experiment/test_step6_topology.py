@@ -83,13 +83,13 @@ def test_two_block_cut_passes_and_reports(tmp_path):
                      ("physical", "BCWall"), ("physical", "BCFarfield"),
                      ("periodic", "BCSymmetryPolar"), ("periodic", "BCSymmetryPolar")]
     report = top.report
-    for text in ("接口对 1 个（都是普通切口）",
-                 "Zone 1 / cut ↔ Zone 2 / cut",
-                 "Zone 1 的 i+ 面 ↔ Zone 2 的 i- 面",
-                 "(7, 0, 0)..(7, 6, 6) ↔ (0, 0, 0)..(0, 6, 6)",
-                 "49 个对应点", "最大坐标差 0.0e+00",
-                 f"几何容差 {it.tolerance:.1e}",
-                 "块内周期：Zone 1 的 k 轴", "块内周期：Zone 2 的 k 轴"):
+    for text in ("1 interface pair(s) (all plain cuts)",
+                 "Zone 1 / cut <-> Zone 2 / cut",
+                 "Zone 1 i+ face <-> Zone 2 i- face",
+                 "(7, 0, 0)..(7, 6, 6) <-> (0, 0, 0)..(0, 6, 6)",
+                 "49 paired points", "max coordinate gap 0.0e+00",
+                 f"geometry tolerance {it.tolerance:.1e}",
+                 "in-block periodic: Zone 1 k axis", "in-block periodic: Zone 2 k axis"):
         assert text in report
 
 
@@ -102,7 +102,7 @@ def test_t_mesh_passes_with_collinear_segments(tmp_path):
         ("Zone 2 / cut mid", "j+", "Zone 3", "j-")]
     assert [(it.points, it.max_gap) for it in top.interfaces] == [
         (49, 0.0), (49, 0.0), (56, 0.0)]
-    assert "接口对 3 个（都是普通切口）" in top.report
+    assert "3 interface pair(s) (all plain cuts)" in top.report
     assert top.faces[("Zone 1", "i+")].interfaces == top.interfaces[:2]
 
 
@@ -112,13 +112,13 @@ def test_transform_other_than_identity_is_unsupported(tmp_path):
     message = _rejected(tmp_path, _with_record(
         two_blocks(), "Zone 1", "cut", transform=(1, -2, 3)))
     assert "Zone 1 / cut" in message and "Transform=[1, -2, 3]" in message
-    assert "第六步暂不支持" in message
+    assert "flips, axis swaps and zero components are not supported" in message
 
 
 def test_zero_normal_component_of_transform_is_called_unsupported(tmp_path):
     message = _rejected(tmp_path, _with_record(
         two_blocks(), "Zone 1", "cut", transform=(0, 2, 3)))
-    assert "第六步暂不支持" in message and "格式" not in message
+    assert "flips, axis swaps and zero components are not supported" in message and "格式" not in message
 
 
 def test_axis_swapped_transform_is_rejected_by_name(tmp_path):
@@ -140,7 +140,7 @@ def test_transform_is_reported_before_an_out_of_range_point_range(tmp_path):
 def test_receiving_range_beyond_the_zone_is_rejected(tmp_path):
     zones = _with_record(two_blocks(), "Zone 1", "cut", point_range=((9, 1, 1), (9, 7, 7)))
     message = _rejected(tmp_path, zones)
-    assert "Zone 1 / cut" in message and "超出 i 顶点数 8" in message
+    assert "Zone 1 / cut" in message and "exceeds the i vertex count 8" in message
 
 
 def test_transform_is_reported_before_a_non_positive_index(tmp_path):
@@ -154,10 +154,10 @@ def test_transform_is_reported_before_a_non_positive_index(tmp_path):
 def test_non_positive_index_is_rejected_in_the_multiblock_path(tmp_path):
     zones = _with_record(two_blocks(), "Zone 1", "cut", point_range=((0, 1, 1), (8, 7, 7)))
     message = _rejected(tmp_path, zones)
-    assert "Zone 1 / cut" in message and "超出 i 顶点数 8" in message
+    assert "Zone 1 / cut" in message and "exceeds the i vertex count 8" in message
 
 
-@pytest.mark.skipif(not CFL3D.exists(), reason="缺少 CFL3D 样例")
+@pytest.mark.skipif(not CFL3D.exists(), reason="CFL3D sample missing")
 def test_cfl3d_sample_is_rejected_at_its_first_bad_connection():
     with pytest.raises(CgnsError) as info:
         multiblock.build_topology(mesh_cgns.read_cgns_zones(CFL3D))
@@ -183,7 +183,7 @@ def test_reversed_writing_must_be_on_both_sides(tmp_path):
     one = _with_record(zones, "Zone 1", "cut",
                        point_range=back[0], point_range_donor=WHOLE)
     message = _rejected(tmp_path, one)
-    assert "Zone 1 / cut" in message and "只倒写了一侧" in message
+    assert "Zone 1 / cut" in message and "reverses only one side" in message
 
 
 def test_reverse_record_may_also_be_written_backwards_on_its_own(tmp_path):
@@ -206,7 +206,7 @@ def test_reported_point_count_ignores_how_the_ranges_are_written(tmp_path):
         two_blocks(), "Zone 1", "cut", point_range=back[0], point_range_donor=back[1]),
         "Zone 2", "cut", point_range=back[1], point_range_donor=back[0])
     top = _topology(tmp_path, zones)
-    assert top.interfaces[0].points == 49 and "49 个对应点" in top.report
+    assert top.interfaces[0].points == 49 and "49 paired points" in top.report
 
 
 def test_different_tangential_allocation_is_rejected(tmp_path):
@@ -214,40 +214,40 @@ def test_different_tangential_allocation_is_rejected(tmp_path):
                          point_range=((8, 1, 1), (8, 4, 7)),
                          point_range_donor=((1, 1, 1), (1, 7, 4)))
     message = _rejected(tmp_path, zones)
-    assert "Zone 1 / cut" in message and "点数分配必须相同" in message
+    assert "Zone 1 / cut" in message and "point counts of the two tangential axes" in message
 
 
 def test_same_sense_sides_are_rejected(tmp_path):
     zones = _with_record(two_blocks(), "Zone 2", "cut",
                          point_range=WHOLE, point_range_donor=WHOLE)
     message = _rejected(tmp_path, zones)
-    assert "Zone 2 / cut" in message and "i- 面接给 Zone 1 的 i- 面" in message
+    assert "Zone 2 / cut" in message and "connects the i- face of Zone 2 to the i- face of Zone 1" in message
 
 
 def test_interior_plane_connection_is_rejected(tmp_path):
     zones = _with_record(two_blocks(), "Zone 1", "cut",
                          point_range=((4, 1, 1), (4, 7, 7)))
     message = _rejected(tmp_path, zones)
-    assert "Zone 1 / cut" in message and "不在 Zone 1 的表面上" in message
+    assert "Zone 1 / cut" in message and "is not on the surface of Zone 1" in message
 
 
 def test_donor_range_beyond_donor_size_is_rejected(tmp_path):
     zones = _with_record(two_blocks(), "Zone 1", "cut",
                          point_range_donor=((1, 1, 1), (1, 9, 7)))
     message = _rejected(tmp_path, zones)
-    assert "Zone 1 / cut" in message and "超出 j 顶点数 7" in message
+    assert "Zone 1 / cut" in message and "exceeds the j vertex count 7" in message
 
 
 def test_unknown_donor_is_rejected(tmp_path):
     message = _rejected(tmp_path, _with_record(
         two_blocks(), "Zone 1", "cut", donor="Zone 9"))
-    assert "Zone 1 / cut" in message and "供体 zone 'Zone 9' 不存在" in message
+    assert "Zone 1 / cut" in message and "donor zone 'Zone 9' does not exist" in message
 
 
 def test_missing_reverse_record_is_rejected(tmp_path):
     message = _rejected(tmp_path, _without(two_blocks(), "Zone 2", conns=["cut"]))
-    assert "Zone 1 / cut" in message and "互逆" in message
-    assert "Zone 2 的 i- 面接回 Zone 1 的 i+ 面" in message
+    assert "Zone 1 / cut" in message and "has no inverse directed record" in message
+    assert "from the i- face of Zone 2 back to the i+ face of Zone 1" in message
 
 
 def test_non_reciprocal_reverse_record_is_rejected(tmp_path):
@@ -255,7 +255,7 @@ def test_non_reciprocal_reverse_record_is_rejected(tmp_path):
     zones = _with_record(two_blocks(), "Zone 2", "cut",
                          point_range=smaller[0], point_range_donor=smaller[1])
     message = _rejected(tmp_path, zones)
-    assert "Zone 1 / cut" in message and "Zone 2 / cut" in message and "不互逆" in message
+    assert "Zone 1 / cut" in message and "Zone 2 / cut" in message and "are not inverse to each other" in message
 
 
 def test_zone_names_that_coincide_after_stripping_are_rejected(tmp_path):
@@ -264,7 +264,7 @@ def test_zone_names_that_coincide_after_stripping_are_rejected(tmp_path):
         replace(left.connections[0], donor="Zone 1 "),))
     right = replace(right, name="Zone 1 ", connections=(
         replace(right.connections[0], donor="Zone 1"),))
-    assert "zone 名 'Zone 1' 出现了不止一次" in _rejected(tmp_path, [left, right])
+    assert "zone name 'Zone 1' occurs more than once" in _rejected(tmp_path, [left, right])
 
 
 # ---- 自连接与块内周期 ----
@@ -289,8 +289,8 @@ def test_whole_face_self_connection_is_in_block_periodic(tmp_path):
     face = top.faces[("Zone 1", "k-")]
     assert face.kind == "periodic"
     assert face.sources == ("Zone 1 / 1to1Klo", "Zone 1 / 1to1Khi")
-    assert top.report.count("块内周期：") == 2       # 表头里那句“块内周期轴”不带冒号
-    assert "Zone 1 / 1to1Klo ↔ Zone 1 / 1to1Khi" in top.report
+    assert top.report.count("in-block periodic: ") == 2    # 表头里那句 "in-block periodic axes" 不带冒号
+    assert "Zone 1 / 1to1Klo <-> Zone 1 / 1to1Khi" in top.report
 
 
 def test_self_connection_on_one_side_or_partial_face_is_rejected(tmp_path):
@@ -299,13 +299,13 @@ def test_self_connection_on_one_side_or_partial_face_is_rejected(tmp_path):
     same = [replace(left, connections=(ConnSpec("self", "Zone 1", low, low),)),
             right]
     message = _rejected(tmp_path, same)
-    assert "Zone 1 / self" in message and "k- 面接给 Zone 1 的 k- 面" in message
+    assert "Zone 1 / self" in message and "connects the k- face of Zone 1 to the k- face of Zone 1" in message
     part_low, part_high = ((1, 1, 1), (8, 4, 1)), ((1, 1, 7), (8, 4, 7))
     partial = [replace(left, connections=(
         ConnSpec("self k-", "Zone 1", part_low, part_high),
         ConnSpec("self k+", "Zone 1", part_high, part_low))), right]
     message = _rejected(tmp_path, partial)
-    assert "Zone 1 / self" in message and "相对的两个整面" in message
+    assert "Zone 1 / self" in message and "does not cover the two opposite whole faces" in message
 
 
 def test_self_connection_mixed_with_polar_pair_keeps_single_block_error(tmp_path):
@@ -314,8 +314,8 @@ def test_self_connection_mixed_with_polar_pair_keeps_single_block_error(tmp_path
     zones = [replace(z, bcs=polar[0].bcs) if index == 0 else z
              for index, z in enumerate(zones)]
     message = _rejected(tmp_path, zones)
-    assert "Zone 1 的 k 轴周期两侧来源不同" in message
-    assert "不与 1to1 自连接混配" in message
+    assert "Zone 1: the two sides of the k-axis periodicity have different sources" in message
+    assert "not mixed with 1to1 self-connections" in message
 
 
 def test_periodic_connection_is_rejected(tmp_path):
@@ -331,10 +331,10 @@ def test_periodic_connection_is_rejected(tmp_path):
             ConnSpec("self k+", "Zone 1", high, low, periodic=dict(
                 periodic, Translation=(0.0, 0.0, -21.0))))), right]
     message = _rejected(tmp_path, with_periodic)
-    assert "Zone 1/self k-" in message and "是同块自连接却带 Periodic_t" in message
+    assert "Zone 1/self k-" in message and "is a same-block self-connection but carries Periodic_t" in message
     zones = _with_record(two_blocks(), "Zone 1", "cut", periodic=PERIODIC)
     message = _rejected(tmp_path, zones)
-    assert "Zone 1/cut" in message and "带 Periodic_t，是跨块的周期接缝" in message
+    assert "Zone 1/cut" in message and "carries Periodic_t, a periodic seam across blocks" in message
     # 不同块上的成对周期边条：左块 i−、右块 i+ 各写一个 BCSymmetryPolar
     zones = _without(two_blocks(), "Zone 1", bcs=["Ilo"])
     zones = _without(zones, "Zone 2", bcs=["Ihi"])
@@ -343,8 +343,8 @@ def test_periodic_connection_is_rejected(tmp_path):
     zones = _with_bcs(zones, "Zone 2",
                       ("Ihi", "BCSymmetryPolar", ((8, 1, 1), (8, 7, 7))))
     message = _rejected(tmp_path, zones)
-    assert "Zone 1 的 i- 面是 BCSymmetryPolar" in message
-    assert "周期要留在同一个块内" in message
+    assert "the i- face of Zone 1 is BCSymmetryPolar" in message
+    assert "periodicity must stay in the same block" in message
 
 
 def test_cut_coordinate_mismatch_is_rejected_with_max_gap(tmp_path):
@@ -352,7 +352,7 @@ def test_cut_coordinate_mismatch_is_rejected_with_max_gap(tmp_path):
     zones[1] = replace(zones[1], coords=dict(
         zones[1].coords, Axx=zones[1].coords["Axx"] + 0.1))
     message = _rejected(tmp_path, zones)
-    assert "Zone 1 / cut" in message and "最大坐标差 1.000e-01" in message
+    assert "Zone 1 / cut" in message and "max coordinate gap 1.000e-01" in message
 
 
 def test_non_finite_coordinate_on_a_cut_is_rejected(tmp_path):
@@ -361,7 +361,7 @@ def test_non_finite_coordinate_on_a_cut_is_rejected(tmp_path):
     coords["Ayy"][3, 3, 0] = np.nan                  # Zone 2 的 i- 面（切口）上一个顶点
     zones[1] = replace(zones[1], coords=coords)
     message = _rejected(tmp_path, zones)
-    assert "Zone 1 / cut" in message and "坐标含非有限值" in message
+    assert "Zone 1 / cut" in message and "contain non-finite values" in message
 
 
 # ---- 边条、覆盖表、面的归类 ----
@@ -369,22 +369,22 @@ def test_non_finite_coordinate_on_a_cut_is_rejected(tmp_path):
 def test_area_overlaps_are_rejected(tmp_path):
     zones = _with_bcs(two_blocks(), "Zone 1", ("Ihi", "BCWall", OUTER))
     message = _rejected(tmp_path, zones)
-    assert "Zone 1 的 i+ 面带面积的重叠" in message
-    assert "边条 Ihi（BCWall）" in message and "接口段 Zone 1 / cut" in message
+    assert "Zone 1 i+ face: overlapping face cells" in message
+    assert "BC patch Ihi (BCWall)" in message and "interface segment Zone 1 / cut" in message
     zones = _with_bcs(two_blocks(), "Zone 1",
                       ("Jlo again", "BCWall", ((1, 1, 1), (4, 1, 7))))
     message = _rejected(tmp_path, zones)
-    assert "Zone 1 的 j- 面带面积的重叠" in message
-    assert "边条 Jlo again（BCWall）" in message and "边条 Jlo（BCWall）" in message
+    assert "Zone 1 j- face: overlapping face cells" in message
+    assert "BC patch Jlo again (BCWall)" in message and "BC patch Jlo (BCWall)" in message
     zones = two_blocks()
     extra = cut_pair(zones[0], zones[1], OUTER, WHOLE, name="dup")
     zones[1] = replace(zones[1], connections=zones[1].connections + (extra[1],))
     message = _rejected(tmp_path, zones)              # 供体那边把反向记录写了两遍
-    assert "Zone 1 / cut 在 Zone 2 里有 2 条互逆的方向记录" in message
+    assert "Zone 1 / cut has 2 inverse directed records in Zone 2" in message
     zones = two_blocks()
     zones[0] = replace(zones[0], connections=zones[0].connections + (extra[0],))
     message = _rejected(tmp_path, zones)              # 接收这边写了两遍，反向记录只有一条
-    assert "Zone 1 / dup 与 Zone 2 / cut 重复描述同一个接口" in message
+    assert "Zone 1 / dup and Zone 2 / cut describe the same interface twice" in message
     zones = two_blocks()
     lower = (((8, 1, 1), (8, 5, 7)), ((1, 1, 1), (1, 5, 7)))
     zones = _with_record(zones, "Zone 1", "cut",
@@ -396,14 +396,14 @@ def test_area_overlaps_are_rejected(tmp_path):
     zones[0] = replace(zones[0], connections=zones[0].connections + (overlap[0],))
     zones[1] = replace(zones[1], connections=zones[1].connections + (overlap[1],))
     message = _rejected(tmp_path, zones)              # 两段在 j=4 那一带上重叠
-    assert "Zone 1 的 i+ 面带面积的重叠" in message
-    assert "接口段 Zone 1 / overlap" in message and "接口段 Zone 1 / cut" in message
+    assert "Zone 1 i+ face: overlapping face cells" in message
+    assert "interface segment Zone 1 / overlap" in message and "interface segment Zone 1 / cut" in message
 
 
 def test_gap_is_rejected_naming_face_and_range(tmp_path):
     message = _rejected(tmp_path, _without(two_blocks(), "Zone 1", bcs=["Jhi"]))
-    assert "Zone 1 的 j+ 面有缺口" in message
-    assert "i=0..7，k=0..6" in message
+    assert "Zone 1 j+ face has a gap" in message
+    assert "i=0..7, k=0..6" in message
 
 
 def test_bc_and_connection_on_one_face_is_rejected_at_classification(tmp_path):
@@ -415,7 +415,7 @@ def test_bc_and_connection_on_one_face_is_rejected_at_classification(tmp_path):
     zones = _with_bcs(zones, "Zone 1", ("Ihi upper", "BCWall", ((8, 4, 1), (8, 7, 7))))
     zones = _with_bcs(zones, "Zone 2", ("Ilo upper", "BCOutflow", ((1, 4, 1), (1, 7, 7))))
     message = _rejected(tmp_path, zones)
-    assert "Zone 1 的 i+ 面上边条段与接口段并存" in message
+    assert "Zone 1 i+ face: BC patches and interface segments coexist" in message
     assert "Ihi upper" in message and "Zone 1 / cut" in message
 
 
@@ -431,7 +431,7 @@ def test_split_bc_faces_merge_or_reject(tmp_path):
                       ("Jlo a", "BCWall", ((1, 1, 1), (4, 1, 7))),
                       ("Jlo b", "BCFarfield", ((4, 1, 1), (8, 1, 7))))
     message = _rejected(tmp_path, zones)
-    assert "Zone 1 的 j- 面上边条段的类型不同" in message
+    assert "Zone 1 j- face: BC patches of different kinds" in message
     assert "BCWall Jlo a" in message and "BCFarfield Jlo b" in message
 
 
@@ -441,14 +441,14 @@ def test_split_bc_faces_merge_or_reject(tmp_path):
 def test_bc_patch_that_is_not_a_face_is_rejected(tmp_path, rng):
     zones = _with_bcs(two_blocks(), "Zone 1", ("odd", "BCWall", rng))
     message = _rejected(tmp_path, zones)
-    assert "Zone 1 / odd" in message and "不是面片" in message
+    assert "Zone 1 / odd" in message and "is not a face patch" in message
 
 
 def test_unsupported_bc_type_is_rejected(tmp_path):
     zones = _with_bcs(two_blocks(), "Zone 1",
                       ("Kmid", "BCSymmetryPlane", ((1, 1, 1), (8, 7, 1))))
     message = _rejected(tmp_path, zones)
-    assert "Zone 1 / Kmid" in message and "BCSymmetryPlane" in message and "执行子集" in message
+    assert "Zone 1 / Kmid" in message and "BCSymmetryPlane" in message and "is not in the supported subset" in message
 
 
 # ---- 尺寸 ----
@@ -464,9 +464,9 @@ def test_short_axis_with_physical_or_periodic_face_is_rejected(tmp_path):
             ("Khi", top_type, ((1, 1, 6), (8, 7, 6)))))
 
     message = _rejected(tmp_path, [box("BCFarfield")])
-    assert "Zone 1 的 k- 面是物理面，k 向只有 6 个顶点，至少 7 个" in message
+    assert "the k- face of Zone 1 is a physical face, but the k direction has only 6 vertices, at least 7 are needed" in message
     message = _rejected(tmp_path, [box("BCSymmetryPolar")])
-    assert "Zone 1 的 k- 面是块内周期面，k 向只有 6 个顶点" in message
+    assert "the k- face of Zone 1 is an in-block periodic face, but the k direction has only 6 vertices" in message
 
 
 def test_cut_with_short_donor_is_rejected(tmp_path):
@@ -475,8 +475,8 @@ def test_cut_with_short_donor_is_rejected(tmp_path):
         bcs=outer_bcs(4, 7, 7, high=("Ihi", "BCOutflow")),
         connections=(ConnSpec("cut", "Zone 1", WHOLE, OUTER),))
     message = _rejected(tmp_path, [two_blocks()[0], small])
-    assert "Zone 1 的 i+ 面通过 Zone 1 / cut 接 Zone 2" in message
-    assert "供体在 i 向只有 4 个顶点，至少 5 个" in message
+    assert "the i+ face of Zone 1 connects to Zone 2 via Zone 1 / cut" in message
+    assert "the donor has only 4 vertices along i, at least 5 are needed" in message
 
 
 # ---- 名字里的连续空格 ----
@@ -490,7 +490,7 @@ def test_consecutive_spaces_in_names_survive(tmp_path):
     top = _topology(tmp_path, [left, right])
     assert top.interfaces[0].names == ("Zone   1 / 1to1 cut   1",
                                        "Zone   2 / 1to1 cut   1")
-    assert "Zone   1 / 1to1 cut   1 ↔ Zone   2 / 1to1 cut   1" in top.report
+    assert "Zone   1 / 1to1 cut   1 <-> Zone   2 / 1to1 cut   1" in top.report
     message = _rejected(tmp_path, _with_record(
         [left, right], "Zone   1", "1to1 cut   1", transform=(1, -2, 3)))
     assert "Zone   1 / 1to1 cut   1" in message

@@ -80,7 +80,8 @@ def load(config, zone=None) -> Case:
         args.cgns_zone = zone
     main._validate_input_paths(args)
     if not args.mesh:
-        raise SetupError("第一版只管 CGNS 网格：input.json 里要给 mesh.file")
+        raise SetupError("the first version only handles CGNS meshes: input.json must give "
+                         "mesh.file")
     setup = multiblock.enter(args)          # 入口判定与放行校验，和命令行同一套
     main._make_out_dir(args.out_dir)
     if setup is not None:
@@ -96,10 +97,11 @@ def _with_boundary(case, boundary):
     if boundary is None:
         return case.state
     if not callable(boundary):
-        raise SetupError(f"boundary 要写成函数 boundary(q, info)，得到 {boundary!r}")
+        raise SetupError(f"boundary must be a function boundary(q, info), got {boundary!r}")
     if getattr(case.args, "specificboundary", None):
-        raise SetupError("配置里的特殊边界脚本和库的边界函数不能同时用：去掉 specificboundary，"
-                         "或者不传 boundary")
+        raise SetupError("the special boundary script in the config and the library boundary "
+                         "function cannot be used together: remove specificboundary, "
+                         "or do not pass boundary")
     execution = replace(case.state.execution, callback=lambda q: boundary(q, case.info))
     return replace(case.state, execution=execution)
 

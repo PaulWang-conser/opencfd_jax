@@ -39,7 +39,7 @@ DT = 1e-4
 OLD_META = {"t": DT, "step": 1, "dt": DT, "case": "made-up", "N": 8, "scheme": "UP7",
             "gamma": 1.4, "Re": 1000.0, "Ama": 0.1, "Ref_T": 288.15, "Pr": 0.7}
 OLD_KEYS = [f"cons_{i}" for i in range(5)]
-pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
+pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="source mesh missing")
 
 
 def _inner(grid):
@@ -230,7 +230,7 @@ def test_block_list_leaves_positions_out_when_the_sidecar_disagrees(tmp_path, ca
     args = support.run_args("box27", out_dir=str(out))
     args.mesh = str(mesh)
     main.run(args)
-    assert "旁记" in capsys.readouterr().out
+    assert "sidecar" in capsys.readouterr().out
     _, blocks, fields = io.load_checkpoint(str(out / io.checkpoint_name("box27", 2)))
     assert blocks == {"blocks": [
         {"name": block.name, "size": [block.grid.ni, block.grid.nj, block.grid.nk]}
@@ -257,7 +257,7 @@ def test_block_list_takes_positions_from_a_matching_sidecar(capsys):
     assert listing == {"global_vertices": [10, 4, 4], "blocks": [
         {"name": "a", "start": [0, 0, 0], "stop": [6, 4, 4], "size": [6, 4, 4]},
         {"name": "b", "start": [5, 0, 0], "stop": [10, 4, 4], "size": [5, 4, 4]}]}
-    assert "提示" not in capsys.readouterr().out
+    assert "note:" not in capsys.readouterr().out
 
 
 def test_block_list_drops_positions_that_do_not_match(capsys):
@@ -266,7 +266,7 @@ def test_block_list_drops_positions_that_do_not_match(capsys):
     shifted = dict(CUT, blocks=[dict(CUT["blocks"][0], stop=[5, 4, 4]), CUT["blocks"][1]])
     for note in (shifted, {"blocks": CUT["blocks"]}, None, {}):
         assert multiblock._block_list(_blocks((6, 4, 4), (5, 4, 4)), note) == plain
-        assert "提示" not in capsys.readouterr().out
+        assert "note:" not in capsys.readouterr().out
 
 
 def test_block_list_warns_when_the_sidecar_names_other_blocks(capsys):
@@ -274,7 +274,7 @@ def test_block_list_warns_when_the_sidecar_names_other_blocks(capsys):
     plain = {"blocks": [{"name": "a", "size": [6, 4, 4]}, {"name": "b", "size": [5, 4, 4]}]}
     renamed = dict(CUT, blocks=[dict(CUT["blocks"][0], name="zone-a"), CUT["blocks"][1]])
     assert multiblock._block_list(_blocks((6, 4, 4), (5, 4, 4)), renamed) == plain
-    assert "旁记" in capsys.readouterr().out
+    assert "sidecar" in capsys.readouterr().out
 
 
 # ---- 3. 读回 ----
@@ -349,7 +349,7 @@ def test_assemble_takes_arrays_without_a_leading_axis():
     support.same_bits(io.assemble(note, coords), want)
     for broken in ({left.name: np.zeros((5, 5, 5)), right.name: coords[right.name]},
                    {left.name: np.zeros((5, 5, 5, 5)), right.name: coords[right.name]}):
-        with pytest.raises(io.CheckpointError, match="却是"):
+        with pytest.raises(io.CheckpointError, match="but the array interior"):
             io.assemble(note, broken)
     support.same_bits(
         io.assemble(note, {left.name: np.zeros((5,) + _inner(left.grid)),
@@ -358,7 +358,7 @@ def test_assemble_takes_arrays_without_a_leading_axis():
 
 
 def test_assemble_needs_positions():
-    with pytest.raises(ValueError, match="位置"):
+    with pytest.raises(ValueError, match="positions"):
         io.assemble({"blocks": [{"name": "a"}]}, {"a": np.zeros((5, 2, 2, 2))})
 
 

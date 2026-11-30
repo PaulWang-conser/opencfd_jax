@@ -41,7 +41,7 @@ import step7_support as step7  # noqa: E402
 import test_step7_baseline as baseline  # noqa: E402
 
 _same = support.same_bits
-pytestmark = pytest.mark.skipif(not baseline.PLATE.exists(), reason="缺少 plate 网格")
+pytestmark = pytest.mark.skipif(not baseline.PLATE.exists(), reason="plate mesh missing")
 
 WIRING = ("small_faces_cd8", "plate_compare_cd8", "cartesian_fill_cd8",
           "cartesian_band_cd8", "small_faces_axes01_cd8", "cube_outlet_face_cd8")

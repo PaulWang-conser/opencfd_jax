@@ -49,16 +49,16 @@ def test_fixture_bcs_and_identity_periodic_connections():
 def test_zone_selection_and_normalized_name():
     zone = read_cgns_zone(FIXTURE, zone="  Zone   1 ")
     assert zone.name == "Zone 1"
-    with pytest.raises(CgnsError, match="找不到唯一 zone"):
+    with pytest.raises(CgnsError, match="no unique zone"):
         read_cgns_zone(FIXTURE, zone="missing")
 
 
 def test_missing_file_is_reported_as_cgns_error(tmp_path):
-    with pytest.raises(CgnsError, match="无法打开"):
+    with pytest.raises(CgnsError, match="cannot open"):
         read_cgns_zone(tmp_path / "missing.cgns")
 
 
-@pytest.mark.skipif(not SAMPLE.exists(), reason="缺少 Grid/samples/multi_hdf5.cgns")
+@pytest.mark.skipif(not SAMPLE.exists(), reason="Grid/samples/multi_hdf5.cgns missing")
 def test_real_sample_raw_read_keeps_all_bc_types():
     zone = read_cgns_zone(SAMPLE, zone="Zone 1", validate=False)
     assert zone.vertex_size == (2, 123, 25)
@@ -70,7 +70,7 @@ def test_real_sample_raw_read_keeps_all_bc_types():
                for c in zone.connections)
 
 
-@pytest.mark.skipif(not SAMPLE.exists(), reason="缺少 Grid/samples/multi_hdf5.cgns")
+@pytest.mark.skipif(not SAMPLE.exists(), reason="Grid/samples/multi_hdf5.cgns missing")
 def test_real_sample_strict_mode_rejects_non_executable_bc():
     # symmetry plane 不再视作周期；该样例在第一个此类边条处被拒绝。
     with pytest.raises(CgnsError, match="BCSymmetryPlane"):
@@ -119,5 +119,5 @@ def test_rejects_mixed_polar_bc_and_conn_periodic_pair(tmp_path):
         rng.attrs["label"] = np.bytes_("IndexRange_t")
         rng.create_dataset(
             " data", data=np.asarray([[8, 1, 1], [8, 8, 4]], dtype=np.int32))
-    with pytest.raises(CgnsError, match="来源不同"):
+    with pytest.raises(CgnsError, match="different periodic sources"):
         read_cgns_zone(path)

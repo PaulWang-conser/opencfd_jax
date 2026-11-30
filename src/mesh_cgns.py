@@ -139,13 +139,13 @@ def _text(group) -> str:
     if arr.dtype.kind in ("i", "u"):
         return bytes(arr.astype(np.int8).ravel()).decode(
             "utf-8", errors="replace").strip()
-    raise CgnsError(f"无法把 {group.name} 的 data 解码成字符串：{data!r}")
+    raise CgnsError(f"cannot decode the data of {group.name} into a string: {data!r}")
 
 
 def _data(group) -> np.ndarray:
     """读节点下的 `` data`` dataset。"""
     if " data" not in group:
-        raise CgnsError(f"{group.name} 缺少 ' data' dataset")
+        raise CgnsError(f"{group.name} is missing the ' data' dataset")
     return np.asarray(group[" data"][()])
 
 
@@ -158,9 +158,9 @@ def _range(value, name: str, positive: bool = True
     """
     arr = np.asarray(value, dtype=np.int64)
     if arr.shape != (2, 3):
-        raise CgnsError(f"{name} 需要 (2,3) 的 PointRange，得到 {arr.shape}")
+        raise CgnsError(f"{name} needs a (2,3) PointRange, got {arr.shape}")
     if positive and np.any(arr < 1):
-        raise CgnsError(f"{name} 的 PointRange 含非正索引：{arr.tolist()}")
+        raise CgnsError(f"{name}: PointRange contains non-positive indices: {arr.tolist()}")
     lo = tuple(int(v) - 1 for v in arr[0])
     hi = tuple(int(v) - 1 for v in arr[1])
     return lo, hi
@@ -172,7 +172,7 @@ def check_extent(lo, hi, vertex, name: str) -> None:
         amin, amax = min(a, b), max(a, b)
         if amax >= n or amin < 0:
             raise CgnsError(
-                f"{name} 的 PointRange {lo}..{hi} 超出 {AXIS_NAMES[axis]} 顶点数 {n}")
+                f"{name}: PointRange {lo}..{hi} exceeds the {AXIS_NAMES[axis]} vertex count {n}")
 
 
 def _side_of(lo, hi, vertex) -> str | None:
@@ -230,13 +230,13 @@ def _check_location(group, name: str) -> None:
         loc = _text(group["GridLocation"])
         if loc != "Vertex":
             raise CgnsError(
-                f"{name} 的 GridLocation={loc!r}；本步只接受 Vertex")
+                f"{name}: GridLocation={loc!r}; only Vertex is accepted")
     if "Rind" in group:
         rind = np.asarray(group["Rind"][" data"][()], dtype=np.int64)
         if np.any(rind > 0):
-            raise CgnsError(f"{name} 的 Rind={rind.tolist()}；本步不接受鬼胞数据")
+            raise CgnsError(f"{name}: Rind={rind.tolist()}; ghost cell data is not accepted")
     if "PointList" in group:
-        raise CgnsError(f"{name} 使用 PointList；本步只接受 PointRange")
+        raise CgnsError(f"{name} uses PointList; only PointRange is accepted")
 
 
 def _check_periodic(node, name: str, same_zone: bool) -> None:
@@ -254,11 +254,13 @@ def _check_periodic(node, name: str, same_zone: bool) -> None:
         return
     if same_zone:
         raise CgnsError(
-            f"{name} 是同块自连接却带 Periodic_t；块内周期直接写 1to1 自连接，"
-            "不带 Periodic_t")
+            f"{name} is a same-block self-connection but carries Periodic_t; write the in-block "
+            "periodic directly as a 1to1 self-connection, without Periodic_t")
     raise CgnsError(
-        f"{name} 带 Periodic_t，是跨块的周期接缝；不支持，周期要留在同一个块内"
-        "（BCSymmetryPolar 同轴正负成对，或同块的 1to1 自连接）")
+        f"{name} carries Periodic_t, a periodic seam across blocks; not supported, periodicity "
+        f"must stay "
+        "in the same block (BCSymmetryPolar with its + and - faces paired on the same axis, or a "
+        "same-block 1to1 self-connection)")
 
 
 def _zone_nodes(base):
@@ -271,14 +273,14 @@ def _decode_zone_data(arr: np.ndarray, zone_name: str):
     arr = np.asarray(arr, dtype=np.int64)
     if arr.shape != (3, 3):
         raise CgnsError(
-            f"{zone_name} 的 Zone_t data 需要 (3,3)，得到 {arr.shape}")
+            f"{zone_name}: the Zone_t data needs shape (3,3), got {arr.shape}")
     vertex = tuple(int(v) for v in arr[0])
     cell = tuple(int(v) for v in arr[1])
     if any(v <= 1 for v in vertex):
-        raise CgnsError(f"{zone_name} 的 VertexSize={vertex}；本步只支持三维 zone")
+        raise CgnsError(f"{zone_name}: VertexSize={vertex}; only 3D zones are supported")
     if tuple(c + 1 for c in cell) != vertex:
         raise CgnsError(
-            f"{zone_name} 的 CellSize={cell} 与 VertexSize={vertex} 不满足 +1")
+            f"{zone_name}: CellSize={cell} and VertexSize={vertex} do not differ by +1")
     return vertex, cell
 
 
@@ -302,21 +304,21 @@ def _read_bcs(zone, vertex, zone_name: str) -> tuple[CgnsBC, ...]:
         name = node.name.rsplit("/", 1)[-1]
         _check_location(node, f"{zone_name}/{name}")
         if "PointRange" not in node:
-            raise CgnsError(f"{zone_name}/{name} 缺少 PointRange")
+            raise CgnsError(f"{zone_name}/{name} is missing PointRange")
         bc_type = _text(node)
         original_type = bc_type
         family = None
         if bc_type == "FamilySpecified":
             family_nodes = [v for v in node.values() if _label(v) == "FamilyName_t"]
             if len(family_nodes) != 1:
-                raise CgnsError(f"{zone_name}/{name}: FamilySpecified 需要唯一 FamilyName")
+                raise CgnsError(f"{zone_name}/{name}: FamilySpecified needs a unique FamilyName")
             family = _text(family_nodes[0])
             base = zone.parent
             if family not in base or _label(base[family]) != "Family_t":
-                raise CgnsError(f"{zone_name}/{name}: 找不到 Family {family!r}")
+                raise CgnsError(f"{zone_name}/{name}: Family {family!r} not found")
             family_bcs = [v for v in base[family].values() if _label(v) == "FamilyBC_t"]
             if len(family_bcs) != 1:
-                raise CgnsError(f"{zone_name}/{name}: Family {family!r} 需要唯一 FamilyBC")
+                raise CgnsError(f"{zone_name}/{name}: Family {family!r} needs a unique FamilyBC")
             bc_type = _text(family_bcs[0])
         lo, hi = _range(_data(node["PointRange"]), f"{zone_name}/{name}")
         check_extent(lo, hi, vertex, f"{zone_name}/{name}")
@@ -337,14 +339,14 @@ def _read_connections(zone, vertex, zone_name: str,
     for node in _under(zone, "ZoneGridConnectivity_t"):
         if _label(node) == "GridConnectivity_t":
             raise CgnsError(
-                f"{zone_name}/{node.name.rsplit('/', 1)[-1]} 是一般连接；"
-                "本步只支持 GridConnectivity1to1_t")
+                f"{zone_name}/{node.name.rsplit('/', 1)[-1]} is a general connection; "
+                "only GridConnectivity1to1_t is supported")
         if _label(node) != "GridConnectivity1to1_t":
             continue
         name = node.name.rsplit("/", 1)[-1]
         _check_location(node, f"{zone_name}/{name}")
         if "PointRange" not in node or "PointRangeDonor" not in node:
-            raise CgnsError(f"{zone_name}/{name} 缺少 PointRange/PointRangeDonor")
+            raise CgnsError(f"{zone_name}/{name} is missing PointRange/PointRangeDonor")
         donor = _text(node)
         _check_periodic(node, f"{zone_name}/{name}", donor.strip() == zone_name)
         lo, hi = _range(_data(node["PointRange"]), f"{zone_name}/{name}", positive=strict)
@@ -357,7 +359,7 @@ def _read_connections(zone, vertex, zone_name: str,
             raw = np.asarray(node["Transform"][" data"][()], dtype=np.int64)
             if raw.shape != (3,):
                 raise CgnsError(
-                    f"{zone_name}/{name} 的 Transform 需要 3 个整数，得到 {raw.shape}")
+                    f"{zone_name}/{name}: Transform needs 3 integers, got {raw.shape}")
             transform = tuple(int(v) for v in raw)
         out.append(CgnsConnection(
             name=name, donor_zone=donor.strip(), point_range=(lo, hi),
@@ -368,19 +370,19 @@ def _read_connections(zone, vertex, zone_name: str,
 def _read_coords(zone, vertex, zone_name: str) -> Mapping[str, np.ndarray]:
     """读取 ``CoordinateX/Y/Z`` 并转成 ``(nk,nj,ni)``。"""
     if "GridCoordinates" not in zone:
-        raise CgnsError(f"{zone_name} 缺少 GridCoordinates")
+        raise CgnsError(f"{zone_name} is missing GridCoordinates")
     coord = zone["GridCoordinates"]
     _check_location(coord, f"{zone_name}/GridCoordinates")
     arrays = {}
     for key, name in (("Axx", "CoordinateX"), ("Ayy", "CoordinateY"),
                       ("Azz", "CoordinateZ")):
         if name not in coord:
-            raise CgnsError(f"{zone_name}/GridCoordinates 缺少 {name}")
+            raise CgnsError(f"{zone_name}/GridCoordinates is missing {name}")
         arr = _data(coord[name])
         expect = (vertex[2], vertex[1], vertex[0])
         if arr.shape != expect:
             raise CgnsError(
-                f"{zone_name}/{name} shape={arr.shape}，期望 (nk,nj,ni)={expect}")
+                f"{zone_name}/{name} shape={arr.shape}, expected (nk,nj,ni)={expect}")
         arrays[key] = np.asarray(arr, dtype=np.float64)
         arrays[key].setflags(write=False)
     return MappingProxyType(arrays)
@@ -393,7 +395,7 @@ def _open(path):
     try:
         return h5py.File(str(path), "r")
     except (OSError, ValueError) as exc:
-        raise CgnsError(f"无法打开 HDF5/CGNS 文件 {path}: {exc}") from exc
+        raise CgnsError(f"cannot open the HDF5/CGNS file {path}: {exc}") from exc
 
 
 def _check_base(base) -> None:
@@ -401,15 +403,15 @@ def _check_base(base) -> None:
     dims = np.asarray(base[" data"][()], dtype=np.int64)
     if dims.shape != (2,) or tuple(int(v) for v in dims) != (3, 3):
         raise CgnsError(
-            f"{base.name} 的 CellDimension/PhysicalDimension={dims.tolist()}；"
-            "本步只支持三维")
+            f"{base.name}: CellDimension/PhysicalDimension={dims.tolist()}; "
+            "only 3D is supported")
 
 
 def _bases(handle, path) -> list:
     """列出 ``CGNSBase_t``，并确认都是三维。"""
     bases = [obj for obj in handle.values() if _label(obj) == "CGNSBase_t"]
     if not bases:
-        raise CgnsError(f"{path} 缺少 CGNSBase_t")
+        raise CgnsError(f"{path} is missing CGNSBase_t")
     for base in bases:
         _check_base(base)
     return bases
@@ -417,7 +419,7 @@ def _bases(handle, path) -> list:
 
 def _structured_problem(zone_name: str, zone_type: str) -> str:
     """zone 不是 ``Structured`` 时的报错句子；读取器和入口判定共用。"""
-    return f"{zone_name} 的 ZoneType={zone_type!r}；只支持 Structured"
+    return f"{zone_name}: ZoneType={zone_type!r}; only Structured is supported"
 
 
 def _zone_header(node) -> CgnsZoneMeta:
@@ -425,7 +427,7 @@ def _zone_header(node) -> CgnsZoneMeta:
     name = _zone_name(node)
     vertex, cell = _decode_zone_data(_data(node), name)
     if "ZoneType" not in node:
-        raise CgnsError(f"{name} 缺少 ZoneType")
+        raise CgnsError(f"{name} is missing ZoneType")
     return CgnsZoneMeta(name=name, zone_type=_text(node["ZoneType"]),
                         vertex_size=vertex, cell_size=cell)
 
@@ -449,7 +451,7 @@ def _zone_header_or_problem(node) -> CgnsZoneMeta:
     except CgnsError as exc:
         reason = str(exc)                        # 读取器的消息里已经带着 zone 名
     except Exception as exc:                     # 其余残缺：带上 zone 名和原异常
-        reason = f"{name} 的 Zone_t 读不出来：{type(exc).__name__}: {exc}"
+        reason = f"{name}: the Zone_t cannot be read: {type(exc).__name__}: {exc}"
     return CgnsZoneMeta(name=name, zone_type=None, vertex_size=None,
                         cell_size=None, problem=reason)
 
@@ -479,7 +481,7 @@ def read_cgns_zone(path, zone: str | None = None,
     with _open(path) as handle:
         bases = [obj for obj in handle.values() if _label(obj) == "CGNSBase_t"]
         if not bases:
-            raise CgnsError(f"{path} 缺少 CGNSBase_t")
+            raise CgnsError(f"{path} is missing CGNSBase_t")
         zones = []
         for base in bases:
             # 逐个 Base 先验维数、再列出它的 zone。次序与第六步之前相同：几个 Base 各
@@ -487,19 +489,19 @@ def read_cgns_zone(path, zone: str | None = None,
             _check_base(base)
             zones.extend(_zone_nodes(base))
         if not zones:
-            raise CgnsError(f"{path} 没有 Zone_t")
+            raise CgnsError(f"{path} has no Zone_t")
         if zone is None:
             if len(zones) != 1:
                 names = [_label_zone_name(z) for z in zones]
                 raise CgnsError(
-                    f"{path} 有 {len(zones)} 个 zone：{names}；请显式给 zone 名")
+                    f"{path} has {len(zones)} zones: {names}; give the zone name explicitly")
             selected = zones[0]
         else:
             wanted = _norm_name(zone)
             matches = [z for z in zones if _norm_name(_zone_name(z)) == wanted]
             if len(matches) != 1:
                 names = [_zone_name(z) for z in zones]
-                raise CgnsError(f"{path} 找不到唯一 zone {zone!r}；现有 {names}")
+                raise CgnsError(f"{path}: no unique zone {zone!r}; the zones are {names}")
             selected = matches[0]
 
         result = _read_zone(selected)
@@ -526,7 +528,7 @@ def read_cgns_zones(path) -> tuple[CgnsZone, ...]:
     except CgnsError:
         raise
     except Exception as exc:       # 列 Base 这一步出的其他异常：Base 不是组、根下有悬空链接
-        raise CgnsError(f"{path} 读不出来：{type(exc).__name__}: {exc}") from exc
+        raise CgnsError(f"{path} cannot be read: {type(exc).__name__}: {exc}") from exc
 
 
 def _zones_under(handle, path) -> tuple[CgnsZone, ...]:
@@ -535,7 +537,7 @@ def _zones_under(handle, path) -> tuple[CgnsZone, ...]:
     if len(bases) != 1:
         names = [base.name.rsplit("/", 1)[-1] for base in bases]
         raise CgnsError(
-            f"{path} 有 {len(bases)} 个 CGNSBase_t：{names}；只支持单个 Base")
+            f"{path} has {len(bases)} CGNSBase_t nodes: {names}; only a single Base is supported")
     zones = []
     for name in bases[0]:
         try:
@@ -544,7 +546,8 @@ def _zones_under(handle, path) -> tuple[CgnsZone, ...]:
             # 悬空的软链接、指向缺失文件的外部链接。不跳过：少读一个 zone 会悄悄
             # 算错，宁可点名让它修文件。
             raise CgnsError(
-                f"{path} 的 Base 下有打不开的链接 {name!r}：{type(exc).__name__}: {exc}"
+                f"{path}: link {name!r} under the Base cannot be opened: {type(exc).__name__}: "
+                f"{exc}"
             ) from exc
         if _label(node) != "Zone_t":
             continue
@@ -554,9 +557,9 @@ def _zones_under(handle, path) -> tuple[CgnsZone, ...]:
             raise                          # 读取器自己的消息里已经带着 zone 名
         except Exception as exc:           # 节点残缺的其余情形：在这里补上 zone 名
             raise CgnsError(
-                f"{_zone_name(node)} 读不出来：{type(exc).__name__}: {exc}") from exc
+                f"{_zone_name(node)} cannot be read: {type(exc).__name__}: {exc}") from exc
     if not zones:
-        raise CgnsError(f"{path} 没有 Zone_t")
+        raise CgnsError(f"{path} has no Zone_t")
     return tuple(zones)
 
 
@@ -582,17 +585,17 @@ def zone_metadata(path) -> tuple[CgnsZoneMeta, ...]:
         with _open(path) as handle:
             bases = [obj for obj in _openable(handle) if _label(obj) == "CGNSBase_t"]
             if not bases:
-                raise CgnsError(f"{path} 缺少 CGNSBase_t")
+                raise CgnsError(f"{path} is missing CGNSBase_t")
             nodes = [node for base in bases for node in _openable(base)
                      if _label(node) == "Zone_t"]
             if not nodes:
-                raise CgnsError(f"{path} 没有 Zone_t")
+                raise CgnsError(f"{path} has no Zone_t")
             return tuple(_zone_header_or_problem(node) for node in nodes)
     except CgnsError:
         raise
     except Exception as exc:       # 其余残缺：标成 Base 的节点不是组、zone 名不是 UTF-8 等
         raise CgnsError(
-            f"{path} 的元数据读不出来：{type(exc).__name__}: {exc}") from exc
+            f"{path}: the metadata cannot be read: {type(exc).__name__}: {exc}") from exc
 
 
 def zone_title(path, zone: str | None = None) -> str:
@@ -651,7 +654,7 @@ def _collect_sides(zone: CgnsZone) -> dict[str, tuple[str, str, str]]:
         """登记一个 side；同一侧重复来源直接报错。"""
         if side in sides:
             raise CgnsError(
-                f"{zone.name}/{side} 同时由 {sides[side][1]} 和 {source} 定义")
+                f"{zone.name}/{side} is defined by both {sides[side][1]} and {source}")
         sides[side] = (kind, source, origin)
 
     for bc in zone.bcs:
@@ -659,39 +662,39 @@ def _collect_sides(zone: CgnsZone) -> dict[str, tuple[str, str, str]]:
         side = _side_of(lo, hi, vertex)
         if side is None:
             raise CgnsError(
-                f"{zone.name}/{bc.name} 的 PointRange={lo}..{hi} 不是整面；"
-                "本步只支持整面边界")
+                f"{zone.name}/{bc.name}: PointRange={lo}..{hi} is not a whole face; "
+                "only whole-face boundaries are supported")
         kind = bc_kind(bc.bc_type)
         if kind is None:
             raise CgnsError(
-                f"{zone.name}/{bc.name} 的 BCType={bc.bc_type!r} 不在本步执行子集")
+                f"{zone.name}/{bc.name}: BCType={bc.bc_type!r} is not in the executable subset")
         source = f"{bc.name} (Family={bc.family})" if bc.family else bc.name
         put(side, kind, source, "bc")
 
     for conn in zone.connections:
         if conn.donor_zone != zone.name:
             raise CgnsError(
-                f"{zone.name}/{conn.name} 的 donor={conn.donor_zone!r}；"
-                "本步只支持同块自连接周期")
+                f"{zone.name}/{conn.name}: donor={conn.donor_zone!r}; "
+                "only same-block self-connection periodicity is supported")
         if conn.transform != (1, 2, 3):
             raise CgnsError(
-                f"{zone.name}/{conn.name} 的 Transform={conn.transform}；"
-                "本步只支持 identity")
+                f"{zone.name}/{conn.name}: Transform={conn.transform}; "
+                "only identity is supported")
         lo, hi = conn.point_range
         side = _side_of(lo, hi, vertex)
         if side is None:
             raise CgnsError(
-                f"{zone.name}/{conn.name} 的 PointRange={lo}..{hi} 不是整面；"
-                "本步只支持整面 1to1")
+                f"{zone.name}/{conn.name}: PointRange={lo}..{hi} is not a whole face; "
+                "only whole-face 1to1 is supported")
         donor_side = _side_of(conn.point_range_donor[0],
                               conn.point_range_donor[1], vertex)
         if donor_side is None:
             raise CgnsError(
-                f"{zone.name}/{conn.name} 的 PointRangeDonor 不是整面")
+                f"{zone.name}/{conn.name}: PointRangeDonor is not a whole face")
         if side[0] != donor_side[0] or side[1] == donor_side[1]:
             raise CgnsError(
-                f"{zone.name}/{conn.name} 的 side={side} donor={donor_side}；"
-                "不是同一轴的对侧整面")
+                f"{zone.name}/{conn.name}: side={side} donor={donor_side}; "
+                "not opposite whole faces on the same axis")
         put(side, PERIODIC, conn.name, "conn")
     return sides
 
@@ -708,19 +711,25 @@ def _validate_executable(zone: CgnsZone) -> None:
         hi = sides.get(name + "+")
         if lo is None or hi is None:
             raise CgnsError(
-                f"{zone.name} 的 {name} 轴缺少一侧边界：{name}-={lo}, {name}+={hi}")
+                f"{zone.name}: the {name} axis lacks a boundary on one side: {name}-={lo}, "
+                f"{name}+={hi}")
         if (lo[0] == PERIODIC) != (hi[0] == PERIODIC):
-            raise CgnsError(f"{zone.name} 的 {name} 轴周期边界必须同轴成对：{lo}, {hi}")
+            raise CgnsError(f"{zone.name}: periodic boundaries on the {name} axis must be paired "
+                            f"on the same axis: {lo}, {hi}")
         # 周期两侧必须同来源：一面 BCSymmetryPolar、对面 identity 1to1 自连接
         # 的混配曾能通过 kind 配对（2026-11-23 复审反例），不满足 Polar 约定。
         if lo[0] == PERIODIC and hi[0] == PERIODIC and lo[2] != hi[2]:
             raise CgnsError(
-                f"{zone.name} 的 {name} 轴周期两侧来源不同（{lo[2]}/{hi[2]}）；"
-                "BCSymmetryPolar 必须同轴正负整面成对，不与 1to1 自连接混配")
+                f"{zone.name}: the two sides of the {name} axis have different periodic sources "
+                f"({lo[2]}/{hi[2]}); "
+                "BCSymmetryPolar must pair the + and - whole faces on the same axis, not mixed "
+                "with 1to1 self-connections")
         if lo[0] == WALL and axis != 1:
-            raise CgnsError(f"{zone.name} 的壁面只支持 j 方向，得到 {name} 轴")
+            raise CgnsError(f"{zone.name}: walls are only supported in the j direction, got the "
+                            f"{name} axis")
         if hi[0] == WALL and axis != 1:
-            raise CgnsError(f"{zone.name} 的壁面只支持 j 方向，得到 {name} 轴")
+            raise CgnsError(f"{zone.name}: walls are only supported in the j direction, got the "
+                            f"{name} axis")
 
 
 def to_block_mesh(zone: CgnsZone, axes: Iterable[int] = (0, 1, 2),
@@ -735,9 +744,9 @@ def to_block_mesh(zone: CgnsZone, axes: Iterable[int] = (0, 1, 2),
     sides = _collect_sides(zone)
     axes = tuple(int(a) for a in axes)
     if not axes or any(a not in (0, 1, 2) for a in axes):
-        raise ValueError(f"axes 必须是 0/1/2 的非空子集，得到 {axes}")
+        raise ValueError(f"axes must be a non-empty subset of 0/1/2, got {axes}")
     if len(set(axes)) != len(axes):
-        raise ValueError(f"axes 不能重复，得到 {axes}")
+        raise ValueError(f"axes must not contain duplicates, got {axes}")
 
     # 轴级 bcs 只是代表值；真正的执行语义在六侧 faces。
     bcs = tuple(sides[AXIS_NAMES[a] + "-"][0] for a in range(3))

@@ -33,9 +33,9 @@ def checkpoint_name(prefix: str, step: int) -> str:
     步号超过八位时自然扩展，不截断；负步号或非整数直接报错。
     """
     if isinstance(step, bool) or not isinstance(step, int):
-        raise TypeError(f"step 必须是整数，得到 {type(step).__name__}")
+        raise TypeError(f"step must be an integer, got {type(step).__name__}")
     if step < 0:
-        raise ValueError(f"step 不能为负数，得到 {step}")
+        raise ValueError(f"step cannot be negative, got {step}")
     return f"{prefix}-istep-{step:08d}.npz"
 
 
@@ -72,7 +72,8 @@ def phys_from_meta(meta):
         return PhysParams(gamma=meta["gamma"], Ama=meta["Ama"])
     except KeyError as exc:
         raise CheckpointError(
-            f"检查点的 _meta 里没有 {exc.args[0]!r}，换算不了原始变量") from exc
+            f"the checkpoint's _meta has no {exc.args[0]!r}, cannot convert to primitive "
+            f"variables") from exc
 
 
 def save_checkpoint(path, fields, meta=None, blocks=None):
@@ -98,20 +99,21 @@ def load_checkpoint(path, phys=None, inner=None):
     try:
         with np.load(path) as data:
             if "_meta" not in data.files:
-                raise CheckpointError(f"{path} 缺少 _meta")
+                raise CheckpointError(f"{path} is missing _meta")
             meta = json.loads(data["_meta"].tobytes().decode("utf-8"))
             if not isinstance(meta, dict):
-                raise CheckpointError(f"{path} 的 _meta 不是对象")
+                raise CheckpointError(f"{path}: _meta is not an object")
             listed = "_blocks" in data.files
             keys = [name for name in data.files if name not in ("_meta", "_blocks")]
             if keys and all(_BLOCK_KEY.fullmatch(name) for name in keys):
                 order = sorted(keys, key=lambda name: int(name[1:]))
                 if [int(name[1:]) for name in order] != list(range(len(order))):
-                    raise CheckpointError(f"{path} 的块号不连续：{sorted(keys)}")
+                    raise CheckpointError(f"{path}: block numbers are not contiguous: "
+                                          f"{sorted(keys)}")
                 if not listed and len(order) != 1:
                     raise CheckpointError(
-                        f"{path} 没有块清单，却不止一个数组：{sorted(keys)}；"
-                        "单块的检查点只能有 b0")
+                        f"{path} has no block list but more than one array: {sorted(keys)}; "
+                        "a single-block checkpoint can only have b0")
                 fields = [data[name] for name in order]
             elif sorted(keys) == [f"cons_{i}" for i in range(5)] and not listed:
                 cons = np.stack([data[f"cons_{i}"] for i in range(5)])
@@ -119,15 +121,16 @@ def load_checkpoint(path, phys=None, inner=None):
                 fields = [primitive_of(cons, phys if phys is not None else phys_from_meta(meta))
                           .astype(cons.dtype)]
             else:
-                raise CheckpointError(f"{path} 不是检查点：数组的名字是 {sorted(keys)}")
+                raise CheckpointError(f"{path} is not a checkpoint: the arrays are named "
+                                      f"{sorted(keys)}")
             blocks = (json.loads(data["_blocks"].tobytes().decode("utf-8")) if listed else {})
             if not isinstance(blocks, dict):
-                raise CheckpointError(f"{path} 的块清单不是对象")
+                raise CheckpointError(f"{path}: the block list is not an object")
     except CheckpointError:
         raise
     except (OSError, ValueError, KeyError, TypeError, EOFError,
             zipfile.BadZipFile) as exc:          # BadZipFile：写到一半中断的文件
-        raise CheckpointError(f"{path} 读不出来：{type(exc).__name__}: {exc}") from exc
+        raise CheckpointError(f"{path} cannot be read: {type(exc).__name__}: {exc}") from exc
     _check_shapes(path, blocks, fields, inner)
     return meta, blocks, fields
 
@@ -138,23 +141,24 @@ def _check_shapes(path, blocks, fields, inner):
     for index, field in enumerate(fields):
         if field.ndim != 4 or field.shape[0] != 5:
             raise CheckpointError(
-                f"{path} 的 b{index} 形状是 {field.shape}，应为 (5, nk, nj, ni)")
+                f"{path}: b{index} has shape {field.shape}, expected (5, nk, nj, ni)")
         shapes.append(tuple(int(value) for value in field.shape[1:]))
     entries = blocks.get("blocks", []) if blocks else []
     if blocks and (not isinstance(entries, list) or len(entries) != len(fields)):
-        raise CheckpointError(f"{path} 的块清单里，块的个数与数组的个数对不上")
+        raise CheckpointError(f"{path}: the number of blocks in the block list does not match the "
+                              f"number of arrays")
     for index, (entry, shape) in enumerate(zip(entries, shapes)):
         size = entry.get("size") if isinstance(entry, dict) else None
         if size != list(shape[::-1]):
             raise CheckpointError(
-                f"{path} 的块清单里第 {index} 块记的 size={size!r}，"
-                f"数组内区 (nk, nj, ni) 却是 {shape}")
+                f"{path}: block {index} in the block list records size={size!r}, "
+                f"but the array interior (nk, nj, ni) is {shape}")
     if inner is not None:
         wanted = [tuple(int(value) for value in shape) for shape in inner]
         if wanted != shapes:
             raise CheckpointError(
-                f"{path} 里各块内区的形状 (nk, nj, ni) 是 {shapes}，"
-                f"这一次网格的内区是 {wanted}")
+                f"{path}: the block interiors (nk, nj, ni) have shapes {shapes}, "
+                f"this run's mesh has {wanted}")
 
 
 def block_window(entry, shift=0):
@@ -173,7 +177,8 @@ def assemble(note, pieces):
     """
     if ("global_vertices" not in note
             or any("start" not in entry or "stop" not in entry for entry in note["blocks"])):
-        raise CheckpointError("块清单里没有各块的位置，拼不回全局场")
+        raise CheckpointError("the block list has no block positions, cannot assemble the global "
+                              "field")
     nk, nj, ni = note["global_vertices"][::-1]
     first = next(iter(pieces.values()))
     lead = (slice(None),) * (first.ndim - 3)
@@ -183,8 +188,8 @@ def assemble(note, pieces):
         piece = pieces[entry["name"]]
         if tuple(piece.shape[-3:]) != tuple(s.stop - s.start for s in window):
             raise CheckpointError(
-                f"{entry['name']!r} 在块清单里的范围是 {entry['start']} 到 {entry['stop']}，"
-                f"数组内区 (ni, nj, nk) 却是 {piece.shape[-3:][::-1]}")
+                f"{entry['name']!r} covers {entry['start']} to {entry['stop']} in the block list, "
+                f"but the array interior (ni, nj, nk) is {piece.shape[-3:][::-1]}")
         out[lead + window] = piece
     return out
 
@@ -193,9 +198,9 @@ def restart_clock(meta) -> tuple[int, float]:
     """检查点 ``_meta`` 里的步号和时间。步号不是非负整数、时间不是有限数的报 ``CheckpointError``。"""
     step, t = meta.get("step"), meta.get("t")
     if isinstance(step, bool) or not isinstance(step, int) or step < 0:
-        raise CheckpointError("_meta 里的 step 不是非负整数")
+        raise CheckpointError("step in _meta is not a non-negative integer")
     if isinstance(t, bool) or not isinstance(t, (int, float)) or not np.isfinite(t):
-        raise CheckpointError("_meta 里的 t 不是有限数")
+        raise CheckpointError("t in _meta is not a finite number")
     return int(step), float(t)
 
 
@@ -228,8 +233,8 @@ def legacy_case_note(meta, case) -> str | None:
     mesh = meta.get("mesh")
     if (meta.get("case") == "plate" and case == "external_flow"
             and isinstance(mesh, dict) and mesh.get("format") == "cgns"):
-        return (f"检查点的算例名记的是 'plate'，这是 CGNS 这条路改名以前的写法，"
-                f"按 {case!r} 续算")
+        return (f"the checkpoint records the case name 'plate', the name the CGNS path had "
+                f"before it was renamed; restarting as {case!r}")
     return None
 
 
@@ -244,40 +249,45 @@ def check_mesh(meta, case, zones, blocks=None) -> tuple[list, list]:
     problems, unchecked = [], []
     if "case" in meta:
         if meta["case"] != case and legacy_case_note(meta, case) is None:
-            problems.append(f"算例名不同：检查点是 {meta['case']!r}，这一次是 {case!r}")
+            problems.append(f"case name differs: the checkpoint has {meta['case']!r}, "
+                            f"this run has {case!r}")
     else:
-        unchecked.append("算例名")
+        unchecked.append("case name")
     if blocks is not None:
         found_names = [entry.get("name") for entry in blocks]
         found_sizes = [entry.get("size") for entry in blocks]
         if found_names != [zone for zone, _ in zones]:
-            problems.append(f"块的名字不同：检查点是 {found_names}，"
-                            f"这一次是 {[zone for zone, _ in zones]}")
+            problems.append(f"block names differ: the checkpoint has {found_names}, "
+                            f"this run has {[zone for zone, _ in zones]}")
         if found_sizes != [list(size) for _, size in zones]:
-            problems.append(f"块的尺寸不同：检查点是 {found_sizes}，"
-                            f"这一次是 {[list(size) for _, size in zones]}")
+            problems.append(f"block sizes differ: the checkpoint has {found_sizes}, "
+                            f"this run has {[list(size) for _, size in zones]}")
         return problems, unchecked
     zone, size = zones[0]
     mesh = meta.get("mesh")
     if isinstance(mesh, dict) and isinstance(mesh.get("size"), list):
         if mesh["size"] != list(size):
-            problems.append(f"网格尺寸不同：检查点是 {mesh['size']}，这一次是 {list(size)}")
+            problems.append(f"mesh size differs: the checkpoint has {mesh['size']}, "
+                            f"this run has {list(size)}")
         if mesh.get("format") != ("builtin" if zone is None else "cgns"):
-            problems.append(f"网格格式不同：检查点是 {mesh.get('format')!r}，"
-                             f"这一次是 {'builtin' if zone is None else 'cgns'}")
+            problems.append(f"mesh format differs: the checkpoint has {mesh.get('format')!r}, "
+                             f"this run has {'builtin' if zone is None else 'cgns'}")
         name = mesh.get("zone")
         if zone is not None:
             if name:
                 if name != zone:
-                    problems.append(f"zone 的名字不同：检查点是 {name!r}，这一次是 {zone!r}")
+                    problems.append(f"zone name differs: the checkpoint has {name!r}, this run has "
+                                    f"{zone!r}")
             else:
-                unchecked.append("zone 的名字")
+                unchecked.append("zone names")
     elif "N" in meta:
         if meta["N"] != size[0]:
-            problems.append(f"网格尺寸不同：检查点的 N={meta['N']}，这一次的 ni={size[0]}")
-        unchecked.append("zone 的名字和另外两维的尺寸" if zone is not None else "另外两维的尺寸")
+            problems.append(f"mesh size differs: the checkpoint has N={meta['N']}, "
+                            f"this run has ni={size[0]}")
+        unchecked.append("zone names and the other two dimensions" if zone is not None
+                         else "the other two dimensions")
     else:
-        unchecked.append("网格尺寸")
+        unchecked.append("mesh size")
     return problems, unchecked
 
 

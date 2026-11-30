@@ -42,7 +42,7 @@ def test_pad_coords_nonperiodic_extrapolates():
     assert per[0, 0, 0] == pytest.approx(9.0)
 
 
-@pytest.mark.skipif(not MESH.exists(), reason="缺少 testcgnstest.cgns")
+@pytest.mark.skipif(not MESH.exists(), reason="testcgnstest.cgns missing")
 def test_viscous_sin_goldstandard_interior_exact():
     """u=0.1·sin(y)（T=1 恒定）过粘性算子：内区精确等于 −μk²A·sin(ky)。"""
     zone = mesh_cgns.read_cgns_zone(str(MESH))

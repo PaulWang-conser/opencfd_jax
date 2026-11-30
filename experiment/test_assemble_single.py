@@ -38,7 +38,7 @@ from Grid.make_cgns_fixture import ConnSpec, ZoneSpec, build_multizone  # noqa: 
 from Grid.split_cgns import DEFAULT_SRC, preset_blocks, split_zone  # noqa: E402
 
 JISEN = REPO / "Grid" / "Multi" / "Multiblock.cgns"
-needs_mesh = pytest.mark.skipif(not JISEN.exists(), reason="jisen 的多块网格不在")
+needs_mesh = pytest.mark.skipif(not JISEN.exists(), reason="jisen's multi-block mesh is not present")
 OUTPUTS = ["Multiblock-single.cgns", "Multiblock.cgns", "Multiblock.json"]
 # 手算的各块范围，按 zone 在文件里的顺序：i 向依次是 32、91、104、76 个顶点，三道切口
 # 各共用一层，32 + 91 + 104 + 76 − 3 = 300；中间一环在 j=42 切开，共用的那一层是 j=42
@@ -148,7 +148,7 @@ def test_blocks_that_do_not_touch_cannot_be_assembled(tmp_path):
     mesh = tmp_path / "apart.cgns"
     build_multizone(mesh, [_spec("a", _slab(0, 8, 0, 8), EVERYWHERE),
                            _spec("b", _slab(20, 28, 0, 8), EVERYWHERE)])
-    with pytest.raises(ValueError, match="没有接口.*'b'"):
+    with pytest.raises(ValueError, match="no interface to the remaining blocks.*'b'"):
         assemble(mesh_cgns.read_cgns_zones(mesh))
 
 
@@ -173,7 +173,7 @@ def test_a_layout_with_a_hole_cannot_be_assembled(tmp_path):
                ("k-", K_MINUS), ("k+", K_PLUS)],
               (cut_back,))])
     # 缺的是右上角：i、j 向各 7 个面元，k 向 7 层，共 343 个
-    with pytest.raises(ValueError, match="有 343 个面元不属于任何块"):
+    with pytest.raises(ValueError, match="343 face cells that belong to no block"):
         assemble(mesh_cgns.read_cgns_zones(mesh))
 
 
@@ -182,7 +182,7 @@ def test_shared_vertices_with_different_copies_cannot_be_assembled():
     moved = {key: np.array(zones[1].coords[key]) for key in COORD_KEYS}
     moved["Ayy"][..., 0] += 1e-9                # 第二块的第一层与第一块共享：挪一点点
     zones[1] = replace(zones[1], coords=moved)
-    with pytest.raises(ValueError, match="逐位相同"):
+    with pytest.raises(ValueError, match="bitwise identical"):
         assemble(zones)
 
 
@@ -206,7 +206,7 @@ def test_internal_physical_faces_are_refused(tmp_path):
         out.append(ZoneSpec(spec.name, spec.coords, tuple(bcs), conns))
     mesh = tmp_path / "baffle.cgns"
     build_multizone(mesh, out)
-    with pytest.raises(ValueError, match="在整块的内部，却不是普通切口"):
+    with pytest.raises(ValueError, match="inside the whole block but are not plain cuts"):
         assemble(mesh_cgns.read_cgns_zones(mesh))
 
 
@@ -222,6 +222,6 @@ def test_outputs_go_only_to_the_work_directory(tmp_path):
     assert [p.name for p in mine.iterdir()] == ["Multiblock.cgns"]
     assert sorted(p.name for p in work.iterdir()) == OUTPUTS
     assert (work / "Multiblock.cgns").read_bytes() == mesh.read_bytes()      # 副本原样
-    with pytest.raises(ValueError, match="不能是网格自己所在的目录"):
+    with pytest.raises(ValueError, match="must not be the directory holding the mesh"):
         write_assembled(mesh, mine)
     assert [p.name for p in mine.iterdir()] == ["Multiblock.cgns"]

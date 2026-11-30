@@ -154,7 +154,7 @@ def face_halo_mode(face):
     mode = face.params.get("halo") or halo_mode(face.kind)
     if mode not in (HALO_PERIODIC, HALO_COPY, HALO_KEEP, HALO_ZERO):
         raise ValueError(
-            f"{face.side} 的 halo={mode!r}；可选 periodic/copy/keep/zero")
+            f"{face.side}: halo={mode!r}; allowed values are periodic/copy/keep/zero")
     return mode
 
 
@@ -185,11 +185,11 @@ def _farfield_layer(f, farfield):
     ``build_execution`` 在 JIT 之前校验，这里不把 Python 校验带进 trace。
     """
     if farfield is None:
-        raise ValueError("FARFIELD 边界需要 case['farfield'] 来流状态")
+        raise ValueError("FARFIELD boundary needs the case['farfield'] free stream state")
     value = jnp.asarray(farfield, dtype=f.dtype)
     if value.shape != (NVARS,):
         raise ValueError(
-            f"farfield 形状必须是 ({NVARS},)，得到 {value.shape}")
+            f"farfield shape must be ({NVARS},), got {value.shape}")
     return value.reshape((NVARS,) + (1,) * (f.ndim - 1))
 
 
@@ -276,7 +276,7 @@ def _mirror_wall_halos(f, side, nj):
     if side == "j+":
         mir = f[:, :, nj + LAP - 2:nj + LAP - 6:-1, :]
         return f.at[:, :, nj + LAP:nj + 2 * LAP, :].set(mir * sign)
-    raise ValueError(f"通用 WALL 不支持 {side}（仅 j-/j+）")
+    raise ValueError(f"generic WALL does not support {side} (only j-/j+)")
 
 
 def fill_wall_j(f, nj):
@@ -472,7 +472,7 @@ def _write_wall_point(cons, face, grid, phys):
     由 :func:`fill_faces` 的镜像/清零负责。
     """
     if face.axis != 1:
-        raise ValueError("通用 WALL 只支持计算 j 方向（axis=1）")
+        raise ValueError("generic WALL only supports the computational j direction (axis=1)")
     tw = _as_float(face.params.get("Tw", 1.0), "wall.Tw")
     nj = grid_extent(grid, 1)
     full_k, _, full_i = _face_lateral(face, grid)
@@ -612,10 +612,10 @@ def fill_ev_axis(f, axis, bc, nxi, is_ev=False):
         return fill_halos_i(f, bc, nxi)
     if axis == 1:
         if bc == WALL:
-            assert is_ev, "cons-level wall fill 应走 fill_wall_j（var 镜像）"
+            assert is_ev, "cons-level wall fill should go through fill_wall_j (var mirroring)"
             return fill_ev_wall_j(f, nxi, EV_WALL_SIGNS[axis])
         if bc == PLATE:
-            assert is_ev, "cons-level plate fill 由 plate.apply 写入"
+            assert is_ev, "cons-level plate fill is written by plate.apply"
             return fill_ev_plate_j(f, nxi, EV_WALL_SIGNS[axis])
         return fill_halos_j(f, bc, nxi)
     return fill_halos_k(f, bc, nxi)
@@ -630,7 +630,7 @@ def _mirror_ev_wall_halos(f, side, n, signs):
     if side == "j+":
         mir = f[:, :, n + LAP - 2:n + LAP - 6:-1, :]
         return f.at[:, :, n + LAP:n + 2 * LAP, :].set(mir * sign)
-    raise ValueError(f"通用 WALL 的 Ev 不支持 {side}（仅 j-/j+）")
+    raise ValueError(f"generic WALL Ev does not support {side} (only j-/j+)")
 
 
 def _fill_ev_face(f, face, grid, signs=None):
@@ -736,9 +736,9 @@ def _as_float(value, name):
     try:
         out = float(value)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} 必须是浮点数，得到 {value!r}") from exc
+        raise ValueError(f"{name} must be a float, got {value!r}") from exc
     if not (out == out and abs(out) != float("inf")):
-        raise ValueError(f"{name} 含非有限值: {out}")
+        raise ValueError(f"{name} contains a non-finite value: {out}")
     return out
 
 
@@ -747,7 +747,7 @@ def _farfield_state(case):
     raw = case.get("farfield")
     if raw is None:
         raise ValueError(
-            "通用 FARFIELD 需要 case['farfield']（5 分量守恒量）")
+            "generic FARFIELD needs case['farfield'] (5-component conservative variables)")
     return _check_farfield(raw)
 
 
@@ -759,11 +759,11 @@ def _check_farfield(raw):
     """
     state = jnp.asarray(raw)
     if state.shape != (NVARS,):
-        raise ValueError(f"case['farfield'] 形状必须是 ({NVARS},)，得到 {state.shape}")
+        raise ValueError(f"case['farfield'] shape must be ({NVARS},), got {state.shape}")
     if not bool(jnp.all(jnp.isfinite(state))):
-        raise ValueError(f"case['farfield'] 含 NaN/inf: {state}")
+        raise ValueError(f"case['farfield'] contains NaN/inf: {state}")
     if float(state[0]) <= 0.0:
-        raise ValueError(f"case['farfield'] 的密度必须为正，得到 {float(state[0])}")
+        raise ValueError(f"case['farfield'] density must be positive, got {float(state[0])}")
     return state
 
 
@@ -771,7 +771,8 @@ def _face_map(desc):
     """把描述里的六侧转成 side -> FaceBoundary 的映射。"""
     faces = tuple(getattr(desc, "faces", ()))
     if len(faces) != 6 or tuple(f.side for f in faces) != SIX_SIDES:
-        raise ValueError(f"边界描述必须按 {SIX_SIDES} 顺序包含六侧")
+        raise ValueError(f"the boundary description must contain the six sides in the order "
+                         f"{SIX_SIDES}")
     return {f.side: f for f in faces}
 
 
@@ -780,8 +781,8 @@ def _require_callback(case, label):
     callback = case.get("bc_apply")
     if not callable(callback):
         raise ValueError(
-            f"{label} 需要可调用的 case['bc_apply'] 回调；"
-            f"得到 {callback!r}")
+            f"{label} needs a callable case['bc_apply'] callback; "
+            f"got {callback!r}")
     return callback
 
 
@@ -794,15 +795,15 @@ def validate_special_sides(faces, bcs):
     """
     if len(faces) != 6 or tuple(f.side for f in faces) != SIX_SIDES:
         raise ValueError(
-            f"special_boundary.faces 必须按 {SIX_SIDES} 顺序给出六侧")
+            f"special_boundary.faces must give the six sides in the order {SIX_SIDES}")
     for axis, bc in enumerate(bcs):
         axis_faces = [f for f in faces if f.axis == axis]
         callback_faces = [f for f in axis_faces
                           if f.executor in ("callback", "callback+halo")]
         if callback_faces and bc not in (INFLOW, PLATE):
             raise ValueError(
-                f"special_boundary axis={axis} 有回调面，轴级 bcs 必须是 "
-                f"INFLOW/PLATE（no-op 占位），得到 {bc!r}")
+                f"special_boundary axis={axis} has callback faces, the axis-level bcs must be "
+                f"INFLOW/PLATE (no-op placeholders), got {bc!r}")
         if not callback_faces and bc not in (PERIODIC, OUTFLOW, NONREFLECTING,
                                              FARFIELD, WALL, INFLOW):
             # WALL 无回调面是合法组合（通用 WALL 的状态鬼层由 fill_faces 清零、
@@ -811,13 +812,14 @@ def validate_special_sides(faces, bcs):
             # （executor=halo，轴级代表值取低侧的 inflow），脚本回调在常规处理之后
             # 调用，两者共存——2026-11-29 放开（第 4 轮审查必须改 5）
             raise ValueError(
-                f"special_boundary axis={axis} 没有回调面，轴级 bcs 只能是 "
-                f"PERIODIC/OUTFLOW/NONREFLECTING/FARFIELD/WALL/INFLOW，得到 {bc!r}")
+                f"special_boundary axis={axis} has no callback faces, the axis-level bcs can only "
+                f"be "
+                f"PERIODIC/OUTFLOW/NONREFLECTING/FARFIELD/WALL/INFLOW, got {bc!r}")
         if bc == WALL and axis != 1:
-            raise ValueError("special_boundary 的 WALL 只支持计算 j 方向")
+            raise ValueError("special_boundary WALL only supports the computational j direction")
     for face in faces:
         if face.kind == WALL and face.axis != 1:
-            raise ValueError("special_boundary 的 WALL 只支持计算 j 方向")
+            raise ValueError("special_boundary WALL only supports the computational j direction")
     return faces
 
 
@@ -837,12 +839,13 @@ def _check_faces(faces, kinds, executors, label):
         face = faces[side]
         if face.kind != expected[side]:
             raise ValueError(
-                f"{label} 的 {side} 描述是 {face.kind!r}，但执行配置要求 "
+                f"{label} {side} is described as {face.kind!r}, but the execution configuration "
+                f"requires "
                 f"{expected[side]!r}")
         if face.executor != exec_expected[side]:
             raise ValueError(
-                f"{label} 的 {side} 执行来源是 {face.executor!r}，但要求 "
-                f"{exec_expected[side]!r}")
+                f"{label} {side} executor is {face.executor!r}, but "
+                f"{exec_expected[side]!r} is required")
 
 
 def _check_generic_faces(faces) -> None:
@@ -850,14 +853,15 @@ def _check_generic_faces(faces) -> None:
     for face in faces:
         if face.executor != "halo":
             raise ValueError(
-                f"通用边界 {face.side} 的执行来源必须是 halo，"
-                f"得到 {face.executor!r}")
+                f"generic boundary {face.side} must have executor halo, "
+                f"got {face.executor!r}")
         if face.kind not in GENERIC_KINDS:
             raise ValueError(
-                f"通用边界不支持 {face.side}={face.kind!r}")
+                f"generic boundary does not support {face.side}={face.kind!r}")
         if face.kind == WALL and face.axis != 1:
             raise ValueError(
-                f"通用 WALL 只支持计算 j 方向（axis=1），得到 axis={face.axis}")
+                f"generic WALL only supports the computational j direction (axis=1), got "
+                f"axis={face.axis}")
 
 
 def build_execution(case: MappingABC, desc=None) -> BoundaryExecution:
@@ -868,18 +872,19 @@ def build_execution(case: MappingABC, desc=None) -> BoundaryExecution:
     “固定六侧与 bcs 矛盾”都在这里报错，绝不猜一个能跑的组合。
     """
     if not isinstance(case, MappingABC):
-        raise ValueError("case 必须是映射")
+        raise ValueError("case must be a mapping")
     if desc is None:
         from .mesh_data import from_case
         desc = from_case(case)
     bcs = tuple(getattr(desc, "bcs", ()))
     if len(bcs) != 3:
-        raise ValueError(f"边界执行配置需要三个轴级 bcs，得到 {bcs}")
+        raise ValueError(f"the boundary execution configuration needs three axis-level bcs, got "
+                         f"{bcs}")
     # case 可能在描述构造后被原地修改；两份轴级 bcs 必须仍是同一份决策。
     if "bcs" in case and tuple(case["bcs"]) != bcs:
         raise ValueError(
-            f"case['bcs']={tuple(case['bcs'])} 与已构造描述的 bcs={bcs} 不一致；"
-            "请在修改 bcs 后重新构造描述")
+            f"case['bcs']={tuple(case['bcs'])} does not match the bcs={bcs} of the constructed "
+            "description; rebuild the description after changing bcs")
 
     phys = case.get("params")
     faces = _face_map(desc)
@@ -894,14 +899,15 @@ def build_execution(case: MappingABC, desc=None) -> BoundaryExecution:
     has_special = case.get("special_boundary") is not None
     if sum(x is not None for x in (case.get("plate"), case.get("channel_bc"),
                                    case.get("special_boundary"))) > 1:
-        raise ValueError("case 同时带多种特殊边界标记，无法确定执行策略")
+        raise ValueError("case carries more than one special boundary marker at the same time, the "
+                         "execution policy cannot be determined")
 
     if has_channel:
-        callback = _require_callback(case, "channel 特殊边界")
+        callback = _require_callback(case, "channel special boundary")
         if bcs != (PERIODIC, WALL, PERIODIC):
             raise ValueError(
-                f"channel 的固定六侧要求 bcs=(periodic, wall, periodic)，"
-                f"得到 {bcs}；不能把周期轴改成其他边界")
+                f"the fixed six sides of channel require bcs=(periodic, wall, periodic), "
+                f"got {bcs}; a periodic axis cannot be changed to another boundary")
         _check_faces(
             faces,
             (PERIODIC, PERIODIC, WALL, WALL, PERIODIC, PERIODIC),
@@ -910,28 +916,29 @@ def build_execution(case: MappingABC, desc=None) -> BoundaryExecution:
         channel_bc = case["channel_bc"]
         for attr in ("Tw_bottom", "Tw_top"):
             if not hasattr(channel_bc, attr):
-                raise ValueError(f"channel_bc 缺少 {attr}")
+                raise ValueError(f"channel_bc is missing {attr}")
             _as_float(getattr(channel_bc, attr), f"channel_bc.{attr}")
         for side in ("j-", "j+"):
             face = faces[side]
             if face.thermal not in ("isothermal", "adiabatic"):
-                raise ValueError(f"channel {side} 缺少热条件描述")
+                raise ValueError(f"channel {side} is missing the thermal condition description")
             if "Tw" not in face.params:
-                raise ValueError(f"channel {side} 缺少 Tw 参数")
+                raise ValueError(f"channel {side} is missing the Tw parameter")
             tw = _as_float(getattr(channel_bc, "Tw_bottom" if side == "j-" else "Tw_top"),
                            f"channel_bc.{side}.Tw")
             if face.params["Tw"] != tw or face.thermal != ("isothermal" if tw > 0 else "adiabatic"):
-                raise ValueError(f"channel {side} 的 Tw 壁温与描述不一致；请重新构造描述")
+                raise ValueError(f"channel {side} Tw wall temperature does not match the "
+                                 f"description; rebuild the description")
         return BoundaryExecution("channel", bcs, callback, face_tuple,
                                  channel_bc=channel_bc, grid=desc.grid,
                                  band=band, inflow=inflow, phys=phys)
 
     if has_plate:
-        callback = _require_callback(case, "plate 特殊边界")
+        callback = _require_callback(case, "plate special boundary")
         if bcs != (INFLOW, PLATE, PERIODIC):
             raise ValueError(
-                f"plate 的固定六侧要求 bcs=(inflow, plate, periodic)，"
-                f"得到 {bcs}；入口/壁面/顶部不能换成通用轴级边界")
+                f"the fixed six sides of plate require bcs=(inflow, plate, periodic), "
+                f"got {bcs}; inflow/wall/top cannot be replaced by generic axis-level boundaries")
         _check_faces(
             faces,
             (INFLOW, OUTFLOW, WALL, FARFIELD, PERIODIC, PERIODIC),
@@ -939,11 +946,11 @@ def build_execution(case: MappingABC, desc=None) -> BoundaryExecution:
             "plate")
         plate_marker = case["plate"]
         if not isinstance(plate_marker, MappingABC):
-            raise ValueError("case['plate'] 必须是映射")
+            raise ValueError("case['plate'] must be a mapping")
         for side in ("j-", "j+"):
             face = faces[side]
             if side == "j-" and face.thermal != "isothermal":
-                raise ValueError("plate j- 必须描述为等温壁")
+                raise ValueError("plate j- must be described as an isothermal wall")
         needs_farfield = any(f.kind == FARFIELD for f in faces.values())
         farfield = _farfield_state(case) if needs_farfield else None
         return BoundaryExecution("plate", bcs, callback, face_tuple,
@@ -952,10 +959,10 @@ def build_execution(case: MappingABC, desc=None) -> BoundaryExecution:
                                  phys=phys)
 
     if has_special:
-        callback = _require_callback(case, "special_boundary 特殊边界")
+        callback = _require_callback(case, "special_boundary")
         special = case["special_boundary"]
         if not isinstance(getattr(special, "name", None), str):
-            raise ValueError("special_boundary 需要字符串 name")
+            raise ValueError("special_boundary needs a string name")
         marker_faces = tuple(getattr(special, "faces", ()))
         if not marker_faces:
             # faces 可选：缺省继承按算例派生的六侧描述（2026-11-23 ⑥ 入口；
@@ -963,7 +970,8 @@ def build_execution(case: MappingABC, desc=None) -> BoundaryExecution:
             marker_faces = tuple(faces.values())
         validate_special_sides(marker_faces, bcs)
         if marker_faces != tuple(faces.values()):
-            raise ValueError("special_boundary.faces 与已构造的六侧描述不一致")
+            raise ValueError("special_boundary.faces does not match the constructed six-side "
+                             "description")
         mixed_outflow = tuple(f for f in marker_faces if f.executor == "halo" and
                               bcs[f.axis] in (INFLOW, PLATE)
                               and f.kind in (OUTFLOW, NONREFLECTING))
@@ -976,8 +984,9 @@ def build_execution(case: MappingABC, desc=None) -> BoundaryExecution:
 
     if callback is not None:
         raise ValueError(
-            "case 提供了 bc_apply，但没有 channel_bc / plate 特殊边界标记；"
-            "未知特殊边界必须在 case 侧显式选择并补六侧描述")
+            "case provides bc_apply but has no channel_bc / plate special boundary marker; "
+            "an unknown special boundary must be chosen explicitly on the case side and its "
+            "six-side description completed")
     _check_generic_faces(faces.values())
     needs_farfield = any(f.kind == FARFIELD for f in faces.values())
     farfield = _farfield_state(case) if needs_farfield else None
@@ -1000,13 +1009,14 @@ def build_block_execution(grid, faces, inflow, farfield, phys) -> BoundaryExecut
     faces = tuple(faces)
     sides = [face.side for face in faces]
     if sides != [side for side in SIX_SIDES if side in sides]:
-        raise ValueError(f"块的 faces 必须按 {SIX_SIDES} 的顺序给出子集，得到 {sides}")
+        raise ValueError(f"the block's faces must give a subset in the order of {SIX_SIDES}, got "
+                         f"{sides}")
     _check_generic_faces(faces)
     if any(face.kind == FARFIELD for face in faces):
         _check_farfield(farfield)
     if inflow is None and farfield is None and any(
             face.kind == INFLOW for face in faces):
-        raise ValueError("块的 INFLOW 面需要入口状态或远场状态")
+        raise ValueError("the block's INFLOW face needs an inflow state or a farfield state")
     bcs = tuple(next((face.kind for face in faces if face.side == SIDES[2 * axis]),
                      OUTFLOW) for axis in range(3))
     return BoundaryExecution("generic", bcs, None, faces, grid=grid,

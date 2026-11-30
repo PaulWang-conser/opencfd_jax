@@ -36,7 +36,7 @@ from step6_support import two_blocks  # noqa: E402
 
 DT = 1e-4
 T3_BLOCKS = ["blk-left", "blk-rlo", "blk-rhi"]
-pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
+pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="source mesh missing")
 
 
 _same = support.same_bits
@@ -229,12 +229,12 @@ def test_sidecar_that_cannot_be_read_is_an_error(tmp_path):
                  '{"global_vertices": [100000000000000000000, 7, 7]}',   # 超出 32 位下标范围
                  '{"global_vertices": [1e308, 7, 7]}'):     # 同样超出下标范围的小数
         side.write_text(text, encoding="utf-8")
-        with pytest.raises(SetupError, match="旁记"):
+        with pytest.raises(SetupError, match="sidecar"):
             multiblock._global_sizes(mesh)
     # 不是 UTF-8 的字节：哪个平台上 read_text 都读不出来。原先用嵌套 3000 层的 JSON
     # 让解码器自己出错，Linux 上的解码器扛得住那个深度
     side.write_bytes(b'{"global_vertices": [8, 7, "\xff"]}')
-    with pytest.raises(SetupError, match="旁记"):
+    with pytest.raises(SetupError, match="sidecar"):
         multiblock._global_sizes(mesh)
 
 
@@ -245,7 +245,7 @@ def test_center_block_skips_prepare_and_matches_a_farfield_single_block():
     kernels = multiblock.compile_blocks(built, (576.0, 576.0, 576.0))   # 25×25×25 的等价单块
     center = kernels.names.index("blk-i1j1k1")
     assert kernels.prepare[center] is None and built.blocks[center].faces == ()
-    # 等价单块走正式入口：support.box_single() 写的 25×25×25 立方体，六个面全是 BCFarfield
+    # 等价单块走正式入口：support.box_single() 写的 25×25×25 长方体，六个面全是 BCFarfield
     state = support.box_reference()
     domain = tuple(float(np.max(value)) for value in state.desc.coords.values())
     start = support.with_field(
@@ -269,7 +269,7 @@ def test_main_run_chooses_the_path_by_zone_count(tmp_path):
     # 显式选了 zone 就走原路径；这一块带着跨块的连接，原路径照旧拒绝它
     args = _args("x2", out_dir=str(tmp_path / "one"), end_time=DT, end_step=1,
                  cgns_zone="blk-i0j0k0", flux_scale=None)
-    with pytest.raises(SetupError, match="只支持同块自连接"):
+    with pytest.raises(SetupError, match="only same-block self-connection periodicity is supported"):
         main.run(args)
     assert not (tmp_path / "one").exists() or not list((tmp_path / "one").iterdir())
 

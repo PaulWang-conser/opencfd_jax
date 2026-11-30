@@ -64,7 +64,7 @@ def build_fixture(path: Path, ni: int = 16, nj: int = 16, nk: int = 8) -> None:
     """写一个 i/k 周期、j 双壁的均匀长方体 CGNS。"""
     for name, value in (("ni", ni), ("nj", nj), ("nk", nk)):
         if value < 2:
-            raise ValueError(f"{name} 必须 >= 2，得到 {value}")
+            raise ValueError(f"{name} must be >= 2, got {value}")
     path.parent.mkdir(parents=True, exist_ok=True)
     dx = 2.0 * math.pi / ni
     dy = 1.0 / nj

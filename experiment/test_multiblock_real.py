@@ -47,7 +47,7 @@ import test_step6_acceptance as acceptance  # noqa: E402
 from Grid.assemble_single import write_assembled  # noqa: E402
 
 JISEN = REPO / "Grid" / "Multi" / "Multiblock.cgns"
-pytestmark = pytest.mark.skipif(not JISEN.exists(), reason="jisen 的多块网格不在")
+pytestmark = pytest.mark.skipif(not JISEN.exists(), reason="jisen's multi-block mesh is not present")
 ZONES = [("blk-4", (76, 50, 50)), ("blk-5", (104, 50, 50)), ("blk-7", (32, 50, 50)),
          ("blk-6-split-1", (91, 43, 50)), ("blk-6-split-2", (91, 8, 50))]    # 文件里的顺序
 SIZE = (300, 50, 50)                       # 等价整块的顶点数 (Ni, Nj, Nk)
@@ -97,7 +97,7 @@ def test_the_mesh_is_read_and_assembled(tmp_path, assembled, capsys):
     args = _args(tmp_path, assembled.copy, "none", **{"numerics.flux_scale": list(SCALE)})
     built = multiblock.build_blocks(multiblock.enter(args).topology, args, SIZE)
     assert [(block.name, (block.grid.ni, block.grid.nj, block.grid.nk)) for block in built.blocks] == ZONES
-    assert "接口对 6 个" in capsys.readouterr().out
+    assert "6 interface pair(s)" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("viscous, order", RUNS[:2], ids=RUN_NAMES[:2])

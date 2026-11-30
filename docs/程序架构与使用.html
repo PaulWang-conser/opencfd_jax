@@ -57,7 +57,7 @@
 <header>
   <h1>OpenCFD-JAX：程序架构与使用</h1>
   <p>把 OpenCFD-SCU（CUDA）移植到 JAX 的可压缩流动求解器。用法只有一条主线：写一个 Python 脚本，<code>import oj</code>，把配置写在脚本里，要改边界就写一个边界函数，算完把流场拿回来。</p>
-  <p class="meta">分支 feat/step2-boundary，基于提交 <code>4d90a26</code> 之后的未提交改动 · 2026-11-29</p>
+  <p class="meta">分支 feat/step2-boundary，对应 <code>ed70285</code> 及其后的提交 · 2026-11-30</p>
 </header>
 
 <div class="wrap">
@@ -154,8 +154,8 @@ done: t=0.0001, steps=1, wall=4.14s
 
 <h3>配置写错了</h3>
 <p>不退出，抛 <code>ConfigError</code>（配置阶段）或 <code>SetupError</code>（初始化阶段），消息就是命令行写的那一行去掉开头的类别。例如 <code>aoa</code> 给了字符串：</p>
-<pre><code>ConfigError: boundary_aoa（JSON boundary.aoa）：boundary.aoa 需要数值，得到 str（JSON 给的）</code></pre>
-<p>消息里"boundary_aoa"是参数名，"JSON boundary.aoa"是键的位置，字典里照这个路径找就行。</p>
+<pre><code>ConfigError: boundary_aoa (JSON boundary.aoa): boundary.aoa needs a number, got str (from JSON)</code></pre>
+<p>意思是：<code>boundary_aoa</code> 是参数名，<code>JSON boundary.aoa</code> 是键的位置（字典里照这个路径找），<code>needs a number, got str</code> 说原因，<code>(from JSON)</code> 说这个值是配置里给的。</p>
 </section>
 
 <section id="boundary">
@@ -231,7 +231,7 @@ def wall_jet(q, info):
 <ul>
   <li>签名固定 <code>boundary(q, info)</code>，返回同样形状的数组。里面只能做数组运算，不能读写文件、不能按数值分支：它被编译进右端项。</li>
   <li>每个子步的常规边界处理之后调用。常规处理该写的都写完了，它只改它要改的。整步结束以后程序还会做一次准备，所以交出来的流场里，边界点上留的就是函数最后写的值。</li>
-  <li>多块里每个块各调用一次，<code>info</code> 按块给；没有物理面的块不调用。</li>
+  <li>整步结束以后还有一次末态准备，那次也调用。多块里每次准备每个块各调用一次，<code>info</code> 按块给；没有物理面的块不调用。</li>
   <li>同一次运行里不能再用配置里的特殊边界脚本（第 6 节）。</li>
   <li>现在不带时间。以后加在 <code>info.t</code> 上，不用改写好的函数。</li>
 </ul>
@@ -350,7 +350,7 @@ blk-5 (5, 50, 50, 104)
 blk-7 (5, 50, 50, 32)
 blk-6-split-1 (5, 50, 43, 91)
 blk-6-split-2 (5, 50, 8, 91)</code></pre>
-<p>每块都只有内区；相邻两块共用的那一层顶点各有一份，两份在阈值内一致（不逐位相同，差在 1e-16 量级）。要把它们拼回整块，用 <code>opencfd_jax.src.io.assemble(旁记, 各块流场)</code>。边界函数照第 2 节写，交给 <code>run</code> 或 <code>steps</code> 就行，每块各调用一次。</p>
+<p>每块都只有内区；相邻两块共用的那一层顶点各有一份，两份在阈值内一致（不逐位相同，差在 1e-16 量级）。要把它们拼回整块，用 <code>opencfd_jax.src.io.assemble(旁记, 各块流场)</code>。边界函数照第 2 节写，交给 <code>run</code> 或 <code>steps</code> 就行，每次准备每块各调用一次（整步结束以后还有一次末态准备）。</p>
 <p>这张网格的入口是 <code>BCFarfield</code>，所以不写 <code>inflow_profile</code>。网格里有 <code>BCInflow</code> 面时才写，行数是整块 j 方向的点数。</p>
 
 <h3>参考尺度怎么取</h3>
@@ -467,10 +467,10 @@ def build_special_boundary(case):
 <table>
 <tr><th style="width:22%">类别</th><th style="width:34%">长什么样</th><th>什么时候</th></tr>
 <tr><td>命令行解析不了</td><td>argparse 的用法说明</td><td>不认识的选项、缺值。只有命令行有，库不经过这一步。</td></tr>
-<tr><td>配置错误 / 初始化错误</td><td>命令行只往 stderr 写一行，退出码 2：<br><code>配置错误：&lt;出处&gt;：&lt;原因&gt;（JSON 给的）</code><br>库抛 <code>ConfigError</code>、<code>SetupError</code>，消息一字不差</td><td>配置字段不对、文件不存在、网格没通过校验、多块不放行、续算的检查点对不上。</td></tr>
-<tr><td>运行期错误</td><td>带 traceback：<br><code>运行期错误（时间推进）：case=… step=… 原始异常=…</code></td><td>进入计算以后：装配右端项、预热、推进、存盘。库和命令行一样，抛 <code>RuntimeExecutionError</code>。</td></tr>
+<tr><td>配置错误 / 初始化错误</td><td>命令行只往 stderr 写一行，退出码 2，消息是英文：<br><code>config error: &lt;出处&gt;: &lt;原因&gt; (from JSON)</code><br><code>init error: &lt;出处&gt;: &lt;原因&gt;</code><br>库抛 <code>ConfigError</code>、<code>SetupError</code>，消息一字不差</td><td>配置字段不对、文件不存在、网格没通过校验、多块不放行、续算的检查点对不上。</td></tr>
+<tr><td>运行期错误</td><td>带 traceback：<br><code>runtime error (time stepping): case=… step=… original exception=…</code></td><td>进入计算以后：装配右端项、预热、推进、存盘。库和命令行一样，抛 <code>RuntimeExecutionError</code>。</td></tr>
 </table>
-<p>"出处"写成 <code>参数名（命令行 --选项，JSON 键）</code>，原因后面注明这个值是命令行给的还是 JSON 给的。配置写成字典时，"JSON 键"就是字典里的路径，"JSON 给的"就是字典里给的。</p>
+<p>"出处"写成 <code>参数名 (CLI --选项, JSON 键)</code>，原因后面注明这个值是谁给的：<code>(from CLI)</code> 是命令行，<code>(from JSON)</code> 是配置。配置写成字典时，"JSON 键"就是字典里的路径，"from JSON"就是字典里给的。程序打印的文字（启动信息、诊断、报错、<code>--help</code> 的说明）都是英文，这样在任何控制台的编码下都不会出乱码；报错类别的意思是：<code>config error</code> 配置错误，<code>init error</code> 初始化错误，<code>runtime error</code> 运行期错误，括号里是出错的阶段（<code>building RHS</code> 装配右端项、<code>RHS warm-up</code> 预热、<code>time stepping</code> 时间推进、<code>saving checkpoint</code> 存盘）。</p>
 </section>
 
 <section id="concepts">
@@ -739,7 +739,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <section id="status">
 <h2>16 现状、限制与遗留</h2>
 <h3>现状</h3>
-<p>提交 <code>4d90a26</code> 在分支 <code>feat/step2-boundary</code> 上，没有推送。此后有三件事做完了、还没提交：跨块周期接缝全局拒绝，<code>oj.load</code> 接受配置字典，五块网格上的两条边界函数验收。全量测试的结果记在 <code>docs/plans/2026-11-28-001-multiblock-openup-plan.md</code> 的文末。</p>
+<p>分支 <code>feat/step2-boundary</code> 上最近两次提交：<code>ed70285</code>（跨块周期接缝全局拒绝、<code>oj.load</code> 接受配置字典、五块网格上的两条边界函数验收；sol 第 5 轮审查后修复），以及其后的一次（程序输出改英文，sol 复审的三条文档建议也在里面）。没有推送。每批改动的全量结果记在 <code>docs/plans/2026-11-28-001-multiblock-openup-plan.md</code> 的文末：最近一批 CPU 和 GPU 各 917 passed、3 skipped、1 xfailed。</p>
 
 <h3>多块的验收覆盖到哪</h3>
 <table>
@@ -759,6 +759,8 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
   <li><b>其余格式和 FP32 配粘性</b>，在多块上没逐一验。</li>
   <li><b><code>poiseuille</code> 配 CGNS 网格挂脚本</b>：能挂上，没验收。</li>
   <li><b><code>WENO7-SYMBO</code> 配 CGNS 度量</b>：既有的未完成项，ε 等没按尺度换算。</li>
+  <li><b>辅助脚本还打印中文。</b>程序输出改英文只做了求解器本体（<code>src/</code>）和网格工具（<code>Grid/</code>）；<code>experiment/</code> 下的对拍工具、<code>outputest/</code> 下的格式转换脚本是另一批，还没改。</li>
+  <li><b>FP32 的适应</b>：只切全局精度，没有为它做数值上的适应；sol 给了分档建议，做到哪一档待定。</li>
 </ol>
 </section>
 
@@ -774,7 +776,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <tr><td>整步</td><td>推进一个 dt，含三个 RK 子步。</td></tr>
 <tr><td>准备（prepare）</td><td>每个子步开头做的边界处理：写边界点、填鬼层、调回调。</td></tr>
 <tr><td>右端项</td><td>L(Q)，无粘加粘性加源项。RK 用它组合出下一步。</td></tr>
-<tr><td>边界函数</td><td>你写的 <code>boundary(q, info)</code>，在每个子步的常规边界处理之后调用。</td></tr>
+<tr><td>边界函数</td><td>你写的 <code>boundary(q, info)</code>，在每个子步的常规边界处理之后调用（整步结束以后还有一次末态准备）。</td></tr>
 <tr><td>边条</td><td>CGNS 文件里写在面上的边界类型，如 BCWall、BCFarfield。</td></tr>
 <tr><td>物理面</td><td>块上有边条的面，由本块自己写。</td></tr>
 <tr><td>接口面 / 切口</td><td>块与块相接的面。两侧是同一个物理点，两块各存一份；旁边的鬼胞靠交换。</td></tr>

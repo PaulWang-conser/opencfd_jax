@@ -144,7 +144,8 @@ def pad_coords(arr, periodic=(True, False, True), lengths=None):
     for index, (axis, per) in enumerate(zip((2, 1, 0), periodic)):
         n = out.shape[axis]
         if per and LAP >= n:
-            raise ValueError(f"周期轴 {axis} 长 {n} < LAP={LAP}，无法环绕填鬼胞")
+            raise ValueError(f"periodic axis {axis} has length {n} < LAP={LAP}, cannot wrap around "
+                             f"to fill ghost cells")
         if per:
             lo = np.take(out, np.arange(n - LAP, n), axis=axis)
             hi = np.take(out, np.arange(0, LAP), axis=axis)
@@ -202,9 +203,11 @@ def read_ocfd_mesh(path, ni, nj, nk):
     size = os.path.getsize(path)
     if size != nbytes:
         raise ValueError(
-            f"{path} 大小 {size} 与 ni,nj,nk=({ni},{nj},{nk}) 推出的 {nbytes} 不符"
-            f"（每面 {rec} 字节 = 2×int32 + {n}×float64）——in 文件的 GRID_3D 与"
-            f"网格文件不是同一套，或该目录的 Mesh.dat 是空文件（0 字节）")
+            f"{path} size {size} does not match ni,nj,nk=({ni},{nj},{nk}), which imply {nbytes} "
+            f"bytes"
+            f" ({rec} bytes per face = 2 x int32 + {n} x float64) - GRID_3D in the .in file and "
+            f"the mesh file are not from the same set, or Mesh.dat in this directory is an empty "
+            f"file (0 bytes)")
     buf = np.fromfile(path, dtype=np.uint8)
     out = {}
     for f, key in enumerate(("Axx", "Ayy", "Azz")):
@@ -212,7 +215,8 @@ def read_ocfd_mesh(path, ni, nj, nk):
         head = blk[:, :4].copy().view("<i4").ravel()
         tail = blk[:, 4 + payload:].copy().view("<i4").ravel()
         if not np.all(head == payload) or not np.all(tail == payload):
-            raise ValueError(f"{path} 记录标记不是 {payload}，不是原码网格格式")
+            raise ValueError(f"{path} record marker is not {payload}, not the original code mesh "
+                             f"format")
         arr = blk[:, 4:4 + payload].copy().view("<f8").reshape(nk, nj, ni)
         out[key] = arr
     return out
@@ -240,18 +244,19 @@ def read_ocfd_field(path, ni, nj, nk, nvars=5):
     nbytes = 20 + nvars * nk * rec
     if size != nbytes:
         raise ValueError(
-            f"{path} 大小 {size} 与 ni,nj,nk=({ni},{nj},{nk})、{nvars} 个场的"
-            f" {nbytes} 不符（每面 {rec} 字节 + 20 字节文件头）")
+            f"{path} size {size} does not match ni,nj,nk=({ni},{nj},{nk}) with {nvars} fields,"
+            f" which imply {nbytes} bytes ({rec} bytes per face + 20-byte file header)")
     buf = np.fromfile(path, dtype=np.uint8)
     head = buf[:20].copy().view("<i4")
     if head[0] != 12 or head[-1] != 12:
-        raise ValueError(f"{path} 文件头标记不是 12/12（不是原码场文件）")
+        raise ValueError(f"{path} file header marker is not 12/12 (not an original code field "
+                         f"file)")
     out = []
     for f in range(nvars):
         blk = buf[20 + f * nk * rec:20 + (f + 1) * nk * rec].reshape(nk, rec)
         marks = blk[:, :4].copy().view("<i4").ravel()
         if not np.all(marks == payload):
-            raise ValueError(f"{path} 第 {f} 个场的记录标记不是 {payload}")
+            raise ValueError(f"{path} record marker of field {f} is not {payload}")
         out.append(blk[:, 4:4 + payload].copy().view("<f8").reshape(nk, nj, ni))
     return out
 

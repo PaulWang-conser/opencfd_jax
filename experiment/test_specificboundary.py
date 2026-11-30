@@ -69,14 +69,14 @@ def test_valid_script_mounts_custom_execution(tmp_path, monkeypatch):
 def test_rejects_pathlike_name(tmp_path, monkeypatch):
     monkeypatch.setattr(init, "SPECIAL_BOUNDARY_DIR", _make_script(tmp_path))
     args = _base_args(specificboundary="../escape.py")
-    with pytest.raises(SetupError, match="纯文件名"):
+    with pytest.raises(SetupError, match="plain file name"):
         init.attach_specificboundary(args, build_case(args))
 
 
 def test_rejects_missing_script(tmp_path, monkeypatch):
     monkeypatch.setattr(init, "SPECIAL_BOUNDARY_DIR", _make_script(tmp_path))
     args = _base_args(specificboundary="absent.py")
-    with pytest.raises(SetupError, match="不存在"):
+    with pytest.raises(SetupError, match="does not exist"):
         init.attach_specificboundary(args, build_case(args))
 
 
@@ -91,7 +91,7 @@ def test_rejects_missing_entry(tmp_path, monkeypatch):
 def test_rejects_conflict_with_plate(tmp_path, monkeypatch):
     monkeypatch.setattr(init, "SPECIAL_BOUNDARY_DIR", _make_script(tmp_path))
     args = _base_args(case="plate", specificboundary="demo.py")
-    with pytest.raises(SetupError, match="互斥"):
+    with pytest.raises(SetupError, match="mutually exclusive"):
         init.attach_specificboundary(args, build_case(args))
 
 
@@ -104,7 +104,7 @@ def test_load_config_parses_top_level_string(tmp_path):
     assert cfg.values["specificboundary"] == "demo.py"
     bad = tmp_path / "bad.json"
     bad.write_text('{"specificboundary": 42}', encoding="utf-8")
-    with pytest.raises(Exception, match="脚本名字符串"):
+    with pytest.raises(Exception, match="must be a string naming a script"):
         runtime_config.load_config(str(bad))
 
 
@@ -200,7 +200,7 @@ def test_cgns_rejects_hand_written_dif_bound():
                   ref_t=288.15, pr=0.7, plate_dif_bound="0 0 0 0 1 0",
                   mesh_format="cgns", mesh=str(FIXTURE),
                   boundary_wall_temperature=None)
-        with _pytest.raises(ValueError, match="不支持手填"):
+        with _pytest.raises(ValueError, match="manual input is not"):
             build_case(_base_args(**kw))
 
 

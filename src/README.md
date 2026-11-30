@@ -303,7 +303,7 @@ WENO7-SYMBO 不支持它。
 - 回调在每个 RK 子步的常规处理之后调用。常规处理各管一层（入口写边界点和鬼胞，壁面写壁面点，
   远场写最外面一层内点，出口和周期不写），回调只改它要改的地方。
 - 脚本的配置写错了（名字带路径、脚本不存在、缺入口函数）报一行：
-  `初始化错误：specificboundary（命令行 --specificboundary，JSON specificboundary）：原因`。
+  `init error: specificboundary (CLI --specificboundary, JSON specificboundary): 原因`。
 
 这个例子是可以检查的：`sod` 算例、16×8×4 的网格、`"specificboundary": "demo.py"`，跑一步，
 和不挂脚本相比，内区的密度最大差 7e-5，出现在靠 i- 的一侧。
@@ -503,15 +503,16 @@ print(abs(touched - plain).max())                      # 3.9e-05
 
 - 签名固定是 `boundary(q, info)`，返回同样形状的数组。里面只能做数组的运算，不能读写文件，不能
   按数值分支：它被编译进右端项。
-- 它在每个子步的常规边界处理之后调用。入口、壁面、远场、出口、周期该写的都写完了，它只改它要
-  改的地方。
+- 它在每个子步的常规边界处理之后调用；整步结束以后程序还会做一次准备，那次也调用。入口、
+  壁面、远场、出口、周期该写的都写完了，它只改它要改的地方。
 - 改哪里的鬼胞有用：壁面外面没有用，那里的鬼胞不进内区的计算（壁面旁用单侧差分），改了内区逐位
   不变；远场外面无粘时也没有用，粘性打开时有一点用（把上面函数里的 `"i-"` 换成 `"j+"`，最大差
   5e-7）；入口、周期、出口外面的鬼胞会被模板读到。
 - 现在不带时间。以后要带，加在 `info.t` 上，不用改写好的函数。
 - 同一次运行里不能再用配置里的特殊边界脚本（`specificboundary`）。
 
-**多块的边界函数。** 每次准备（每个 RK 阶段）每个块各调用一次，没有物理面的块不调用；
+**多块的边界函数。** 每次准备（每个 RK 阶段一次，整步结束以后还有一次末态准备）每个块各
+调用一次，没有物理面的块不调用；
 `info` 按块给：`ni/nj/nk`、`coords`、`inner`、
 `ghosts`、`edge` 是本块的；`faces` 六面齐全，和邻居相接的面记作 `"interface"`；
 `position` 是本块在等价整块里的窗口（`((k0,k1),(j0,j1),(i0,i1))`，网格旁记没有记位置时
@@ -620,20 +621,22 @@ print(abs(touched - plain).max())                      # 3.9e-05
 
 启动时的错误只往 stderr 写一行，退出码 2，不带用法说明：
 
-- `配置错误：<出处>：<原因>`。JSON 的字段不对、合并后的校验没过、输入文件不存在、
+- `config error: <出处>: <原因>`。JSON 的字段不对、合并后的校验没过、输入文件不存在、
   输出目录建不出来。由 `runtime_config.ConfigError` 转成。
-- `初始化错误：<出处>：<原因>`。建算例、多块的放行校验和网格校验、装配各块、读续算的
+- `init error: <出处>: <原因>`。建算例、多块的放行校验和网格校验、装配各块、读续算的
   检查点。由 `errors.SetupError` 转成。建算例时出的任何异常都算初始化失败，特殊边界
   脚本自己抛的也算，消息里点名脚本。
 
-出处是参数时写成 `<参数名>（命令行 <选项>，JSON <键>）`，原因的后面注明这个值是命令行
-给的还是 JSON 给的，例如
-`配置错误：restart（命令行 --restart，JSON time.restart）：命令行给的文件不存在或不可读：…`。
-出处不是哪个参数时写阶段：`读 JSON 配置`、`建输出目录`，或者消息里原有的开头
-（`初始化失败`、`多块模式不放行`、`多块网格没有通过校验`、`续算的检查点`）。
+出处是参数时写成 `<参数名> (CLI <选项>, JSON <键>)`，原因的后面注明这个值是命令行
+给的还是 JSON 给的（` (from CLI)`、` (from JSON)`），例如
+`config error: restart (CLI --restart, JSON time.restart): file from CLI does not exist or is unreadable: …`。
+出处不是哪个参数时写阶段：`reading JSON config`、`cannot create the output directory`，或者
+消息里原有的开头（`initialization failed`、`not allowed in the multi-block path`、
+`the multi-block mesh failed validation`、`cannot restart from the checkpoint`）。
 
 进入计算以后的错误是 `errors.RuntimeExecutionError`，保留 traceback 和原始异常链，
-消息的开头是阶段：`运行期错误（装配 RHS）`、`（RHS 预热）`、`（时间推进）`、`（存盘）`，
+消息的开头是阶段：`runtime error (building RHS)`、`(RHS warm-up)`、`(time stepping)`、
+`(saving checkpoint)`，
 后面跟 `case/step/t/dt/grid` 和原始异常；存盘的那一条多一项输出路径。多块在进循环以前
 先用起点状态空跑一步，编译都在这一步完成，算 RHS 预热。
 
@@ -884,7 +887,7 @@ SIDS 字面是"全部外推"，与此不同；零梯度出流用 `outflow` 加 `
 1. **放行**：多块路径先核对配置，不在放行范围里的在读坐标之前报错。这一步只读
    各 zone 的名字、类型和尺寸；文件里不止一个 zone 而其中有读不出来的（不是
    `Structured`、节点残缺、尺寸解不出），也在这里按多块网格的校验报错。只有一个
-   zone 的文件出了任何问题都交回单块路径，由它报初始化错误：消息以“初始化失败”开头，
+   zone 的文件出了任何问题都交回单块路径，由它报初始化错误：消息以 `initialization failed` 开头，
    带着原始异常的类型和文字。
    - 生效值：算例 `external_flow`、固定的正步长。格式、精度、粘性、特殊边界脚本都放行，
      范围和单块一样。验收过的组合：`WENO7` + FP64 配无粘、CD6、CD8（出口 `keep` 和

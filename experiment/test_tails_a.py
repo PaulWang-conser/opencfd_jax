@@ -43,8 +43,9 @@ import test_step6_config as step6  # noqa: E402
 
 PROJECT = REPO.parent
 DT = 1e-4
-needs_mesh = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
-RELEASE_NOTE = "显式给出了这个参数；多块模式只放行它的缺省值，取值与缺省相同时也算给出"
+needs_mesh = pytest.mark.skipif(not support.SOURCE.exists(), reason="source mesh missing")
+RELEASE_NOTE = ("this option was given explicitly; the multi-block path only allows its "
+                "default value, and giving a value equal to the default counts as given")
 
 
 def startup(capsys, *argv):
@@ -79,14 +80,14 @@ def test_argparse_still_reports_its_own_errors_with_usage(capsys):
 # ---- 2. 两个互相冲突的开关 ----
 
 @pytest.mark.parametrize("name, options, key", [
-    ("viscous", "--viscous 和 --no-viscous", "numerics.viscous"),
-    ("weno_tv", "--weno-tv 和 --no-weno-tv", "numerics.weno_tv"),
+    ("viscous", "--viscous, --no-viscous", "numerics.viscous"),
+    ("weno_tv", "--weno-tv, --no-weno-tv", "numerics.weno_tv"),
 ])
 def test_conflicting_flags_report_one_line(capsys, name, options, key):
     """Covers AE9。"""
     flag = "--" + name.replace("_", "-")
     line = one_line(startup(capsys, flag, "--no-" + flag[2:], "--dt", "1e-4"))
-    assert line == f"配置错误：{name}（命令行 {options}，JSON {key}）：不能同时给出"
+    assert line == f"config error: {name} (CLI {options}, JSON {key}): cannot both be given"
 
 
 # ---- 3. 读 JSON 配置 ----
@@ -94,7 +95,7 @@ def test_conflicting_flags_report_one_line(capsys, name, options, key):
 def test_missing_config_file(tmp_path, capsys):
     path = tmp_path / "nope.json"
     line = one_line(startup(capsys, "--config", str(path)))
-    assert line == f"配置错误：读 JSON 配置：{path}：找不到配置文件"
+    assert line == f"config error: reading JSON config: {path}: config file not found"
 
 
 def test_config_file_that_cannot_be_read(tmp_path, capsys, monkeypatch):
@@ -110,35 +111,35 @@ def test_config_file_that_cannot_be_read(tmp_path, capsys, monkeypatch):
 
     monkeypatch.setattr(Path, "read_text", refuse)
     line = one_line(startup(capsys, "--config", str(path)))
-    assert line == f"配置错误：读 JSON 配置：{path}：读不了：[Errno 13] Permission denied"
+    assert line == f"config error: reading JSON config: {path}: cannot read: [Errno 13] ""Permission denied"
 
 
 def test_config_file_that_is_not_json(tmp_path, capsys):
     path = tmp_path / "case.json"
     path.write_text("{", encoding="utf-8")
     line = one_line(startup(capsys, "--config", str(path)))
-    assert line.startswith(f"配置错误：读 JSON 配置：{path}：不是合法 UTF-8 JSON：")
+    assert line.startswith(f"config error: reading JSON config: {path}: not valid UTF-8 JSON: ")
 
 
 def test_config_file_whose_top_level_is_not_an_object(tmp_path, capsys):
     path = tmp_path / "case.json"
     path.write_text("[1]", encoding="utf-8")
     line = one_line(startup(capsys, "--config", str(path)))
-    assert line == f"配置错误：读 JSON 配置：{path}：顶层必须是对象"
+    assert line == f"config error: reading JSON config: {path}: top level must be an object"
 
 
 # ---- 4. JSON 的字段：类型不对、超出范围 ----
 
 @pytest.mark.parametrize("raw, expected", [
     ({"output": {"kstep_save": 0}},
-     "kstep_save（命令行 --kstep-save，JSON output.kstep_save）："
-     "output.kstep_save 不能小于 1，得到 0（JSON 给的）"),
+     "kstep_save (CLI --kstep-save, JSON output.kstep_save): "
+     "output.kstep_save cannot be less than 1, got 0 (from JSON)"),
     ({"output": {"kstep_save": "1"}},
-     "kstep_save（命令行 --kstep-save，JSON output.kstep_save）："
-     "output.kstep_save 需要整数，得到 str（JSON 给的）"),
+     "kstep_save (CLI --kstep-save, JSON output.kstep_save): "
+     "output.kstep_save needs an integer, got str (from JSON)"),
     ({"case": {"name": "external_flow"}, "boundary": {"wall_temperature": "1"}},
-     "boundary_wall_temperature（JSON boundary.wall_temperature）："
-     "boundary.wall_temperature 需要数值，得到 str（JSON 给的）"),
+     "boundary_wall_temperature (JSON boundary.wall_temperature): "
+     "boundary.wall_temperature needs a number, got str (from JSON)"),
 ], ids=["超出范围", "类型不对", "只有 JSON 能给的字段"])
 def test_json_field_errors_carry_the_origin(tmp_path, raw, expected):
     path = tmp_path / "case.json"
@@ -149,8 +150,8 @@ def test_json_field_errors_carry_the_origin(tmp_path, raw, expected):
 
 
 @pytest.mark.parametrize("raw, expected", [
-    ({"foo": 1}, "未知顶层字段：['foo']"),
-    ({"output": {"foo": 1}}, "未知字段：['output.foo']"),
+    ({"foo": 1}, "unknown top-level fields: ['foo']"),
+    ({"output": {"foo": 1}}, "unknown fields: ['output.foo']"),
 ], ids=["顶层", "节内"])
 def test_unknown_fields_keep_their_message(tmp_path, raw, expected):
     """不认识的字段没有参数名可写，消息照旧。"""
@@ -171,7 +172,7 @@ def test_both_inflow_profile_keys_are_rejected(tmp_path, case_name):
     path.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
     with pytest.raises(runtime_config.ConfigError) as info:
         runtime_config.load_config(str(path))
-    assert "boundary.inflow_profile 和 case.inflow_profile 同时给了这个参数" in str(info.value)
+    assert "boundary.inflow_profile and case.inflow_profile both give this parameter" in str(info.value)
 
 
 def test_dropped_inflow_farfield_fields_get_a_hint(tmp_path):
@@ -181,39 +182,40 @@ def test_dropped_inflow_farfield_fields_get_a_hint(tmp_path):
     path.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(runtime_config.ConfigError) as info:
         runtime_config.load_config(str(path))
-    assert "这两个字段已取消，来流改用 boundary.aoa、boundary.aoss 和 boundary.inflow_profile" in str(info.value)
+    assert ("these two fields were removed; use boundary.aoa, boundary.aoss and "
+            "boundary.inflow_profile") in str(info.value)
 
 
 # ---- 5. 合并后的校验：注明是哪一边给的 ----
 
 def test_merged_check_for_a_command_line_value(capsys):
     line = one_line(startup(capsys, "--ni", "0", "--dt", "1e-4"))
-    assert line == ("配置错误：ni（命令行 --ni）：网格尺寸 ni 必须为正整数，"
-                    "得到 0（命令行给的）")
+    assert line == ("config error: ni (CLI --ni): mesh size ni must be a positive integer, "
+                    "got 0 (from CLI)")
 
 
 def test_merged_check_for_a_json_value(tmp_path, capsys):
     path = tmp_path / "case.json"
     path.write_text(json.dumps({"boundary": {"outlet_ghost": "copy"}}), encoding="utf-8")
     line = one_line(startup(capsys, "--config", str(path), "--dt", "1e-4"))
-    assert line == ("配置错误：boundary_outlet_ghost（命令行 --outlet-ghost，"
-                    "JSON boundary.outlet_ghost）：boundary.outlet_ghost 只适用于算例 "
-                    "['external_flow']，当前为 'sod'（JSON 给的）")
+    assert line == ("config error: boundary_outlet_ghost (CLI --outlet-ghost, "
+                    "JSON boundary.outlet_ghost): boundary.outlet_ghost only applies to cases "
+                    "['external_flow'], currently 'sod' (from JSON)")
 
 
 def test_merged_check_for_the_same_value_from_the_command_line(capsys):
     line = one_line(startup(capsys, "--outlet-ghost", "copy", "--dt", "1e-4"))
-    assert line == ("配置错误：boundary_outlet_ghost（命令行 --outlet-ghost，"
-                    "JSON boundary.outlet_ghost）：boundary.outlet_ghost 只适用于算例 "
-                    "['external_flow']，当前为 'sod'（命令行给的）")
+    assert line == ("config error: boundary_outlet_ghost (CLI --outlet-ghost, "
+                    "JSON boundary.outlet_ghost): boundary.outlet_ghost only applies to cases "
+                    "['external_flow'], currently 'sod' (from CLI)")
 
 
 def test_plate_parameters_in_the_wrong_order(tmp_path, capsys):
     out = tmp_path / "out"
     line = one_line(startup(capsys, "--case", "plate", "--plate-x0", "0.5", "--dt", "1e-4",
                             "--out-dir", str(out)))
-    assert line == ("配置错误：plate_x0（命令行 --plate-x0，JSON case.plate_x0）："
-                    "plate_x0 必须小于 plate_x1，得到 0.5 和 0.25（命令行给的）")
+    assert line == ("config error: plate_x0 (CLI --plate-x0, JSON case.plate_x0): "
+                    "plate_x0 must be less than plate_x1, got 0.5 and 0.25 (from CLI)")
 
 
 # ---- 6. 输入文件不存在、dt 不合格 ----
@@ -222,25 +224,25 @@ def test_missing_restart_file(tmp_path, capsys):
     """Covers AE1。"""
     missing = tmp_path / "nope.npz"
     line = one_line(startup(capsys, "--restart", str(missing), "--dt", "1e-4"))
-    assert line == ("配置错误：restart（命令行 --restart，JSON time.restart）："
-                    f"命令行给的文件不存在或不可读：{missing}")
+    assert line == ("config error: restart (CLI --restart, JSON time.restart): "
+                    f"file from CLI does not exist or is unreadable: {missing}")
 
 
 def test_restart_path_that_is_a_directory(tmp_path, capsys):
     line = one_line(startup(capsys, "--restart", str(tmp_path), "--dt", "1e-4"))
-    assert line == ("配置错误：restart（命令行 --restart，JSON time.restart）："
-                    f"命令行给的不是普通文件：{tmp_path}")
+    assert line == ("config error: restart (CLI --restart, JSON time.restart): "
+                    f"file from CLI is not a regular file: {tmp_path}")
 
 
 @pytest.mark.parametrize("value, note", [
-    (None, ""), ("nan", "（命令行给的）"), ("0", "（命令行给的）"), ("-1e-4", "（命令行给的）"),
+    (None, ""), ("nan", " (from CLI)"), ("0", " (from CLI)"), ("-1e-4", " (from CLI)"),
 ], ids=["没给", "nan", "0", "负数"])
 def test_invalid_dt(capsys, value, note):
     # 负数要用“--dt=-1e-4”的写法：argparse 会把跟在后面的 -1e-4 当成选项
     argv = [] if value is None else ["--dt=" + value]
     line = one_line(startup(capsys, *argv))
-    assert line == ("配置错误：dt（命令行 --dt，JSON time.dt）："
-                    "固定 dt 必须显式给出，且为正的有限数" + note)
+    assert line == ("config error: dt (CLI --dt, JSON time.dt): "
+                    "a fixed dt must be given explicitly and be a positive finite number" + note)
 
 
 def test_missing_mesh_file(tmp_path, capsys):
@@ -248,15 +250,15 @@ def test_missing_mesh_file(tmp_path, capsys):
     missing = tmp_path / "nope.cgns"
     line = one_line(startup(capsys, "--case", "external_flow", "--mesh-format", "cgns",
                             "--mesh", str(missing), "--dt", "1e-4"))
-    assert line == ("配置错误：mesh（命令行 --mesh，JSON mesh.file）："
-                    f"命令行给的文件不存在或不可读：{missing}")
+    assert line == ("config error: mesh (CLI --mesh, JSON mesh.file): "
+                    f"file from CLI does not exist or is unreadable: {missing}")
 
 
 def test_cgns_format_without_a_mesh_file(capsys):
     line = one_line(startup(capsys, "--case", "external_flow", "--mesh-format", "cgns",
                             "--dt", "1e-4"))
-    assert line == ('配置错误：mesh（命令行 --mesh，JSON mesh.file）：'
-                    'mesh.format="cgns" 需要 mesh.file')
+    assert line == ('config error: mesh (CLI --mesh, JSON mesh.file): '
+                    'mesh.format="cgns" needs mesh.file')
 
 
 # ---- 7. 输出目录 ----
@@ -266,15 +268,16 @@ def test_output_directory_cannot_be_created(tmp_path, capsys):
     (tmp_path / "file").write_text("", encoding="utf-8")
     out = tmp_path / "file" / "out"
     line = one_line(startup(capsys, "--dt", "1e-4", "--out-dir", str(out)))
-    head = f"配置错误：建输出目录：{out}（命令行 --out-dir，JSON output.dir）："
+    head = (f"config error: cannot create the output directory: {out} "
+            "(CLI --out-dir, JSON output.dir): ")
     assert line.startswith(head) and len(line) > len(head)
 
 
 def test_non_positive_output_interval_from_the_command_line(tmp_path, capsys):
     line = one_line(startup(capsys, "--kstep-save", "0", "--dt", "1e-4",
                             "--out-dir", str(tmp_path / "out")))
-    assert line == ("配置错误：kstep_save（命令行 --kstep-save，JSON output.kstep_save）："
-                    "输出间隔 kstep_save 必须是正数，得到 0（命令行给的）")
+    assert line == ("config error: kstep_save (CLI --kstep-save, JSON output.kstep_save): "
+                    "output interval kstep_save must be a positive number, got 0 (from CLI)")
 
 
 # ---- 8. 多块：放行校验和配置 ----
@@ -283,10 +286,10 @@ MULTI_RELEASE = [
     # (JSON 的改动, 命令行, 出处, 原因, 原因后面注明的来源)
     ({"case.name": "poiseuille", "boundary.wall_temperature": None,
       "boundary.inflow_profile": None, "numerics.flux_scale": None}, (),
-     "case（命令行 --case，JSON case.name）", "算例是 'poiseuille'，只放行 external_flow",
-     "JSON 给的"),
-    ({}, ("--ni", "100"), "ni（命令行 --ni）", RELEASE_NOTE, "命令行给的"),
-    ({}, ("--tw", "1.0"), "tw（命令行 --tw，JSON physics.tw）", RELEASE_NOTE, "命令行给的"),
+     "case (CLI --case, JSON case.name)", "the case is 'poiseuille', only external_flow is allowed",
+     "from JSON"),
+    ({}, ("--ni", "100"), "ni (CLI --ni)", RELEASE_NOTE, "from CLI"),
+    ({}, ("--tw", "1.0"), "tw (CLI --tw, JSON physics.tw)", RELEASE_NOTE, "from CLI"),
 ]
 
 
@@ -298,16 +301,17 @@ def test_multiblock_release_errors_carry_the_origin(
     path = _config_of(tmp_path, support.mesh_path("x2"), overrides)
     line = one_line(startup(capsys, "--config", str(path),
                             "--out-dir", str(tmp_path / "out"), *argv))
-    assert line == f"初始化错误：多块模式不放行：{origin}：{reason}（{given}）"
+    assert line == f"init error: not allowed in the multi-block path: {origin}: {reason} ({given})"
 
 
 @needs_mesh
 def test_multiblock_flux_scale_missing(tmp_path, capsys):
     path = _config_of(tmp_path, support.mesh_path("x2"), {"numerics.flux_scale": None})
     line = one_line(startup(capsys, "--config", str(path), "--out-dir", str(tmp_path / "out")))
-    assert line == ("配置错误：flux_scale（命令行 --flux-scale，JSON numerics.flux_scale）："
-                    "多块运行必须给出三轴参考尺度：取等价单块的全局顶点数里其余两轴 (N-1) "
-                    "的乘积，100×40×40 对应 1521 3861 3861")
+    assert line == ("config error: flux_scale (CLI --flux-scale, JSON numerics.flux_scale): "
+                    "a multi-block run must give the three-axis reference scale: the product of "
+                    "the other two axes' (N-1) of the global vertex count of the equivalent "
+                    "whole block, 100x40x40 gives 1521 3861 3861")
 
 
 @needs_mesh
@@ -317,9 +321,9 @@ def test_multiblock_flux_scale_filled_per_block(tmp_path, capsys):
     path = _config_of(tmp_path, support.mesh_path("x2"), {"numerics.flux_scale": None})
     line = one_line(startup(capsys, "--config", str(path), "--out-dir", str(tmp_path / "out"),
                             "--flux-scale", "1521", "1911", "1911"))
-    head = ("配置错误：flux_scale（命令行 --flux-scale，JSON numerics.flux_scale）："
-            "在 j 向的分量 1911 小于按块 ")
-    assert line.startswith(head) and line.endswith("不能按某一块的尺寸填（命令行给的）")
+    head = ("config error: flux_scale (CLI --flux-scale, JSON numerics.flux_scale): "
+            "the j component 1911 is smaller than ")
+    assert line.startswith(head) and line.endswith("not from the size of one block (from CLI)")
 
 
 # ---- 9. 多块：网格校验；初始化 ----
@@ -328,7 +332,7 @@ def test_multiblock_flux_scale_filled_per_block(tmp_path, capsys):
 def test_multiblock_mesh_check_reports_one_line(tmp_path, capsys):
     path = _config_of(tmp_path, step6._broken_mesh(tmp_path))
     line = one_line(startup(capsys, "--config", str(path), "--out-dir", str(tmp_path / "out")))
-    assert line.startswith("初始化错误：多块网格没有通过校验：")
+    assert line.startswith("init error: the multi-block mesh failed validation: ")
 
 
 def test_initialisation_failure_reports_one_line(tmp_path, capsys):
@@ -337,13 +341,13 @@ def test_initialisation_failure_reports_one_line(tmp_path, capsys):
     bad.write_text("这不是一个 HDF5 文件", encoding="utf-8")
     line = one_line(startup(capsys, "--case", "poiseuille", "--mesh", str(bad), "--dt", "1e-4",
                             "--out-dir", str(tmp_path / "out")))
-    assert line.startswith("初始化错误：初始化失败：case=poiseuille ")
-    assert "原始异常=" in line and str(bad) in line
+    assert line.startswith("init error: initialization failed: case=poiseuille ")
+    assert "original exception=" in line and str(bad) in line
 
 
 @pytest.mark.parametrize("name, text, reason", [
-    ("a/b.py", None, "纯文件名"),
-    ("nope.py", None, "不存在"),
+    ("a/b.py", None, "plain file name"),
+    ("nope.py", None, "does not exist"),
     ("noentry.py", "def other():\n    pass\n", "build_special_boundary"),
 ], ids=["名字带路径", "脚本不存在", "脚本缺入口"])
 def test_a_misconfigured_special_boundary_script_names_the_parameter(
@@ -357,8 +361,9 @@ def test_a_misconfigured_special_boundary_script_names_the_parameter(
     monkeypatch.setattr(init, "SPECIAL_BOUNDARY_DIR", scripts)
     line = one_line(startup(capsys, "--specificboundary", name, "--dt", "1e-4",
                             "--out-dir", str(tmp_path / "out")))
-    assert line.startswith("初始化错误：specificboundary（命令行 --specificboundary，JSON specificboundary）：")
-    assert reason in line and line.endswith("（命令行给的）")
+    assert line.startswith("init error: specificboundary (CLI --specificboundary, "
+                           "JSON specificboundary): ")
+    assert reason in line and line.endswith(" (from CLI)")
 
 
 # ---- 10. 运行期错误的四个阶段 ----
@@ -377,8 +382,8 @@ def test_single_block_rhs_assembly_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "build_rhs", _boom)
     with pytest.raises(RuntimeExecutionError) as info:
         main.run(_single_args(tmp_path / "out"))
-    assert str(info.value) == ("运行期错误（装配 RHS）：case=sod step=0 t=0 dt=0.0001 "
-                               "grid=16x8x4 原始异常=RuntimeError: boom")
+    assert str(info.value) == ("runtime error (building RHS): case=sod step=0 t=0 dt=0.0001 "
+                               "grid=16x8x4 original exception=RuntimeError: boom")
     assert isinstance(info.value.__cause__, RuntimeError)
 
 
@@ -386,8 +391,8 @@ def test_single_block_rhs_warmup_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "build_rhs", lambda *args, **kwargs: _boom)
     with pytest.raises(RuntimeExecutionError) as info:
         main.run(_single_args(tmp_path / "out"))
-    assert str(info.value) == ("运行期错误（RHS 预热）：case=sod step=0 t=0 dt=0.0001 "
-                               "grid=16x8x4 原始异常=RuntimeError: boom")
+    assert str(info.value) == ("runtime error (RHS warm-up): case=sod step=0 t=0 dt=0.0001 "
+                               "grid=16x8x4 original exception=RuntimeError: boom")
 
 
 def test_single_block_time_stepping_failure(tmp_path, monkeypatch):
@@ -395,8 +400,8 @@ def test_single_block_time_stepping_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "rk3_step", _boom)
     with pytest.raises(RuntimeExecutionError) as info:
         main.run(_single_args(tmp_path / "out"))
-    assert str(info.value) == ("运行期错误（时间推进）：case=sod step=1 t=0.0 dt=0.0001 "
-                               "grid=16x8x4 原始异常=RuntimeError: boom")
+    assert str(info.value) == ("runtime error (time stepping): case=sod step=1 t=0.0 dt=0.0001 "
+                               "grid=16x8x4 original exception=RuntimeError: boom")
 
 
 def test_single_block_save_failure(tmp_path, monkeypatch):
@@ -407,8 +412,8 @@ def test_single_block_save_failure(tmp_path, monkeypatch):
     with pytest.raises(RuntimeExecutionError) as info:
         main.run(_single_args(out))
     target = f"{out}/{io.checkpoint_name('sod', 1)}"
-    assert str(info.value) == ("运行期错误（存盘）：case=sod step=1 t=0.0001 dt=0.0001 "
-                               f"grid=16x8x4 输出路径={target} 原始异常=RuntimeError: boom")
+    assert str(info.value) == ("runtime error (saving checkpoint): case=sod step=1 t=0.0001 dt=0.0001 "
+                               f"grid=16x8x4 output path={target} original exception=RuntimeError: boom")
     assert isinstance(info.value.__cause__, RuntimeError)
 
 
@@ -428,7 +433,7 @@ def test_multiblock_assembly_failure(tmp_path, monkeypatch):
     args, _ = _multi_args(tmp_path)
     setup = multiblock.enter(args)
     monkeypatch.setattr(multiblock, "build_blocks", _boom)
-    with pytest.raises(SetupError, match="^多块网格装配失败：boom") as info:
+    with pytest.raises(SetupError, match="^multi-block mesh assembly failed: boom") as info:
         multiblock.run(args, setup)
     assert isinstance(info.value.__cause__, RuntimeError)
 
@@ -440,8 +445,8 @@ def test_multiblock_warmup_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(multiblock, "solve_step", _boom)
     with pytest.raises(RuntimeExecutionError) as info:
         multiblock.run(args, setup)
-    assert str(info.value) == ("运行期错误（RHS 预热）：case=external_flow step=0 t=0.0 dt=0.0001 "
-                               "blocks=2 原始异常=RuntimeError: boom")
+    assert str(info.value) == ("runtime error (RHS warm-up): case=external_flow step=0 t=0.0 dt=0.0001 "
+                               "blocks=2 original exception=RuntimeError: boom")
 
 
 @needs_mesh
@@ -459,8 +464,8 @@ def test_multiblock_time_stepping_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(multiblock, "solve_step", second_call_fails)
     with pytest.raises(RuntimeExecutionError) as info:
         multiblock.run(args, setup)
-    assert str(info.value) == ("运行期错误（时间推进）：case=external_flow step=1 t=0.0 dt=0.0001 "
-                               "blocks=2 原始异常=RuntimeError: boom")
+    assert str(info.value) == ("runtime error (time stepping): case=external_flow step=1 t=0.0 dt=0.0001 "
+                               "blocks=2 original exception=RuntimeError: boom")
     assert calls == [DT, DT]                     # 空跑的一步在前，用的是起点状态
 
 
@@ -473,8 +478,8 @@ def test_multiblock_save_failure(tmp_path, monkeypatch):
     with pytest.raises(RuntimeExecutionError) as info:
         multiblock.run(args, setup)
     target = f"{out}/{io.checkpoint_name('x2', 1)}"
-    assert str(info.value) == ("运行期错误（存盘）：case=external_flow step=1 t=0.0001 dt=0.0001 "
-                               f"blocks=2 输出路径={target} 原始异常=RuntimeError: boom")
+    assert str(info.value) == ("runtime error (saving checkpoint): case=external_flow step=1 t=0.0001 dt=0.0001 "
+                               f"blocks=2 output path={target} original exception=RuntimeError: boom")
 
 
 def test_save_failure_from_the_command_line_keeps_the_traceback(tmp_path):
@@ -492,8 +497,8 @@ def test_save_failure_from_the_command_line_keeps_the_traceback(tmp_path):
     # 所以只核对到“原始异常=”为止
     assert done.stderr.strip().splitlines()[-1].startswith(
         "opencfd_jax.src.errors.RuntimeExecutionError: "
-        f"运行期错误（存盘）：case=sod step=1 t=0.0001 dt=0.0001 grid=16x8x4 "
-        f"输出路径={out}/{name} 原始异常=")
+        f"runtime error (saving checkpoint): case=sod step=1 t=0.0001 dt=0.0001 grid=16x8x4 "
+        f"output path={out}/{name} original exception=")
 
 
 # ---- 11. RK 接口不收回调 ----
@@ -567,21 +572,21 @@ def test_an_exception_inside_a_special_boundary_script_is_an_initialisation_erro
     monkeypatch.setattr(init, "SPECIAL_BOUNDARY_DIR", scripts)
     line = one_line(startup(capsys, "--specificboundary", "boom.py", "--dt", "1e-4",
                             "--out-dir", str(tmp_path / "out")))
-    assert line.startswith("初始化错误：")
+    assert line.startswith("init error: ")
     assert "boom.py" in line and "RuntimeError: 脚本里的错" in line
 
 
 @pytest.mark.parametrize("value, reason", [
-    ("bad", "要写成六个 0 或 1"),
-    ("0 0 0 0 1", "要写成六个 0 或 1"),
-    ("0 0 0 0 2 0", "只能是 0 或 1"),
+    ("bad", "must be six 0s or 1s"),
+    ("0 0 0 0 1", "must be six 0s or 1s"),
+    ("0 0 0 0 2 0", "only 0 or 1 is allowed"),
 ], ids=["不是数", "只有五个", "有 2"])
 def test_a_malformed_plate_dif_bound_names_the_parameter(tmp_path, capsys, value, reason):
     """在配置阶段就校验，报配置错误并带出处；不再等到建算例时才报一个没有出处的错。"""
     line = one_line(startup(capsys, "--case", "plate", "--plate-dif-bound", value,
                             "--dt", "1e-4", "--out-dir", str(tmp_path / "out")))
-    assert line == ("配置错误：plate_dif_bound（命令行 --plate-dif-bound）："
-                    f"{reason}，得到 {value!r}（命令行给的）")
+    assert line == ("config error: plate_dif_bound (CLI --plate-dif-bound): "
+                    f"{reason}, got {value!r} (from CLI)")
 
 
 def test_a_well_formed_plate_dif_bound_is_passed_through(tmp_path, capsys):
@@ -597,5 +602,5 @@ def test_a_missing_inflow_profile_names_the_parameter(tmp_path, capsys):
     missing = tmp_path / "nope.txt"
     line = one_line(startup(capsys, "--case", "plate", "--inflow-profile", str(missing),
                             "--dt", "1e-4", "--out-dir", str(tmp_path / "out")))
-    assert line == ("配置错误：inflow_profile（命令行 --inflow-profile，JSON case.inflow_profile）："
-                    f"命令行给的文件不存在或不可读：{missing}")
+    assert line == ("config error: inflow_profile (CLI --inflow-profile, JSON case.inflow_profile): "
+                    f"file from CLI does not exist or is unreadable: {missing}")

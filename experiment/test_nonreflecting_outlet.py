@@ -193,7 +193,7 @@ def _cgns_with_bc(src, dst, bc_name, bc_type):
         node.create_dataset(" data", data=np.frombuffer(bc_type.encode("ascii"), dtype=np.int8))
 
 
-@pytest.mark.skipif(not SAMPLE.exists(), reason="缺少 testcgnstest.cgns")
+@pytest.mark.skipif(not SAMPLE.exists(), reason="testcgnstest.cgns missing")
 def test_cgns_outflow_supersonic_maps_to_nonreflecting(tmp_path):
     assert mesh_cgns.bc_kind("BCOutflowSupersonic") == NR
     assert mesh_cgns.bc_kind("BCOutflowSubsonic") == "outflow"   # 原有映射不变
@@ -205,7 +205,7 @@ def test_cgns_outflow_supersonic_maps_to_nonreflecting(tmp_path):
 
 
 @pytest.mark.skipif(not (REPO / "Grid" / "testcgnstest_ystr.cgns").exists(),
-                    reason="缺少 testcgnstest_ystr.cgns")
+                    reason="testcgnstest_ystr.cgns missing")
 def test_nonreflecting_grid_is_derived_from_recorded_source(tmp_path):
     """无反射对照所用网格的来源：派生脚本的缺省参数加源网格。
 
@@ -237,7 +237,7 @@ def test_nonreflecting_grid_is_derived_from_recorded_source(tmp_path):
                        check=True, capture_output=True)
 
 
-@pytest.mark.skipif(not SAMPLE.exists(), reason="缺少 testcgnstest.cgns")
+@pytest.mark.skipif(not SAMPLE.exists(), reason="testcgnstest.cgns missing")
 def test_plate_with_nonreflecting_outlet_runs_one_step(tmp_path):
     path = tmp_path / "nr.cgns"
     _cgns_with_bc(SAMPLE, path, "dom-5", "BCOutflowSupersonic")

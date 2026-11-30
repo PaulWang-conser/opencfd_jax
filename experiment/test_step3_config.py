@@ -166,7 +166,7 @@ def test_negative_switch_overrides_json(tmp_path):
 def test_positive_and_negative_switch_conflict(tmp_path):
     cfg = write_json(tmp_path, {"case": {"name": "sod"}})
     # 冲突的开关抛 ConfigError，由 main.main 写成一行配置错误；不再走 argparse 的 error
-    with pytest.raises(runtime_config.ConfigError, match="不能同时给出"):
+    with pytest.raises(runtime_config.ConfigError, match="cannot both be given"):
         parse(["--config", cfg, "--viscous", "--no-viscous"])
 
 
@@ -208,7 +208,7 @@ def test_output_filename_uses_eight_digit_istep():
     assert io.checkpoint_name("OCFD3d-Mesh", 1000) == "OCFD3d-Mesh-istep-00001000.npz"
     # 超过八位自然扩展，不截断
     assert io.checkpoint_name("sod", 123456789) == "sod-istep-123456789.npz"
-    with pytest.raises(ValueError, match="负数"):
+    with pytest.raises(ValueError, match="cannot be negative"):
         io.checkpoint_name("sod", -1)
 
 
@@ -255,7 +255,7 @@ def test_missing_cgns_file_fails():
          "--end-step", "0"],
         cwd=str(PROJECT), capture_output=True, text=True)
     assert proc.returncode != 0
-    assert "不存在" in (proc.stderr + proc.stdout)
+    assert "does not exist" in (proc.stderr + proc.stdout)
 
 
 def test_cli_and_json_bitwise(tmp_path):

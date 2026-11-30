@@ -63,7 +63,7 @@ _DERIVED = {"i": ("Aix", "Aiy", "Aiz", "Asx", "Asy", "Asz"),
             "j": ("Akx", "Aky", "Akz", "Asx", "Asy", "Asz"),
             "k": ("Akx", "Aky", "Akz", "Aix", "Aiy", "Aiz")}
 PRESETS = ("x2", "y2", "t3")
-pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
+pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="source mesh missing")
 
 _same = support.same_bits
 

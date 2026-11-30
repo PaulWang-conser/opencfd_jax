@@ -107,8 +107,9 @@ def cmd_dat2npz(args):
         m = re.fullmatch(pattern, basename)
         if m is None:
             raise SystemExit(
-                f"{label} 源文件名无法解析（按 FAIL 计）：{basename}；"
-                "dat2npz 只接受 cons_<tag>_step<六位>.dat / du_krk<一位>_step<六位>.dat")
+                f"cannot parse the {label} source file name (counted as FAIL): {basename}; "
+                "dat2npz only accepts cons_<tag>_step<6 digits>.dat / du_krk<1 digit>_step<6 "
+                "digits>.dat")
         return m
 
     for tag in CONS_TAGS:
@@ -120,8 +121,9 @@ def cmd_dat2npz(args):
             arr, (nx, ny, nz) = parse_me1(path)
             target = f"cons_{tag}_step{step:06d}.npz"
             if target in written:
-                raise SystemExit(f"dat2npz 目标重名（按 FAIL 计）：{target}——"
-                                 "同一步号存在多个源文件（数字别名）")
+                raise SystemExit(f"dat2npz target name collision (counted as FAIL): {target} - "
+                                 "several source files share the same step number (numeric "
+                                 "aliases)")
             written.add(target)
             _save_with_meta(os.path.join(out, target),
                             arr, {"nx": nx, "ny": ny, "nz": nz,
@@ -134,8 +136,8 @@ def cmd_dat2npz(args):
         arr, (nx, ny, nz) = parse_me2(path)
         target = f"du_krk{krk}_step{step:06d}.npz"
         if target in written:
-            raise SystemExit(f"dat2npz 目标重名（按 FAIL 计）：{target}——"
-                             "同一步号存在多个源文件（数字别名）")
+            raise SystemExit(f"dat2npz target name collision (counted as FAIL): {target} - "
+                             "several source files share the same step number (numeric aliases)")
         written.add(target)
         _save_with_meta(os.path.join(out, target),
                         arr, {"nx": nx, "ny": ny, "nz": nz, "krk": krk,
@@ -191,13 +193,14 @@ def cmd_jax_run(args):
         path = os.path.join(args.ref_dir, f"cons_{tag}_step000000.npz")
         if not os.path.exists(path):
             raise FileNotFoundError(
-                f"missing reference init: {path}（先跑 compare.py dat2npz）")
+                f"missing reference init: {path} (run compare.py dat2npz first)")
         arr = np.load(path)["field"]
         if arr.shape != (grid.nk, grid.nj, grid.ni):
             raise ValueError(
                 f"ref {tag} shape {arr.shape} != grid (nk,nj,ni)="
-                f"{(grid.nk, grid.nj, grid.ni)}——原版 in 文件 GRID_3D 与 JAX 侧"
-                f"网格不一致（用 --ni/--nj/--nk 对齐 in 文件的三维）")
+                f"{(grid.nk, grid.nj, grid.ni)} - GRID_3D in the original code's in file and the "
+                f"JAX-side "
+                f"mesh disagree (use --ni/--nj/--nk to match the three dimensions of the in file)")
         cons = cons.at[(v,) + grid.inner()[1:]].set(jnp.asarray(arr))
 
     metrics = desc.metrics
@@ -253,7 +256,7 @@ def cmd_diff(args):
         d = np.abs(ref - jax_)
         if not np.isfinite(d).all():
             n_bad = int(np.count_nonzero(~np.isfinite(d)))
-            print(f"{label:<22} NONFINITE {n_bad} 处（按 FAIL 计）")
+            print(f"{label:<22} NONFINITE {n_bad} points (counted as FAIL)")
             return np.inf
         pos = np.unravel_index(int(np.argmax(d)), d.shape)
         print(f"{label:<22} max|diff| = {d.max():.3e}  "
@@ -275,11 +278,11 @@ def cmd_diff(args):
             du_ref = np.load(ref_path)["field"]
             du_jax = np.load(jpath)["field"]
         except KeyError as exc:
-            malformed.append(f"{os.path.basename(jpath)} 缺键 {exc}")
+            malformed.append(f"{os.path.basename(jpath)} missing key {exc}")
             continue
         if du_ref.shape != du_jax.shape:
             print(f"{label:<22} SHAPE MISMATCH ref{du_ref.shape} vs "
-                  f"jax{du_jax.shape}（按 FAIL 计）")
+                  f"jax{du_jax.shape} (counted as FAIL)")
             worst, worst_name = np.inf, label
             continue
         checked += 1
@@ -302,11 +305,11 @@ def cmd_diff(args):
                 ref = np.load(ref_path)["field"]
                 jax_ = np.load(jpath)[f"cons_{v}"]
             except KeyError as exc:
-                malformed.append(f"{os.path.basename(jpath)} 缺键 {exc}")
+                malformed.append(f"{os.path.basename(jpath)} missing key {exc}")
                 continue
             if ref.shape != jax_.shape:
                 print(f"{label:<22} SHAPE MISMATCH ref{ref.shape} vs "
-                      f"jax{jax_.shape}（按 FAIL 计）")
+                      f"jax{jax_.shape} (counted as FAIL)")
                 worst, worst_name = np.inf, label
                 continue
             checked += 1
@@ -314,7 +317,7 @@ def cmd_diff(args):
             if dmax > worst:
                 worst, worst_name = dmax, label
     if missing:
-        print(f"\n缺 {len(missing)} 个参考场（不可静默跳过）：" +
+        print(f"\n{len(missing)} reference fields missing (not skipped silently): " +
               ", ".join(missing[:8]) + ("..." if len(missing) > 8 else ""))
     # 双向核对：参考侧有、JAX 侧漏输出的场同样计入失败（step0 只作初值，
     # 不参与比较）。此前遍历只由 JAX 文件驱动，JAX 漏一个 RK 阶段检不出。
@@ -350,81 +353,96 @@ def cmd_diff(args):
         if f"cons {tag} step{step}" not in seen:
             extra_ref.append(f"cons {tag} step{step}")
     if extra_ref:
-        print(f"参考侧有 {len(extra_ref)} 组输出 JAX 侧缺失：" +
+        print(f"the reference side has {len(extra_ref)} output groups missing on the JAX side: " +
               ", ".join(sorted(set(extra_ref))[:8]))
     if malformed:
-        print(f"{len(malformed)} 个畸形/无法解析的文件名（按 FAIL 计）：" +
+        print(f"{len(malformed)} malformed/unparseable file names (counted as FAIL): " +
               ", ".join(malformed[:8]))
     incomplete = bool(missing or extra_ref or malformed)
     if checked == 0:
-        print("\n没有可比对的场：检查 ref/jax 目录的文件名与步号是否对齐")
+        print("\nno comparable fields: check that the file names and step numbers in the ref/jax "
+              "directories line up")
         return 1
     # 判定文字与退出码同源：场不齐（缺参考/漏输出）一律 FAIL，不再出现
     # "打印 PASS 但返回 1" 的分歧（2026-11-23 修）
     ok = worst < 1e-12 and not incomplete
     verdict = ("PASS" if ok else
-               "FAIL（" + ("场不齐：" + (f"缺{len(missing)}参考/" if missing else "")
-                + (f"漏{len(set(extra_ref))}组JAX输出" if extra_ref else "")
-                if incomplete else "数值超差"
-                ) + "；进入定位流程：换格式二分 / 查该场对应环节）")
+               "FAIL (" + ("incomplete field set: "
+                           + (f"missing {len(missing)} reference/" if missing else "")
+                + (f"{len(set(extra_ref))} JAX output groups not written" if extra_ref else "")
+                if incomplete else "values exceed the tolerance"
+                ) + "; enter the localization workflow: bisect by switching schemes / check the "
+                    "stage corresponding to that field)")
     print(f"\ncompared {checked} fields, worst = {worst:.3e} @ {worst_name}\n"
-          f"判定：{verdict}")
+          f"verdict: {verdict}")
     return 0 if ok else 1
 
 
 def main():
     """建立 dat2npz、jax-run、diff 三个子命令并分发执行。"""
-    p = argparse.ArgumentParser(description="opencfd 对拍工具")
+    p = argparse.ArgumentParser(description="opencfd comparison tool against the original code")
     sub = p.add_subparsers(dest="cmd", required=True)
     sp = sub.add_parser("dat2npz")
-    sp.add_argument("dump_dir", help="原版 dump/ 目录（main_dump 的文本）")
+    sp.add_argument("dump_dir",
+                    help="dump/ directory of the original code (text written by main_dump)")
     sp.add_argument("--out", default="dump-npz")
     sp2 = sub.add_parser("jax-run")
     sp2.add_argument("--case", default="sod",
                      choices=["sod", "tg", "poiseuille", "channel"])
     sp2.add_argument("--in", dest="infile", default=None,
-                     help="原码 in 文件（case=channel 必需）")
+                     help="in file of the original code (required for case=channel)")
     sp2.add_argument("--field", default=None,
-                     help="原码场文件（opencfd.dat / OCFD000xx.dat），channel 初场")
+                     help="field file of the original code (opencfd.dat / OCFD000xx.dat), channel "
+                          "initial field")
     sp2.add_argument("--mesh", default=None,
-                     help="原码 OCFD3d-Mesh.dat；给出则按 JAC_BOUND=1 接入度量")
+                     help="OCFD3d-Mesh.dat of the original code; when given, the metrics are taken "
+                          "from it following JAC_BOUND=1")
     sp2.add_argument("--ni", type=int, default=128)
     sp2.add_argument("--nj", type=int, default=8)
     sp2.add_argument("--nk", type=int, default=4,
-                     help="k 向网格数，必须等于 in 文件 GRID_3D 的第三个数")
+                     help="number of grid points in k, must equal the third number of GRID_3D in "
+                          "the original code's in file")
     sp2.add_argument("--steps", type=int, default=3)
     sp2.add_argument("--dt", type=float, default=0.001)
     sp2.add_argument("--Re", type=float, default=1000.0)
     sp2.add_argument("--Ama", type=float, default=0.1)
     sp2.add_argument("--ref-t", type=float, default=None,
-                     help="有量纲参考温度(K)，必须与原码 in 文件的 T_REF 同值"
-                          "（缺省 288.15 K；Ref_T 只影响 μ 的温度曲线，"
-                          "μ(T=1)=1/Re 与它无关）")
+                     help="dimensional reference temperature (K), must equal T_REF in the original "
+                          "code's in file"
+                          " (default 288.15 K; Ref_T only affects the temperature curve of mu, "
+                          "mu(T=1)=1/Re does not depend on it)")
     sp2.add_argument("--pr", type=float, default=0.7,
-                     help="Prandtl 数，必须与原码 PR 同值")
+                     help="Prandtl number, must equal PR of the original code")
     sp2.add_argument("--vis-order", default="CD6", choices=["CD6", "CD8"],
-                     help="粘性导数格式，必须与原码 SCHEME_VIS 同值")
+                     help="viscous derivative scheme, must equal SCHEME_VIS of the original code")
     sp2.add_argument("--forcing-work", default="off", choices=["on", "off"],
-                     help="体积力能量源 rho*u*G。缺省 off = 与原码 channel 模块"
-                          "（只做 du[1] += F*rho）逐项一致")
+                     help="body force energy source rho*u*G. Default off = matches the channel "
+                          "module of the original code"
+                          " (which only does du[1] += F*rho) term by term")
     for _a in "xyz":
         sp2.add_argument(f"--dx-{_a}", type=float, default=None,
-                         help=f"覆盖 {_a} 轴物理步长。原码 hx=1/(NX-1)"
-                              f"（OCFD_init.cu:29-31）；JAX 算例缺省 1/N，对拍必须显式给")
+                         help=f"override the physical step size along the {_a} axis. The original "
+                              f"code uses hx=1/(NX-1)"
+                              f" (OCFD_init.cu:29-31); JAX cases default to 1/N, so the comparison "
+                              f"against the original code must give it explicitly")
     sp2.add_argument("--p-grad", type=float, default=0.1)
     sp2.add_argument("--scheme", default="UP7",
-                     help="无粘格式：UP7/WENO5/WENO7/WENO7-SYMBO/NND2/"
-                          "OMP6-1/2/3，或原码 in 文件的 OMP6_HR/OMP6_LD/OMP6_CD8")
+                     help="inviscid scheme: UP7/WENO5/WENO7/WENO7-SYMBO/NND2/"
+                          "OMP6-1/2/3, or OMP6_HR/OMP6_LD/OMP6_CD8 from the original code's in "
+                          "file")
     sp2.add_argument("--viscous", action="store_true",
-                     help="忽略：原码 du_comput 恒含粘性项，这里也恒加")
+                     help="ignored: du_comput of the original code always includes the viscous "
+                          "terms, and they are always added here as well")
     sp2.add_argument("--fp64", action="store_true",
-                     help="忽略：对拍恒为 FP64（x64 已在入口强制开启）")
+                     help="ignored: the comparison against the original code is always FP64 (x64 "
+                          "is forced on at the entry)")
     sp2.add_argument("--ref-dir", default="dump-npz",
-                     help="原版 step0 初值所在目录（dat2npz 产物）")
+                     help="directory holding the step0 initial values of the original code (output "
+                          "of dat2npz)")
     sp2.add_argument("--out", default="dump-jax")
     sp3 = sub.add_parser("diff")
-    sp3.add_argument("ref_dir", help="原版 npz 目录（dat2npz 产物）")
-    sp3.add_argument("jax_dir", help="JAX npz 目录（jax-run 产物）")
+    sp3.add_argument("ref_dir", help="npz directory of the original code (output of dat2npz)")
+    sp3.add_argument("jax_dir", help="JAX npz directory (output of jax-run)")
     args = p.parse_args()
     if args.cmd == "dat2npz":
         cmd_dat2npz(args)

@@ -61,15 +61,16 @@ def override(src: Path, out: Path, bc: str, bc_type: str) -> str:
     已有的产物。
     """
     if src.resolve() == out.resolve():
-        raise SystemExit("--out 不能与 --src 相同：派生网格不得覆盖源文件")
+        raise SystemExit("--out must not be the same as --src: the derived mesh must not overwrite "
+                         "the source file")
     try:
         _string_bytes(bc_type)
     except UnicodeEncodeError:
-        raise SystemExit(f"新的 BCType 只能用 ASCII 字符：{bc_type!r}") from None
+        raise SystemExit(f"the new BCType may only use ASCII characters: {bc_type!r}") from None
     with h5py.File(src, "r") as f:
         nodes = _find_bc(f, bc)
         if len(nodes) != 1:
-            raise SystemExit(f"名为 {bc!r} 的 BC_t 节点应恰有 1 个，找到 {len(nodes)} 个")
+            raise SystemExit(f"exactly 1 BC_t node named {bc!r} is expected, found {len(nodes)}")
         old = np.asarray(nodes[0][" data"][()]).tobytes().decode("ascii")
     tmp = out.with_name(out.name + ".tmp")
     try:
@@ -85,16 +86,18 @@ def override(src: Path, out: Path, bc: str, bc_type: str) -> str:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="只改一条边条的 BCType，派生新的 CGNS/HDF5 网格")
+    ap = argparse.ArgumentParser(description="change only the BCType of one BC patch and derive a "
+                                             "new CGNS/HDF5 mesh")
     ap.add_argument("--src", default=str(HERE / "testcgnstest_ystr.cgns"))
     ap.add_argument("--out", default=str(HERE / "testcgnstest_ystr_nr.cgns"))
-    ap.add_argument("--bc", default="dom-5", help="要改的 BC_t 节点名（ZoneBC 下，原样匹配）")
-    ap.add_argument("--type", default="BCOutflowSupersonic", help="新的 BCType")
+    ap.add_argument("--bc", default="dom-5",
+                    help="name of the BC_t node to change (under ZoneBC, matched literally)")
+    ap.add_argument("--type", default="BCOutflowSupersonic", help="new BCType")
     args = ap.parse_args()
     src, out = Path(args.src), Path(args.out)
     old = override(src, out, args.bc, args.type)
-    print(f"{out.name}: {args.bc} 的 BCType {old!r} -> {args.type!r}")
-    print(f"  源文件 SHA-256 {hashlib.sha256(src.read_bytes()).hexdigest()}")
+    print(f"{out.name}: BCType of {args.bc} {old!r} -> {args.type!r}")
+    print(f"  source file SHA-256 {hashlib.sha256(src.read_bytes()).hexdigest()}")
 
 
 if __name__ == "__main__":

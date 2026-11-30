@@ -72,7 +72,7 @@ def test_exact_compares_a_flat_sample_as_one_component():
 
 
 @pytest.mark.skipif(all(device.platform == "cpu" for device in jax.devices()),
-                    reason="没有 GPU")
+                    reason="no GPU")
 def test_exact_sees_where_a_real_array_lives():
     """有 GPU 的机器上：同一个数放在两张设备上，``exact`` 认得出哪一份在 GPU 上。"""
     ones = np.ones(SHAPE)

@@ -1,7 +1,6 @@
 """openjaxYUM 的入口：``import oj`` 以后用 ``load``、``run``、``steps``。
 
-    config = {...}                  # 和 input.json 同样结构的字典；也可以直接给文件的路径
-    case = oj.load(config)          # 读配置，连带网格
+    case = oj.load("input.json")    # 读配置文件，连带网格；也接受同样结构的配置字典
     field = oj.run(case)            # 算到尾，返回原始变量 ρ、u、v、w、T
     for step, t, field in oj.steps(case, boundary=my_boundary):
         ...                         # 每算完一步交出一次，可以带自己写的边界函数

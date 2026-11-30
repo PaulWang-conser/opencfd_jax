@@ -174,10 +174,10 @@ def test_plate_reads_ocfd_1d_profile(tmp_path):
 def test_profile_point_count_must_match_grid(tmp_path):
     path = tmp_path / "bad.dat"
     path.write_text("y rho u v T\n0 1 1 0 1\n", encoding="utf-8")
-    with pytest.raises(SetupError, match="逐点对应"):
+    with pytest.raises(SetupError, match="one for one"):
         cases.build_case(_ns(nj=2, inflow_profile=str(path)))
 
 
 def test_profile_file_missing_is_setup_error(tmp_path):
-    with pytest.raises(SetupError, match="不存在"):
+    with pytest.raises(SetupError, match="does not exist"):
         cases.build_case(_ns(inflow_profile=str(tmp_path / "nope.dat")))

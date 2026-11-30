@@ -44,7 +44,7 @@ def read_inflow_profile(path, nj: Optional[int], cv: float) -> np.ndarray:
     """
     p = Path(path)
     if not p.is_file():
-        raise SetupError(f"入口剖面文件不存在：{p}")
+        raise SetupError(f"inflow profile file does not exist: {p}")
     rows = []
     with p.open("r", encoding="utf-8", errors="replace") as f:
         for lineno, line in enumerate(f, start=1):
@@ -56,23 +56,25 @@ def read_inflow_profile(path, nj: Optional[int], cv: float) -> np.ndarray:
             parts = text.replace(",", " ").split()
             if len(parts) < 5:
                 raise SetupError(
-                    f"入口剖面 {p} 第 {lineno} 行需要 5 列（y rho u v T），"
-                    f"实际 {len(parts)} 列")
+                    f"inflow profile {p} line {lineno} needs 5 columns (y rho u v T), "
+                    f"got {len(parts)}")
             try:
                 rows.append([float(t) for t in parts[:5]])
             except ValueError as exc:
                 raise SetupError(
-                    f"入口剖面 {p} 第 {lineno} 行无法解析为浮点数：{text}") from exc
+                    f"inflow profile {p} line {lineno} cannot be parsed as floating point numbers: "
+                    f"{text}") from exc
     if not rows:
-        raise SetupError(f"入口剖面 {p} 没有数据行（首行应为表头）")
+        raise SetupError(f"inflow profile {p} has no data rows (the first line should be a header)")
     data = np.asarray(rows, dtype=np.float64)
     if nj is not None and data.shape[0] != int(nj):
         raise SetupError(
-            f"入口剖面 {p} 有 {data.shape[0]} 个点，网格 j 方向是 {int(nj)} 个点；"
-            "剖面必须与格点逐点对应（程序不做插值）")
+            f"inflow profile {p} has {data.shape[0]} points, the mesh has {int(nj)} points "
+            f"along j; the profile must match the grid points one for one "
+            "(the program does not interpolate)")
     y, rho, u, v, T = (data[:, 0], data[:, 1], data[:, 2], data[:, 3], data[:, 4])
     if not np.all(np.isfinite(data)):
-        raise SetupError(f"入口剖面 {p} 含非有限值")
+        raise SetupError(f"inflow profile {p} contains non-finite values")
     if np.any(rho <= 0.0) or np.any(T <= 0.0):
-        raise SetupError(f"入口剖面 {p} 的 rho/T 必须为正")
+        raise SetupError(f"rho/T in the inflow profile {p} must be positive")
     return profile_to_cons(y, rho, u, v, T, cv)

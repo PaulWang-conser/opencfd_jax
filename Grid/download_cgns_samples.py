@@ -39,19 +39,29 @@ BASE = "https://cgns.org/_downloads"
 # name -> (hash 段, 说明)
 CATALOG = {
     # ---- 结构化，单块 ----
-    "bump.cgns.gz": ("f535ec98e2eef06feb6202e171045d6b", "ADF｜单块｜轴对称凸包，格心解"),
-    "bump_hdf5.cgns.gz": ("34baf05667ffeecd7203fa4a1eeac93d", "HDF5｜单块｜同上"),
-    "delta.cgns.gz": ("3e3b85068444186453786bb99305f597", "ADF｜单块｜三维三角翼，格心解"),
-    "delta_vertex.cgns.gz": ("22e92c277b1a35489bf29cd7c7aae475", "ADF｜单块｜同上，顶点解"),
+    "bump.cgns.gz": ("f535ec98e2eef06feb6202e171045d6b",
+                     "ADF|single-block|axisymmetric bump, cell-centered solution"),
+    "bump_hdf5.cgns.gz": ("34baf05667ffeecd7203fa4a1eeac93d", "HDF5|single-block|same as above"),
+    "delta.cgns.gz": ("3e3b85068444186453786bb99305f597",
+                      "ADF|single-block|3D delta wing, cell-centered solution"),
+    "delta_vertex.cgns.gz": ("22e92c277b1a35489bf29cd7c7aae475",
+                             "ADF|single-block|same as above, vertex-centered solution"),
     # ---- 结构化，多块 ----
-    "5blocks.cgns.gz": ("ac7fa3af74eef5849010991c56cfb026", "ADF｜5 块｜最经典的多块结构化样例，21 KB"),
-    "multi.cgns.gz": ("12d778c06cc3396538e91a661e2954a0", "ADF｜多块｜CFL3D 输出的 4 块网格"),
-    "multi_hdf5.cgns.gz": ("f4fd85803e19a6aa9f7fc58ab110f1cd", "HDF5｜多块｜同上，可用 h5py 直接看结构"),
-    "oversetnasa1.cgns.gz": ("04cc9bb3357c797e70221d4f817ecdcd", "ADF｜5 块｜1to1 + 重叠连接混合，二维机翼"),
-    "oversetnasa2.cgns.gz": ("1f8b964176f01d8517e25df84efc40d6", "ADF｜多块｜重叠网格"),
-    "dlr-f6.coar.cgns.gz": ("6b2988b92a91e261e7dfbaae1f2a92c5", "ADF｜26 块｜DLR-F6 翼身组合，55 MB"),
+    "5blocks.cgns.gz": ("ac7fa3af74eef5849010991c56cfb026",
+                        "ADF|5 blocks|the classic multi-block structured sample, 21 KB"),
+    "multi.cgns.gz": ("12d778c06cc3396538e91a661e2954a0",
+                      "ADF|multi-block|4-block mesh output by CFL3D"),
+    "multi_hdf5.cgns.gz": ("f4fd85803e19a6aa9f7fc58ab110f1cd",
+                           "HDF5|multi-block|same as above, structure can be inspected "
+                           "directly with h5py"),
+    "oversetnasa1.cgns.gz": ("04cc9bb3357c797e70221d4f817ecdcd",
+                             "ADF|5 blocks|mixed 1to1 + overset connections, 2D airfoil"),
+    "oversetnasa2.cgns.gz": ("1f8b964176f01d8517e25df84efc40d6", "ADF|multi-block|overset mesh"),
+    "dlr-f6.coar.cgns.gz": ("6b2988b92a91e261e7dfbaae1f2a92c5",
+                            "ADF|26 blocks|DLR-F6 wing-body, 55 MB"),
     # ---- 非结构（仅作对照）----
-    "yf17_hdf5.cgns.gz": ("65ab7b41b4913156194114239631fee5", "HDF5｜非结构｜YF-17，带边界条件"),
+    "yf17_hdf5.cgns.gz": ("65ab7b41b4913156194114239631fee5",
+                          "HDF5|unstructured|YF-17, with boundary conditions"),
 }
 
 DEFAULT = ["5blocks.cgns.gz", "multi_hdf5.cgns.gz"]
@@ -81,17 +91,19 @@ def download(name, outdir, keep_gz=True):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="下载 CGNS 官方样例网格（HTTP 直链，不用 git）")
-    ap.add_argument("files", nargs="*", help="要下载的文件名，见 --list")
-    ap.add_argument("--list", action="store_true", help="只打印清单和链接")
-    ap.add_argument("--all", action="store_true", help="下载 CATALOG 里全部条目")
-    ap.add_argument("--outdir", default=None, help="输出目录，默认脚本旁的 samples/")
+    ap = argparse.ArgumentParser(description="download the official CGNS sample meshes (direct "
+                                             "HTTP links, no git)")
+    ap.add_argument("files", nargs="*", help="names of the files to download, see --list")
+    ap.add_argument("--list", action="store_true", help="only print the list and links")
+    ap.add_argument("--all", action="store_true", help="download every entry in CATALOG")
+    ap.add_argument("--outdir", default=None,
+                    help="output directory, default is samples/ next to the script")
     args = ap.parse_args(argv)
 
     if args.list:
-        print("可用样例（%d 个）：" % len(CATALOG))
+        print("available samples (%d):" % len(CATALOG))
         for k, (h, note) in sorted(CATALOG.items()):
-            print("  %-24s %-42s %s" % (k, note, url_of(k)))
+            print("  %-24s %s  %s" % (k, note, url_of(k)))     # 英文说明长短不一，不再对齐成列
         return 0
 
     outdir = args.outdir or os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples")
@@ -100,23 +112,26 @@ def main(argv=None):
     want = list(CATALOG) if args.all else (args.files or DEFAULT)
     unknown = [w for w in want if w not in CATALOG]
     if unknown:
-        print("未知文件名：%s（用 --list 查看可用清单）" % ", ".join(unknown), file=sys.stderr)
+        print("unknown file names: %s (use --list to see the available list)"
+              % ", ".join(unknown), file=sys.stderr)
         return 2
 
-    print("输出目录：%s" % outdir)
+    print("output directory: %s" % outdir)
     failed = []
     for name in want:
         try:
             download(name, outdir)
         except Exception as exc:  # 网络/链接失效都归到这里，最后统一报告
             failed.append((name, repr(exc)))
-            print("  下载失败 %s: %r" % (name, exc))
+            print("  download failed %s: %r" % (name, exc))
     if failed:
-        print("\n%d 个失败：" % len(failed))
+        print("\n%d failed:" % len(failed))
         for n, e in failed:
             print("  %s %s" % (n, e))
         return 1
-    print("\n完成。校验建议：python -c \"import h5py;f=h5py.File(r'%s','r');print(list(f.keys()))\"" % os.path.join(outdir, "multi_hdf5.cgns"))
+    print("\ndone. suggested check: python -c \"import h5py;"
+          "f=h5py.File(r'%s','r');print(list(f.keys()))\""
+          % os.path.join(outdir, "multi_hdf5.cgns"))
     return 0
 
 

@@ -18,7 +18,7 @@
 旁记文件在而它读不出来时报错，不悄悄按各块自己的轴长算）。
 
 预设：x2、y2、t3、t3v 从 plate 网格切出；x2i6 是给 U3、U4 用的定向网格；
-box27 是 3×3×3 切开的全远场小立方体（每块 9×9×9，中心块六面全是切口），直接
+box27 是 3×3×3 切开的全远场小长方体（每块 9×9×9，中心块六面全是切口），直接
 生成，不从 plate 派生。
 """
 
@@ -47,7 +47,7 @@ DEFAULT_SRC = HERE / "testcgnstest_ystr.cgns"      # y 向拉伸的 plate，100�
 
 # 各轴的切口下标（0-based 的顶点层），针对 100×40×40 的 plate 网格
 _CUTS = {"x2": ([50], [], []), "y2": ([], [20], []), "x2i6": ([6], [], [])}
-BOX_SIZE = (25, 25, 25)                   # box27 的整块：25×25×25 的均匀立方体
+BOX_SIZE = (25, 25, 25)                   # box27 的整块：25×25×25 的均匀长方体
 BOX_CUTS = ([8, 16], [8, 16], [8, 16])
 PRESETS = (*_CUTS, "t3", "t3v", "box27")
 
@@ -59,8 +59,8 @@ def _parts(cuts, size):
         if (list(cuts[axis]) != sorted(set(cuts[axis]))
                 or any(not 0 < cut < size[axis] for cut in cuts[axis])):
             raise ValueError(
-                f"{AXIS_NAMES[axis]} 向的切口 {list(cuts[axis])} 不在 1 到 "
-                f"{size[axis] - 1} 之间，或有重复")
+                f"the {AXIS_NAMES[axis]} cuts {list(cuts[axis])} are not between 1 and "
+                f"{size[axis] - 1}, or are duplicated")
         edges = [0, *cuts[axis], size[axis]]
         parts.append([(edges[n], edges[n + 1] + (1 if n < len(edges) - 2 else 0))
                       for n in range(len(edges) - 1)])
@@ -138,7 +138,7 @@ def _periodic_axes(zone) -> tuple[int, ...]:
 
 
 def box_source():
-    """box27 的“源”：25×25×25 的均匀立方体，三个方向的间距不同，六个面全是远场
+    """box27 的“源”：25×25×25 的均匀长方体，三个方向的间距不同，六个面全是远场
     （下标是 0-based 闭区间，和读进来的 CGNS 边条一致）。"""
     k, j, i = np.meshgrid(*(np.arange(n) for n in BOX_SIZE), indexing="ij")
     m = BOX_SIZE[0] - 1
@@ -177,7 +177,8 @@ def _outer_faces(zone, blocks):
         axes = mesh_cgns.face_axes(lo, hi)
         side = None if axes is None else mesh_cgns.side_of_face(axes[0], lo, size)
         if side is None:
-            raise ValueError(f"源网格的边条 {bc.name} 不是落在某个侧面上的面片")
+            raise ValueError(f"BC patch {bc.name} of the source mesh is not a face patch lying on "
+                             f"one of the side faces")
         patches.append((side, bc.name, bc.bc_type,
                         tuple((min(lo[a], hi[a]), max(lo[a], hi[a]) + 1)
                               for a in range(3))))
@@ -204,8 +205,9 @@ def _outer_faces(zone, blocks):
                 covered += np.prod([hi - lo for lo, hi in clip])
             if covered != area:
                 raise ValueError(
-                    f"块 {name} 的 {side} 面在全局边界上，源网格却只在那儿给了 "
-                    f"{covered} 个面元的边条（共 {area} 个）")
+                    f"block {name}: its {side} face lies on the global boundary, but the source "
+                    f"mesh gives BC patches for only "
+                    f"{covered} face cells there ({area} in total)")
             out[name] += pieces
     return out
 
@@ -219,19 +221,21 @@ def split_zone(zone, blocks):
     边条；切开了报错（两个对应的周期面分属两块，求解器不支持）。源网格带着 1to1
     连接（含用自连接表示的周期）的直接拒绝：周期只认边条写法。
     """
-    linked = [f"{conn.name} → {conn.donor_zone}" for conn in getattr(zone, "connections", ())]
+    linked = [f"{conn.name} -> {conn.donor_zone}" for conn in getattr(zone, "connections", ())]
     if linked:
         raise ValueError(
-            f"源网格带着 1to1 连接 {linked}：切网格只接受没有连接的单块网格；周期要写成边条 "
-            "BCSymmetryPolar（同轴正负成对），不认 1to1 自连接（jisen 2026-11-29 定）")
+            f"the source mesh carries 1to1 connections {linked}: splitting the mesh only accepts a "
+            f"single-block mesh without connections; periodicity must be written as BC patches "
+            "BCSymmetryPolar (the + and - faces paired on the same axis); 1to1 self-connections "
+            "are not recognized (decided by jisen 2026-11-29)")
     size = tuple(zone.vertex_size)
     for name, block in blocks:
         for axis in range(3):
             if not 0 <= block[2 * axis] < block[2 * axis + 1] <= size[axis]:
                 raise ValueError(
-                    f"块 {name} 在 {AXIS_NAMES[axis]} 向的范围 "
-                    f"{block[2 * axis]}..{block[2 * axis + 1]} 超出源网格的 "
-                    f"{size[axis]} 个顶点，或为空")
+                    f"the range of block {name} along {AXIS_NAMES[axis]}, "
+                    f"{block[2 * axis]}..{block[2 * axis + 1]}, exceeds the "
+                    f"{size[axis]} vertices of the source mesh, or is empty")
     coords = {}
     for name, block in blocks:
         i0, i1, j0, j1, k0, k1 = block
@@ -241,9 +245,11 @@ def split_zone(zone, blocks):
         for name, block in blocks:
             if block[2 * axis] != 0 or block[2 * axis + 1] != size[axis]:
                 raise ValueError(
-                    f"周期方向 {AXIS_NAMES[axis]} 被切开了：块 {name} 在这个方向只覆盖 "
-                    f"{block[2 * axis]}..{block[2 * axis + 1]}（整条轴是 0..{size[axis]}）；"
-                    "两个对应的周期面分属两块，求解器不支持，周期要留在同一个块内")
+                    f"the periodic direction {AXIS_NAMES[axis]} is cut: block {name} covers only "
+                    f"{block[2 * axis]}..{block[2 * axis + 1]} in this direction (the whole axis "
+                    f"is 0..{size[axis]}); "
+                    "the two matching periodic faces fall in two blocks, which the solver does not "
+                    "support; periodicity must stay within one block")
     records = {name: [] for name, _ in blocks}
     _link_cuts(blocks, records)
     bcs = _outer_faces(zone, blocks)
@@ -273,7 +279,8 @@ def write_preset(preset, out_dir, src=None) -> Path:
     else:
         source = Path(src or DEFAULT_SRC)
         if out.resolve() == source.resolve():
-            raise SystemExit("输出路径不能等于源网格：派生网格不得覆盖源文件")
+            raise SystemExit("the output path must not equal the source mesh: the derived mesh "
+                             "must not overwrite the source file")
         zone = mesh_cgns.read_cgns_zone(source, validate=False)
     blocks = preset_blocks(preset, zone.vertex_size)
     specs = split_zone(zone, blocks)
@@ -290,12 +297,13 @@ def write_preset(preset, out_dir, src=None) -> Path:
 
 
 def main(argv=None) -> None:
-    ap = argparse.ArgumentParser(description="从 plate 单块网格切出第六步的多块网格")
+    ap = argparse.ArgumentParser(description="split the multi-block meshes from the plate "
+                                             "single-block mesh")
     ap.add_argument("--preset", default="all", choices=("all", *PRESETS),
-                    help="预设名；all 写全部预设")
-    ap.add_argument("--src", default=str(DEFAULT_SRC), help="源网格（单块 CGNS）")
+                    help="preset name; all writes every preset")
+    ap.add_argument("--src", default=str(DEFAULT_SRC), help="source mesh (single-block CGNS)")
     ap.add_argument("--out-dir", default=str(HERE / "step6_meshes"),
-                    help="输出目录；每个预设写出 <名字>.cgns 和 <名字>.json")
+                    help="output directory; each preset is written as <name>.cgns and <name>.json")
     args = ap.parse_args(argv)
     for preset in (PRESETS if args.preset == "all" else (args.preset,)):
         print(f"written: {write_preset(preset, Path(args.out_dir), Path(args.src))}")

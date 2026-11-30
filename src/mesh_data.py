@@ -63,18 +63,18 @@ class FaceBoundary:
         """拒绝拼错的面名、轴号、来源和热条件，避免描述悄悄失真。"""
         side = normalize_side(self.side)
         if self.axis not in (0, 1, 2):
-            raise ValueError(f"axis 必须是 0/1/2，得到 {self.axis!r}")
+            raise ValueError(f"axis must be 0/1/2, got {self.axis!r}")
         if side[0] != AXIS_NAMES[self.axis]:
-            raise ValueError(f"side={side} 与 axis={self.axis} 不一致")
+            raise ValueError(f"side={side} does not match axis={self.axis}")
         object.__setattr__(self, "side", side)
         if self.kind not in _VALID_KINDS:
-            raise ValueError(f"kind 必须是 {_VALID_KINDS} 之一，得到 {self.kind!r}")
+            raise ValueError(f"kind must be one of {_VALID_KINDS}, got {self.kind!r}")
         if self.executor not in (_EXEC_HALO, _EXEC_CALLBACK, _EXEC_CALLBACK_HALO):
-            raise ValueError(f"未知 executor: {self.executor!r}")
+            raise ValueError(f"unknown executor: {self.executor!r}")
         if self.thermal not in _VALID_THERMAL:
-            raise ValueError(f"未知 thermal: {self.thermal!r}")
+            raise ValueError(f"unknown thermal: {self.thermal!r}")
         if not isinstance(self.params, MappingABC):
-            raise ValueError(f"params 必须是映射，得到 {self.params!r}")
+            raise ValueError(f"params must be a mapping, got {self.params!r}")
         object.__setattr__(self, "params",
                            MappingProxyType(dict(self.params)))
 
@@ -96,7 +96,7 @@ class BlockMesh:
     def __post_init__(self):
         """确认六侧齐全且按规范顺序排列，方便按名字查找。"""
         if len(self.faces) != 6 or tuple(f.side for f in self.faces) != SIDES:
-            raise ValueError(f"faces 必须按 {SIDES} 顺序给出六侧")
+            raise ValueError(f"faces must give the six sides in the order {SIDES}")
 
     def face(self, side: str) -> FaceBoundary:
         """按规范面名取单侧面描述。"""
@@ -126,15 +126,15 @@ class BlockMesh:
 def _as_floats(raw, name, length=3):
     """把算例里的步长读成有限浮点三元组，拒绝长度或类型不对的值。"""
     if raw is None:
-        raise ValueError(f"case 缺少 {name}")
+        raise ValueError(f"case is missing {name}")
     try:
         values = tuple(float(x) for x in raw)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} 必须是可转成浮点的长度 3 序列") from exc
+        raise ValueError(f"{name} must be a sequence of length 3 convertible to float") from exc
     if len(values) != length:
-        raise ValueError(f"{name} 需要 {length} 个值，得到 {values}")
+        raise ValueError(f"{name} needs {length} values, got {values}")
     if not all(v == v and abs(v) != float("inf") for v in values):
-        raise ValueError(f"{name} 含非有限值: {values}")
+        raise ValueError(f"{name} contains a non-finite value: {values}")
     return values
 
 
@@ -143,9 +143,9 @@ def _as_ints(raw, name, length=None):
     try:
         values = tuple(int(x) for x in raw)
     except (TypeError, ValueError) as exc:
-        raise ValueError(f"{name} 必须是整数序列") from exc
+        raise ValueError(f"{name} must be a sequence of integers") from exc
     if length is not None and len(values) != length:
-        raise ValueError(f"{name} 需要 {length} 个值，得到 {values}")
+        raise ValueError(f"{name} needs {length} values, got {values}")
     return values
 
 
@@ -184,17 +184,18 @@ def _plate_faces(dif_bound, dif_axis_map, Tw=1.0):
     """
     return (
         _face("i-", INFLOW, _EXEC_CALLBACK, dif_bound, dif_axis_map,
-              "入口剖面：边界点 + 四层鬼层（通用 INFLOW）",
+              "inflow profile: boundary points + four ghost layers (generic INFLOW)",
               params={"profile": "inflow"}),
         _face("i+", OUTFLOW, _EXEC_CALLBACK, dif_bound, dif_axis_map,
-              "出口不赋值：保持已有状态鬼层"),
+              "outflow is not assigned: existing state ghost layers are kept"),
         _face("j-", WALL, _EXEC_CALLBACK, dif_bound, dif_axis_map,
-              "无滑移等温壁：只写壁面点，鬼层清零（plate.apply）",
+              "no-slip isothermal wall: writes only the wall points, ghost layers zeroed "
+              "(plate.apply)",
               thermal="isothermal", params={"Tw": float(Tw)}),
         _face("j+", FARFIELD, _EXEC_CALLBACK, dif_bound, dif_axis_map,
-              "顶部远场：只写最后一层内点（通用 FARFIELD）"),
-        _face("k-", PERIODIC, _EXEC_HALO, dif_bound, dif_axis_map, "周期"),
-        _face("k+", PERIODIC, _EXEC_HALO, dif_bound, dif_axis_map, "周期"),
+              "top farfield: writes only the last layer of interior points (generic FARFIELD)"),
+        _face("k-", PERIODIC, _EXEC_HALO, dif_bound, dif_axis_map, "periodic"),
+        _face("k+", PERIODIC, _EXEC_HALO, dif_bound, dif_axis_map, "periodic"),
     )
 
 
@@ -206,16 +207,18 @@ def _channel_faces(channel_bc, dif_bound, dif_axis_map):
     Tw_bottom = float(channel_bc.Tw_bottom)
     Tw_top = float(channel_bc.Tw_top)
     return (
-        _face("i-", PERIODIC, _EXEC_HALO, dif_bound, dif_axis_map, "周期"),
-        _face("i+", PERIODIC, _EXEC_HALO, dif_bound, dif_axis_map, "周期"),
+        _face("i-", PERIODIC, _EXEC_HALO, dif_bound, dif_axis_map, "periodic"),
+        _face("i+", PERIODIC, _EXEC_HALO, dif_bound, dif_axis_map, "periodic"),
         _face("j-", WALL, _EXEC_CALLBACK_HALO, dif_bound, dif_axis_map,
-              f"下壁无滑移{_thermal_for_tw(Tw_bottom)}壁：只写壁面层，鬼层清零（ChannelBC.apply）",
+              f"bottom no-slip {_thermal_for_tw(Tw_bottom)} wall: writes only the wall layer, "
+              f"ghost layers zeroed (ChannelBC.apply)",
               thermal=_thermal_for_tw(Tw_bottom), params={"Tw": Tw_bottom}),
         _face("j+", WALL, _EXEC_CALLBACK_HALO, dif_bound, dif_axis_map,
-              f"上壁无滑移{_thermal_for_tw(Tw_top)}壁：只写壁面层，鬼层清零（ChannelBC.apply）",
+              f"top no-slip {_thermal_for_tw(Tw_top)} wall: writes only the wall layer, ghost "
+              f"layers zeroed (ChannelBC.apply)",
               thermal=_thermal_for_tw(Tw_top), params={"Tw": Tw_top}),
-        _face("k-", PERIODIC, _EXEC_HALO, dif_bound, dif_axis_map, "周期"),
-        _face("k+", PERIODIC, _EXEC_HALO, dif_bound, dif_axis_map, "周期"),
+        _face("k-", PERIODIC, _EXEC_HALO, dif_bound, dif_axis_map, "periodic"),
+        _face("k+", PERIODIC, _EXEC_HALO, dif_bound, dif_axis_map, "periodic"),
     )
 
 
@@ -227,25 +230,29 @@ def _generic_faces(bcs, dif_bound, dif_axis_map):
             side = AXIS_NAMES[axis] + sign
             if bc == PERIODIC:
                 faces.append(_face(side, PERIODIC, _EXEC_HALO, dif_bound,
-                                   dif_axis_map, "周期"))
+                                   dif_axis_map, "periodic"))
             elif bc in (OUTFLOW, NONREFLECTING):
                 faces.append(_face(side, bc, _EXEC_HALO, dif_bound, dif_axis_map,
-                                   "出流（鬼层保持）" if bc == OUTFLOW else "无反射出流"))
+                                   "outflow (ghost layers kept)" if bc == OUTFLOW
+                                   else "non-reflecting outflow"))
             elif bc == WALL:
                 if axis != 1:
                     raise ValueError(
-                        f"{side} 的通用 WALL 不可用：壁面镜像只支持计算 j 方向"
-                        f"（axis=1）；得到 axis={axis}")
+                        f"generic WALL is not available for {side}: wall mirroring only supports "
+                        f"the computational j direction"
+                        f" (axis=1); got axis={axis}")
                 faces.append(_face(side, WALL, _EXEC_HALO, dif_bound,
-                                   dif_axis_map, "壁面镜像鬼胞"))
+                                   dif_axis_map, "wall mirror ghost cells"))
             elif bc == FARFIELD:
                 faces.append(_face(side, FARFIELD, _EXEC_HALO, dif_bound,
                                    dif_axis_map,
-                                   "远场 Dirichlet：边界内点 + 两侧鬼层"))
+                                   "farfield Dirichlet: boundary interior points + ghost layers on "
+                                   "both sides"))
             else:
                 raise ValueError(
-                    f"{side} 的轴级边界 {bc!r} 不能由通用单块描述准确表示；"
-                    "只有 plate/channel 适配器能表达 INFLOW/PLATE")
+                    f"{side}: the axis-level boundary {bc!r} cannot be represented exactly by the "
+                    f"generic single-block description; "
+                    "only the plate/channel adapters can express INFLOW/PLATE")
     return tuple(faces)
 
 
@@ -254,14 +261,14 @@ def _wrap_fields(raw, name, keys, shape, shape_label):
     if raw is None:
         return None
     if not isinstance(raw, MappingABC):
-        raise ValueError(f"{name} 必须是映射")
+        raise ValueError(f"{name} must be a mapping")
     missing = [k for k in keys if k not in raw]
     if missing:
-        raise ValueError(f"{name} 缺少键: {missing}")
+        raise ValueError(f"{name} is missing keys: {missing}")
     for key in keys:
         if tuple(raw[key].shape) != shape:
             raise ValueError(
-                f"{name}[{key}] 形状 {raw[key].shape} != {shape_label} {shape}")
+                f"{name}[{key}] shape {raw[key].shape} != {shape_label} {shape}")
     return MappingProxyType({k: raw[k] for k in keys})
 
 
@@ -272,7 +279,7 @@ def from_case(case: Mapping) -> BlockMesh:
     描述不写入 case，避免出现两份可独立修改的配置。
     """
     if not isinstance(case, MappingABC):
-        raise ValueError("case 必须是映射（现有算例字典）")
+        raise ValueError("case must be a mapping (the existing case dictionary)")
 
     grid = case.get("grid")
     # 按结构校验网格对象的 ni/nj/nk、inner 与 alloc，避免依赖具体 Grid 类身份。
@@ -281,65 +288,67 @@ def from_case(case: Mapping) -> BlockMesh:
     if grid is None or not (has_dimensions and hasattr(grid, "inner")
                             and hasattr(grid, "alloc")):
         raise ValueError(
-            "case['grid'] 必须是 fields.Grid 兼容对象"
-            "（有 ni/nj/nk，以及 inner/alloc）")
+            "case['grid'] must be a fields.Grid-compatible object"
+            " (has ni/nj/nk and inner/alloc)")
 
     dxs = _as_floats(case.get("dxs"), "dxs")
     raw_axes = case.get("axes")
     if raw_axes is None:
-        raise ValueError("case 缺少 axes")
+        raise ValueError("case is missing axes")
     axes = _as_ints(raw_axes, "axes")
     if not axes:
-        raise ValueError("axes 不能为空")
+        raise ValueError("axes must not be empty")
     if len(set(axes)) != len(axes) or any(a not in (0, 1, 2) for a in axes):
-        raise ValueError(f"axes 必须是 0/1/2 的无重复子集，得到 {axes}")
+        raise ValueError(f"axes must be a subset of 0/1/2 without repetition, got {axes}")
     for axis in axes:
         if dxs[axis] <= 0.0:
-            raise ValueError(f"求解方向 axis={axis} 的步长必须为正，得到 {dxs[axis]}")
+            raise ValueError(f"step size of solve direction axis={axis} must be positive, got "
+                             f"{dxs[axis]}")
 
     raw_bcs = case.get("bcs")
     if raw_bcs is None:
-        raise ValueError("case 缺少 bcs")
+        raise ValueError("case is missing bcs")
     bcs = tuple(raw_bcs)
     if len(bcs) != 3:
-        raise ValueError(f"bcs 需要 3 个值，得到 {bcs}")
+        raise ValueError(f"bcs needs 3 values, got {bcs}")
     for bc in bcs:
         if bc not in _VALID_KINDS:
-            raise ValueError(f"未知边界类型 {bc!r}；可用 {_VALID_KINDS}")
+            raise ValueError(f"unknown boundary type {bc!r}; available: {_VALID_KINDS}")
 
     raw_dif = case.get("dif_bound")
     dif_bound = None
     if raw_dif is not None:
         dif_bound = _as_ints(raw_dif, "dif_bound", 6)
         if any(v not in (0, 1) for v in dif_bound):
-            raise ValueError(f"dif_bound 只能是 0/1，得到 {dif_bound}")
+            raise ValueError(f"dif_bound can only be 0/1, got {dif_bound}")
 
     dif_axis_map = _as_ints(case.get("dif_axis_map", (0, 1, 2)),
                             "dif_axis_map", 3)
     if set(dif_axis_map) != {0, 1, 2}:
-        raise ValueError(f"dif_axis_map 必须是 0/1/2 的排列，得到 {dif_axis_map}")
+        raise ValueError(f"dif_axis_map must be a permutation of 0/1/2, got {dif_axis_map}")
 
     shape = (grid_extent(grid, 2) + 2 * LAP,
              grid_extent(grid, 1) + 2 * LAP,
              grid_extent(grid, 0) + 2 * LAP)
     metrics = _wrap_fields(case.get("metrics"), "metrics", METRIC_KEYS,
-                           shape, "网格内区含鬼胞")
+                           shape, "mesh interior including ghost cells")
     coords = _wrap_fields(case.get("coords"), "coords", _COORD_KEYS,
                           (grid_extent(grid, 2), grid_extent(grid, 1),
-                           grid_extent(grid, 0)), "内区")
+                           grid_extent(grid, 0)), "interior")
 
     plate_marker = case.get("plate")
     channel_marker = case.get("channel_bc")
     special_marker = case.get("special_boundary")
     if sum(x is not None for x in (plate_marker, channel_marker, special_marker)) > 1:
-        raise ValueError("case 只能选择一种特殊边界：plate / channel_bc / special_boundary")
+        raise ValueError("case can select only one kind of special boundary: plate / channel_bc / "
+                         "special_boundary")
     if special_marker is not None:
         if not callable(case.get("bc_apply")):
             raise ValueError(
-                "special_boundary 需要可调用的 case['bc_apply'] 回调；"
-                f"得到 {case.get('bc_apply')!r}")
+                "special_boundary needs a callable case['bc_apply'] callback; "
+                f"got {case.get('bc_apply')!r}")
         if not isinstance(getattr(special_marker, "name", None), str):
-            raise ValueError("special_boundary 需要字符串 name")
+            raise ValueError("special_boundary needs a string name")
         raw_faces = tuple(getattr(special_marker, "faces", ()))
         if not raw_faces:
             # faces 可选：优先继承已解析的 case["faces"]（CGNS 路径的六侧
@@ -350,53 +359,56 @@ def from_case(case: Mapping) -> BlockMesh:
         else:
             if len(raw_faces) != 6 or tuple(f.side for f in raw_faces) != SIDES:
                 raise ValueError(
-                    f"special_boundary.faces 必须按 {SIDES} 顺序给出六侧")
+                    f"special_boundary.faces must give the six sides in the order {SIDES}")
             if not all(isinstance(f, FaceBoundary) for f in raw_faces):
-                raise ValueError("special_boundary.faces 必须是 FaceBoundary")
+                raise ValueError("special_boundary.faces must be FaceBoundary instances")
             faces = validate_special_sides(raw_faces, bcs)
     elif plate_marker is not None:
         if not callable(case.get("bc_apply")):
             raise ValueError(
-                "plate 特殊边界需要可调用的 case['bc_apply'] 回调；"
-                f"得到 {case.get('bc_apply')!r}")
+                "plate special boundary needs a callable case['bc_apply'] callback; "
+                f"got {case.get('bc_apply')!r}")
         if bcs != (INFLOW, PLATE, PERIODIC):
             raise ValueError(
-                f"plate 固定六侧与 bcs 矛盾：要求 bcs=(inflow, plate, periodic)，"
-                f"得到 {bcs}")
+                f"the fixed six sides of plate contradict bcs: bcs=(inflow, plate, periodic) is "
+                f"required, "
+                f"got {bcs}")
         if not isinstance(plate_marker, MappingABC):
-            raise ValueError("case['plate'] 必须是映射")
+            raise ValueError("case['plate'] must be a mapping")
         Tw = float(plate_marker.get("Tw", plate_marker.get("T0", 1.0)))
         if not (Tw == Tw and abs(Tw) != float("inf")) or Tw <= 0.0:
-            raise ValueError(f"plate 需要正的有限壁温 Tw，得到 {Tw}")
+            raise ValueError(f"plate needs a positive finite wall temperature Tw, got {Tw}")
         faces = _plate_faces(dif_bound, dif_axis_map, Tw=Tw)
     elif channel_marker is not None:
         if not callable(case.get("bc_apply")):
             raise ValueError(
-                "channel 特殊边界需要可调用的 case['bc_apply'] 回调；"
-                f"得到 {case.get('bc_apply')!r}")
+                "channel special boundary needs a callable case['bc_apply'] callback; "
+                f"got {case.get('bc_apply')!r}")
         if bcs != (PERIODIC, WALL, PERIODIC):
             raise ValueError(
-                f"channel 固定六侧与 bcs 矛盾：要求 bcs=(periodic, wall, periodic)，"
-                f"得到 {bcs}")
+                f"the fixed six sides of channel contradict bcs: bcs=(periodic, wall, periodic) is "
+                f"required, "
+                f"got {bcs}")
         for attr in ("Tw_bottom", "Tw_top"):
             if not hasattr(channel_marker, attr):
-                raise ValueError(f"channel_bc 缺少 {attr}")
+                raise ValueError(f"channel_bc is missing {attr}")
             value = float(getattr(channel_marker, attr))
             if not (value == value and abs(value) != float("inf")):
-                raise ValueError(f"channel_bc.{attr} 含非有限值: {value}")
+                raise ValueError(f"channel_bc.{attr} contains a non-finite value: {value}")
         faces = _channel_faces(channel_marker, dif_bound, dif_axis_map)
     else:
         if case.get("bc_apply") is not None:
             raise ValueError(
-                "case 提供了 bc_apply，但没有 channel_bc / plate 特殊边界标记；"
-                "未知特殊边界必须在 case 侧显式选择并补六侧描述")
+                "case provides bc_apply but has no channel_bc / plate special boundary marker; "
+                "an unknown special boundary must be chosen explicitly on the case side and its "
+                "six-side description completed")
         raw_faces = case.get("faces")
         if raw_faces is not None:
             faces = tuple(raw_faces)
             if len(faces) != 6 or tuple(f.side for f in faces) != SIDES:
-                raise ValueError(f"case['faces'] 必须按 {SIDES} 顺序给出六侧")
+                raise ValueError(f"case['faces'] must give the six sides in the order {SIDES}")
             if not all(isinstance(f, FaceBoundary) for f in faces):
-                raise ValueError("case['faces'] 必须是 FaceBoundary")
+                raise ValueError("case['faces'] must be FaceBoundary instances")
         else:
             faces = _generic_faces(bcs, dif_bound, dif_axis_map)
 

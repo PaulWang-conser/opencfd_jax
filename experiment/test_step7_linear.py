@@ -41,7 +41,7 @@ DT = 1e-4
 KEYS = step7.SYNTHETIC_KEYS
 NAMES = step7.SYNTHETIC_NAMES
 ORDERS = ("CD8", "CD6")
-pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
+pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="source mesh missing")
 
 _same = support.same_bits
 

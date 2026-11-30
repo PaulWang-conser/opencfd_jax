@@ -90,9 +90,9 @@ def check_inlet_profile(args, has_inlet):
     """网格有没有入口面，和给没给剖面文件（``inflow_profile``），两样要对得上；对不上是配置错误。"""
     given = getattr(args, "inflow_profile", None)
     if has_inlet and not given:
-        raise _profile_error(args, "网格有入口面，必须给剖面文件")
+        raise _profile_error(args, "the mesh has an inflow face, a profile file must be given")
     if given and not has_inlet:
-        raise _profile_error(args, "网格没有入口面，不要给剖面文件")
+        raise _profile_error(args, "the mesh has no inflow face, do not give a profile file")
 
 
 def inlet_profile(args, inlet_sides, nj, params):
@@ -104,7 +104,8 @@ def inlet_profile(args, inlet_sides, nj, params):
     off = sorted({side for side in inlet_sides if side[0] != "i"})
     if off:
         raise _profile_error(
-            args, f"网格的入口面在 {'、'.join(off)} 面上；入口剖面只认 i 方向法向的入口面")
+            args, f"the mesh has inflow faces on {', '.join(off)}; the inflow profile only "
+                  "supports inflow faces whose normal is in the i direction")
     try:
         return inflow.read_inflow_profile(args.inflow_profile, nj, params.Cv)
     except SetupError as exc:
@@ -238,15 +239,16 @@ class CaseSpec(MutableMapping):
             self.gamma = self.params.gamma
         for name in ("grid", "cons0", "bcs", "dxs", "axes", "params"):
             if getattr(self, name) is None:
-                raise ValueError(f"CaseSpec 必选字段 {name} 为 None")
+                raise ValueError(f"required CaseSpec field {name} is None")
         if len(self.bcs) != 3:
-            raise ValueError(f"bcs 需要 3 个轴级代表值，得到 {self.bcs!r}")
+            raise ValueError(f"bcs needs 3 axis-level representative values, got {self.bcs!r}")
         if not self.axes or len(set(self.axes)) != len(self.axes):
-            raise ValueError(f"axes 必须是 0/1/2 的非空无重复子集：{self.axes!r}")
+            raise ValueError(f"axes must be a non-empty subset of 0/1/2 without duplicates: "
+                             f"{self.axes!r}")
         if tuple(self.cons0.shape) != tuple(self.grid.shape):
             raise ValueError(
-                f"cons0 形状 {tuple(self.cons0.shape)} 与 grid 全场 "
-                f"{tuple(self.grid.shape)} 不一致（须含鬼胞五分量）")
+                f"cons0 shape {tuple(self.cons0.shape)} differs from the whole grid field "
+                f"{tuple(self.grid.shape)} (must include the ghost cells and 5 components)")
 
     # ---- Mapping 协议（读写兼容既有调用方） ----
     def __getitem__(self, key):
@@ -257,11 +259,11 @@ class CaseSpec(MutableMapping):
 
     def __setitem__(self, key, value):
         if not hasattr(type(self), key) and not hasattr(self, key):
-            raise KeyError(f"CaseSpec 无字段 {key!r}")
+            raise KeyError(f"CaseSpec has no field {key!r}")
         object.__setattr__(self, key, value)
 
     def __delitem__(self, key):
-        raise NotImplementedError("CaseSpec 字段不可删除")
+        raise NotImplementedError("CaseSpec fields cannot be deleted")
 
     def get(self, key, default=None):
         return getattr(self, key, default)
@@ -315,9 +317,10 @@ def _build_sod(args, params, nk):
                 dxs=(dx, dx, dx), axes=(0,), params=params,
                 forcing=None,
                 viscous_convention_note=(
-                    "sod 初值用 E=p/(gamma-1) 标准约定，与 viscous 的 "
-                    "OCFD Ama 缩放约定不匹配——粘性系数无物理意义"
-                    "（不 raise，保留灵活性）"))
+                    "the sod initial state uses the standard convention E=p/(gamma-1), which does "
+                    "not match the "
+                    "OCFD Ama scaling convention of viscous - the viscosity has no physical meaning"
+                    " (not raised as an error, to keep the flexibility)"))
 
 
 def _build_tg(args, params, nk):
@@ -336,7 +339,7 @@ def _build_poiseuille(args, params, nk):
     if mesh_format == "cgns":
         from . import mesh_cgns
         if not getattr(args, "mesh", None):
-            raise ValueError("mesh_format=cgns 需要 --mesh / mesh.file")
+            raise ValueError("mesh_format=cgns needs --mesh / mesh.file")
         zone = mesh_cgns.read_cgns_zone(
             args.mesh, zone=getattr(args, "cgns_zone", None), validate=True)
         explicit = getattr(args, "config_sources", {})
@@ -344,13 +347,15 @@ def _build_poiseuille(args, params, nk):
             value = getattr(args, name, None)
             if explicit.get(name) == "cli" and int(value) != got:
                 raise ValueError(
-                    f"显式 --{name}={value} 与 CGNS VertexSize 的 {got} 不一致")
+                    f"explicit --{name}={value} does not match the CGNS VertexSize value {got}")
         # CGNS 路径边条驱动（4.9.13 口径）：DIF_BOUND 由程序按 kind 派生，
         # 不接受手填六元组——显式拒绝而非静默忽略（2026-11-23 Astra 复审）。
         if getattr(args, "plate_dif_bound", None) is not None:
             raise ValueError(
-                "--plate-dif-bound 只用于内置 plate；CGNS 网格的边界带"
-                "由边条 kind 派生（WALL/FARFIELD 开带），不支持手填")
+                "--plate-dif-bound is only for the built-in plate; the boundary bands of a CGNS "
+                "mesh "
+                "are derived from the BC patch kind (WALL/FARFIELD band on), manual input is not "
+                "supported")
         block = mesh_cgns.build_cgns_block(zone, axes=(0, 1))
         grid = block.grid
         G = args.p_grad
@@ -388,8 +393,9 @@ def _build_channel(args, params, nk):
     from . import channel, infile, mesh
     if not getattr(args, "infile", None):
         raise ValueError(
-            "case=channel 需要 .in 文件（--in / mesh.infile）；"
-            "Step 3 的 JSON 不提供网格维数、物性、壁温与边界开关")
+            "case=channel needs an .in file (--in / mesh.infile); "
+            "the JSON config does not provide mesh dimensions, physical parameters, wall "
+            "temperature or boundary switches")
     inp = infile.read_ocfd_in(args.infile)
     ni, nj, nk, _ = infile.grid_dims_ijk(inp)
     s = infile.summarize(inp)
@@ -448,24 +454,26 @@ def _build_external_flow(args, params, nk):
     # 在这里，走 multiblock。
     from . import mesh_cgns
     if getattr(args, "mesh_format", "builtin") != "cgns":
-        raise ValueError("external_flow 要配 CGNS 网格：给 mesh.file（或 --mesh）")
+        raise ValueError("external_flow requires a CGNS mesh: give mesh.file (or --mesh)")
     if getattr(args, "plate_dif_bound", None) is not None:
         raise ValueError(
-            "--plate-dif-bound 只用于内置 plate；CGNS 网格的边界带"
-            "由边条 kind 派生（WALL 开带、FARFIELD 关带），不支持手填")
+            "--plate-dif-bound is only for the built-in plate; the boundary bands of a CGNS mesh "
+            "are derived from the BC patch kind (WALL band on, FARFIELD band off), manual input is "
+            "not supported")
     keys = ("boundary_wall_temperature",)
     missing = [key for key in keys if getattr(args, key, None) is None]
     if missing:
-        raise ValueError(f"external_flow 缺少 boundary 参数: {missing}")
+        raise ValueError(f"external_flow is missing boundary parameters: {missing}")
     if args.boundary_wall_temperature <= 0:
-        raise ValueError("external_flow 等温壁的 boundary.wall_temperature 必须大于 0")
+        raise ValueError("the boundary.wall_temperature of the external_flow isothermal wall must "
+                         "be greater than 0")
     zone = mesh_cgns.read_cgns_zone(args.mesh, zone=getattr(args, "cgns_zone", None))
     explicit = getattr(args, "config_sources", {})
     for name, got in (("ni", zone.ni), ("nj", zone.nj), ("nk", zone.nk)):
         value = getattr(args, name, None)
         if explicit.get(name) == "cli" and int(value) != got:
             raise ValueError(
-                f"显式 --{name}={value} 与 CGNS VertexSize 的 {got} 不一致")
+                f"explicit --{name}={value} does not match the CGNS VertexSize value {got}")
     block = mesh_cgns.build_cgns_block(zone, axes=(0, 1, 2))
     grid = block.grid
     stream = free_stream(getattr(args, "boundary_aoa", 0.0),
@@ -495,7 +503,8 @@ def _build_plate(args, params, nk):
     # Re_x = x·Re、M∞ = U∞/sqrt(γ R T) = Ama。验收基准是 blasius.py。
     from . import blasius, channel, inflow, plate
     if getattr(args, "mesh_format", "builtin") == "cgns":
-        raise ValueError("算例 plate 用的是内置网格；配 CGNS 网格要用算例 external_flow")
+        raise ValueError("case plate uses the built-in mesh; to run with a CGNS mesh use case "
+                         "external_flow")
     ni = int(_dimension(args, "ni", 256))
     nj = int(_dimension(args, "nj", 64))
     x0 = float(getattr(args, "plate_x0", 0.1))
@@ -572,8 +581,8 @@ def build_case(args):
         # 测试仍可达，但不在 CLI/JSON 公开名字表
         return _build_channel(args, params, nk)
     if builder is None:
-        known = ", ".join(tuple(CASE_BUILDERS) + ("channel(内部)",))
-        raise ValueError(f"unknown case: {args.case!r}；可选：{known}")
+        known = ", ".join(tuple(CASE_BUILDERS) + ("channel (internal)",))
+        raise ValueError(f"unknown case: {args.case!r}; options: {known}")
     return builder(args, params, nk)
 
 def apply_forcing(case, q):

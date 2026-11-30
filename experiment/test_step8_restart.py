@@ -43,7 +43,7 @@ import step7_support as step7  # noqa: E402
 
 PROJECT = REPO.parent
 DT = 1e-4
-needs_source = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
+needs_source = pytest.mark.skipif(not support.SOURCE.exists(), reason="source mesh missing")
 STATELESS = '''
 from types import SimpleNamespace
 
@@ -230,7 +230,7 @@ def test_runs_with_a_special_boundary_script_can_restart(tmp_path, monkeypatch, 
         with pytest.raises(AssertionError, match="超出容差"):
             _compare_interior(plain, again, state.desc.grid, "续算的第二步")
     main.run(_restarting(args, restart=str(tmp_path / "c.npz")))
-    assert "不保证" in capsys.readouterr().out
+    assert "not guaranteed" in capsys.readouterr().out
     assert sorted(p.name for p in tmp_path.glob("*.npz")) == [
         "c.npz", io.checkpoint_name(case, 2)]                   # 续完了一步并存盘
 
@@ -262,13 +262,13 @@ def test_restart_counts_steps_and_saves_by_the_accumulated_step(tmp_path, capsys
 
 # ---- 4. 只核对网格 ----
 
-@pytest.mark.parametrize("how, words", [("case", "算例"), ("size", "尺寸"), ("zone", "zone")],
+@pytest.mark.parametrize("how, words", [("case", "case name"), ("size", "size"), ("zone", "zone")],
                          ids=["算例名不同", "顶点数不同", "zone 名不同"])
 def test_restart_rejects_a_checkpoint_of_another_mesh(tmp_path, how, words):
     """网格对不上报配置错误，消息里点出对不上的项，没有输出文件。"""
     if how == "zone":                                   # zone 名只有 CGNS 网格才有
         if not support.SOURCE.exists():
-            pytest.skip("缺少源网格")
+            pytest.skip("source mesh missing")
         args = step7.viscous_args(step7.SOURCE)
     else:
         args = _builtin("sod", tmp_path)
@@ -299,8 +299,8 @@ def test_mesh_mismatch_is_one_line_from_the_command_line(tmp_path):
          "--out-dir", str(out)], cwd=PROJECT, capture_output=True, text=True)
     assert done.returncode == 2, done.stderr
     assert "Traceback" not in done.stderr
-    reported = [line for line in done.stderr.splitlines() if "配置错误" in line]
-    assert len(reported) == 1 and "算例" in reported[0], done.stderr
+    reported = [line for line in done.stderr.splitlines() if "config error" in line]
+    assert len(reported) == 1 and "case name" in reported[0], done.stderr
     assert not out.exists() or not list(out.iterdir())
 
 
@@ -315,11 +315,11 @@ def test_restart_from_a_checkpoint_written_before_this_step(tmp_path, capsys):
     plain = support.formal_step(state, one, args.dt)
     start, t, step, messages = main._restart(_restarting(args, restart=str(old)), state)
     assert (t, step) == (args.dt, 1)
-    assert len(messages) == 1 and "没有核对" in messages[0]
+    assert len(messages) == 1 and "not checked" in messages[0]
     again = support.formal_step(state, start, args.dt)
     _compare_interior(plain, again, state.desc.grid, "旧检查点")
     main.run(_restarting(args, restart=str(old)))
-    assert "没有核对" in capsys.readouterr().out
+    assert "not checked" in capsys.readouterr().out
 
 
 def test_default_is_not_to_restart():
@@ -339,7 +339,7 @@ def test_restart_rejects_a_multiblock_checkpoint(tmp_path):
     io.save_checkpoint(str(multi), {"b0": field, "b1": field}, meta,
                        blocks={"blocks": [{"name": "a", "size": [16, 8, 4]},
                                           {"name": "b", "size": [16, 8, 4]}]})
-    with pytest.raises(SetupError, match="多块"):
+    with pytest.raises(SetupError, match="multi-block checkpoint"):
         main.run(_restarting(args, restart=str(multi)))
 
 
@@ -369,7 +369,7 @@ def test_restart_rejects_damaged_checkpoints(tmp_path, damage):
         io.save_checkpoint(str(path), fields, {k: v for k, v in meta.items() if k != "step"})
     elif damage == "no-time":
         io.save_checkpoint(str(path), fields, {k: v for k, v in meta.items() if k != "t"})
-    with pytest.raises(SetupError, match="检查点"):
+    with pytest.raises(SetupError, match="cannot restart from the checkpoint"):
         main.run(_restarting(args, restart=str(path)))
 
 
@@ -383,8 +383,8 @@ def test_damaged_checkpoint_is_one_line_from_the_command_line(tmp_path):
          "--out-dir", str(out)], cwd=PROJECT, capture_output=True, text=True)
     assert done.returncode == 2, done.stderr
     assert "Traceback" not in done.stderr
-    reported = [line for line in done.stderr.splitlines() if "初始化错误" in line]
-    assert len(reported) == 1 and "检查点" in reported[0], done.stderr
+    reported = [line for line in done.stderr.splitlines() if "init error" in line]
+    assert len(reported) == 1 and "checkpoint" in reported[0], done.stderr
 
 
 def test_restart_rejects_a_field_that_does_not_fit_this_interior(tmp_path):
@@ -393,7 +393,7 @@ def test_restart_rejects_a_field_that_does_not_fit_this_interior(tmp_path):
     state = init.prepare(args)
     old = tmp_path / "old.npz"
     _old_save(old, state.cons0, args, state, 1, args.dt, shape=(4, 6, 16))
-    with pytest.raises(SetupError, match="形状"):
+    with pytest.raises(SetupError, match="shapes differ"):
         main.run(_restarting(args, restart=str(old)))
 
 
@@ -425,7 +425,7 @@ def test_missing_restart_file_is_a_config_error(tmp_path, capsys):
                 main.main(["--case", "sod", "--dt", "1e-4", "--restart", str(missing),
                            "--out-dir", str(tmp_path / "out")])
         assert info.value.code == 2
-        reported = [line for line in capsys.readouterr().err.splitlines() if "配置错误" in line]
+        reported = [line for line in capsys.readouterr().err.splitlines() if "config error" in line]
         assert len(reported) == 1 and missing.name in reported[0]
 
 
@@ -532,7 +532,7 @@ def test_multiblock_restart_through_the_entry_matches_an_uninterrupted_run(tmp_p
     assert out.count("( step 2 )") == 2                # 每块一行诊断，按累计的步号触发
 
 
-@pytest.mark.parametrize("how, words", [("count", "名字"), ("name", "名字"), ("size", "尺寸")],
+@pytest.mark.parametrize("how, words", [("count", "block names"), ("name", "block names"), ("size", "block sizes")],
                          ids=["块数不同", "某块的 zone 名不同", "某块的形状不同"])
 def test_multiblock_restart_rejects_a_checkpoint_of_another_mesh(tmp_path, how, words):
     """拦住的是块数、名字、尺寸的改变；坐标不同而结构相同的网格拦不住（方案 Assumptions
@@ -582,7 +582,7 @@ def test_multiblock_restart_rejects_a_single_block_checkpoint(tmp_path):
     io.save_checkpoint(str(single), {"b0": field},
                        io.checkpoint_meta(FLOW_ARGS, step7.reference().case["params"], DT, 1, DT,
                                           viscous=False, mesh={"format": "cgns", "file": ""}))
-    with pytest.raises(SetupError, match="单块"):
+    with pytest.raises(SetupError, match="single-block checkpoint"):
         main.run(_restarting(args, restart=str(single)))
 
 
@@ -608,7 +608,7 @@ def test_multiblock_restart_rejects_damaged_checkpoints(tmp_path, damage):
         else:
             meta = {k: v for k, v in meta.items() if k != "step"}
         io.save_checkpoint(str(path), fields, meta, blocks=blocks)
-    with pytest.raises(SetupError, match="检查点"):
+    with pytest.raises(SetupError, match="cannot restart from the checkpoint"):
         main.run(_restarting(args, restart=str(path)))
 
 
@@ -622,7 +622,7 @@ def test_restart_refuses_to_overwrite_its_own_checkpoint(tmp_path):
     renamed = tmp_path / io.checkpoint_name("sod", 2)
     _save(renamed, state.cons0, args, state, 1, args.dt)     # 文件名是第 2 步，记的步号是 1
     before = renamed.read_bytes()
-    with pytest.raises(runtime_config.ConfigError, match="覆盖"):
+    with pytest.raises(runtime_config.ConfigError, match="overwritten"):
         main.run(_restarting(args, restart=str(renamed)))
     assert renamed.read_bytes() == before
     assert sorted(p.name for p in tmp_path.glob("*.npz")) == [renamed.name]
@@ -635,7 +635,7 @@ def test_multiblock_restart_refuses_to_overwrite_its_own_checkpoint(tmp_path):
     _multi_checkpoint(renamed, built, {block.name: block.cons0 for block in built.blocks},
                       step7.reference().case["params"], 1, DT)
     before = renamed.read_bytes()
-    with pytest.raises(runtime_config.ConfigError, match="覆盖"):
+    with pytest.raises(runtime_config.ConfigError, match="overwritten"):
         main.run(_restarting(args, restart=str(renamed)))
     assert renamed.read_bytes() == before
 
@@ -667,7 +667,7 @@ def test_a_checkpoint_of_another_grid_size_is_a_config_error(tmp_path):
     out = tmp_path / "out"
     out.mkdir()
     wider = _builtin("sod", out, "--ni", "20", "--end-step", "2")
-    with pytest.raises(runtime_config.ConfigError, match="尺寸"):
+    with pytest.raises(runtime_config.ConfigError, match="size"):
         main.run(_restarting(wider, restart=str(checkpoint)))
     assert not list(out.iterdir())
 
@@ -756,7 +756,7 @@ def test_stale_restart_in_json_does_not_block_a_command_line_restart(tmp_path, c
 def test_missing_restart_file_names_which_side_gave_it(tmp_path, capsys):
     """最终生效的那个不存在：配置错误，原因里写它是命令行给的还是 JSON 给的。"""
     out = tmp_path / "out"
-    for how, origin in (("cli", "命令行给的"), ("json", "JSON 给的")):
+    for how, origin in (("cli", "CLI"), ("json", "JSON")):
         missing = tmp_path / f"missing-{how}.npz"
         with pytest.raises(SystemExit) as info:
             if how == "cli":
@@ -767,8 +767,8 @@ def test_missing_restart_file_names_which_side_gave_it(tmp_path, capsys):
                            "--out-dir", str(out)])
         assert info.value.code == 2
         lines = capsys.readouterr().err.splitlines()
-        assert lines == ["配置错误：restart（命令行 --restart，JSON time.restart）："
-                         f"{origin}文件不存在或不可读：{missing}"]
+        assert lines == ["config error: restart (CLI --restart, JSON time.restart): "
+                         f"file from {origin} does not exist or is unreadable: {missing}"]
         assert not out.exists() or not list(out.iterdir())
 
 
@@ -778,8 +778,8 @@ def test_restart_path_that_is_a_directory_is_a_config_error(tmp_path, capsys):
                    "--out-dir", str(tmp_path / "out")])
     assert info.value.code == 2
     assert capsys.readouterr().err.splitlines() == [
-        "配置错误：restart（命令行 --restart，JSON time.restart）："
-        f"命令行给的不是普通文件：{tmp_path}"]
+        "config error: restart (CLI --restart, JSON time.restart): "
+        f"file from CLI is not a regular file: {tmp_path}"]
 
 
 def test_a_stale_mesh_file_in_json_is_reported_when_the_json_is_read(tmp_path):
@@ -788,5 +788,5 @@ def test_a_stale_mesh_file_in_json_is_reported_when_the_json_is_read(tmp_path):
     path.write_text(json.dumps({"case": {"name": "external_flow"},
                                 "mesh": {"format": "cgns", "file": "nope.cgns"}}),
                     encoding="utf-8")
-    with pytest.raises(runtime_config.ConfigError, match="mesh.file 指向的文件不存在"):
+    with pytest.raises(runtime_config.ConfigError, match="file pointed to by mesh.file does not exist"):
         runtime_config.load_config(str(path))

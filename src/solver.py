@@ -194,13 +194,16 @@ def _rhs_along_axis(cons, axis, grid, gamma, epsl_sw, bcs, dxs,
         elif scheme == "WENO7-SYMBO":
             if nonref[0] or nonref[1]:
                 raise ValueError(
-                    "WENO7-SYMBO 尚未支持无反射（nonreflecting）边界："
-                    "该轴的低侧或高侧标了无反射，请改用 WENO7 等注册格式")
+                    "WENO7-SYMBO does not support non-reflecting (nonreflecting) boundaries yet: "
+                    "the low side or the high side of this axis is marked non-reflecting, use a "
+                    "registered scheme such as WENO7 instead")
             if flux_scale != 1.0:
                 raise ValueError(
-                    "WENO7-SYMBO 尚未接入 flux_scale 换算（主模板 ε、"
-                    "tv_max_cap 与边界带 band_eps 均未按 s 换算）；"
-                    "该格式与 CGNS 度量口径组合待其自身对拍启动时补齐")
+                    "WENO7-SYMBO does not yet apply the flux_scale conversion (the main stencil "
+                    "epsilon, "
+                    "tv_max_cap and the boundary band band_eps are not scaled by s); "
+                    "this scheme combined with the CGNS metrics convention is to be completed when "
+                    "its own comparison against the original code starts")
             tv = weno_tv if weno_tv is not None else (None, None)
             du_var = weno7_symbo_rhs_along_last_axis(
                 fp[var], fm[var], dxs[axis], tv_limiter=tv[0], tv_max_cap=tv[1],

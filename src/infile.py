@@ -61,13 +61,13 @@ def grid_dims_ijk(inp):
     """GRID_3D / PARALLEL_3D → (ni, nj, nk, (npi, npj, npk))，并校验整除。"""
     dims = as_ints(inp["GRID_3D"])
     if len(dims) != 3:
-        raise ValueError(f"GRID_3D 需要 3 个整数，得到 {dims}")
+        raise ValueError(f"GRID_3D needs 3 integers, got {dims}")
     npi, npj, npk = (as_ints(inp["PARALLEL_3D"])
                      if "PARALLEL_3D" in inp else [1, 1, 1])
     ni, nj, nk = dims
     if ni % npi or nj % npj or nk % npk:
         raise ValueError(
-            f"GRID_3D={dims} 不能被 PARALLEL_3D={[npi, npj, npk]} 整除")
+            f"GRID_3D={dims} is not divisible by PARALLEL_3D={[npi, npj, npk]}")
     return ni, nj, nk, (npi, npj, npk)
 
 

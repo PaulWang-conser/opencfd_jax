@@ -46,7 +46,7 @@ SAMPLES = REPO / "experiment" / "step7_inviscid_samples.npz"
 STRIDE = 379                 # 抽样间隔
 PRESETS = ("x2", "y2", "t3")
 FIELDS = ("du0", "du1", "du2", "q1", "q2", "final1", "final2")
-pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
+pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="source mesh missing")
 
 _same = support.same_bits
 

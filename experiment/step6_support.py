@@ -167,7 +167,7 @@ def reference():
 
 
 def box_single() -> Path:
-    """box27 的等价单块网格文件：25×25×25 的立方体写成六个面全是 ``BCFarfield`` 的单 zone。"""
+    """box27 的等价单块网格文件：25×25×25 的长方体写成六个面全是 ``BCFarfield`` 的单 zone。"""
     if "box-single" not in _BUILT:
         from Grid.make_cgns_fixture import ZoneSpec, build_multizone
         from Grid.split_cgns import box_source
@@ -202,7 +202,7 @@ def blocks(preset: str):
 
 
 FLUX_SCALE = (1521.0, 3861.0, 3861.0)      # plate 100×40×40 的全局参考尺度
-BOX_SCALE = (576.0, 576.0, 576.0)          # box27 的立方体 25×25×25 的全局参考尺度
+BOX_SCALE = (576.0, 576.0, 576.0)          # box27 的长方体 25×25×25 的全局参考尺度
 DOMAIN = (10.0, 4.0, 3.0)                  # plate 的物理域：x、y、z 的长度
 
 

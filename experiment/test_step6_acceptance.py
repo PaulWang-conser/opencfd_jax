@@ -37,7 +37,7 @@ import step6_support as support  # noqa: E402
 DT = 1e-4
 STEPS = 2
 PRESETS = ("x2", "y2", "t3")
-pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
+pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="source mesh missing")
 
 
 _same = support.same_bits

@@ -392,7 +392,7 @@ def test_generic_wall_is_j_only_and_unknown_callback_rejected():
     case = dict(grid=Grid(4, 4, 4), dxs=(0.1, 0.1, 0.1), axes=(0,),
                 bcs=(OUTFLOW, PERIODIC, PERIODIC), dif_bound=(0,) * 6,
                 dif_axis_map=(0, 1, 2), bc_apply=lambda q: q)
-    with pytest.raises(ValueError, match="callback|回调|特殊"):
+    with pytest.raises(ValueError, match="bc_apply|callback|special boundary"):
         boundary.build_execution(case)
 
 
@@ -508,7 +508,7 @@ def test_invalid_special_boundary_is_rejected_before_jit():
     bad_faces = (special.faces[0], special.faces[1], special.faces[3],
                  special.faces[2], special.faces[4], special.faces[5])
     special.faces = bad_faces
-    with pytest.raises(ValueError, match="六侧|顺序"):
+    with pytest.raises(ValueError, match="six sides|order"):
         mesh_data.from_case(case)
 
     case, special = _special_case()

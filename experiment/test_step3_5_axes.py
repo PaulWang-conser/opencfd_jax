@@ -77,11 +77,11 @@ def test_grid_canonical_construction():
 
 
 def test_grid_rejects_missing_or_legacy_dimensions():
-    with pytest.raises(ValueError, match="缺少网格尺寸"):
+    with pytest.raises(ValueError, match="missing mesh size"):
         Grid()
     with pytest.raises(TypeError):
         Grid(ni=8, nj=7, nk=6, nx=9)
-    with pytest.raises(ValueError, match="正整数"):
+    with pytest.raises(ValueError, match="must be a positive integer"):
         Grid(ni=8, nj=7, nk=0)
 
 
@@ -144,7 +144,7 @@ def test_infile_grid_dims_ijk_is_only_dimension_api():
 
 @pytest.mark.skipif(
     not (_REPO / "channel_case_iiA" / "quick" / "OCFD3d-Mesh.dat").exists(),
-    reason="缺少 channel_case_iiA/quick/OCFD3d-Mesh.dat")
+    reason="channel_case_iiA/quick/OCFD3d-Mesh.dat missing")
 def test_mesh_reader_canonical_dimensions_only():
     from opencfd_jax.src import mesh
 
@@ -161,7 +161,7 @@ def test_mesh_reader_canonical_dimensions_only():
 
 @pytest.mark.skipif(
     not (_REPO / "channel_case_iiA" / "quick" / "opencfd.dat").exists(),
-    reason="缺少 channel_case_iiA/quick/opencfd.dat")
+    reason="channel_case_iiA/quick/opencfd.dat missing")
 def test_field_reader_canonical_dimensions_only():
     from opencfd_jax.src import mesh
 

@@ -41,7 +41,7 @@ FROZEN = (REPO / "experiment" / "step49_eps_scaled_20261122"
           / "testcgnstest-istep-00000001.npz")
 
 pytestmark = pytest.mark.skipif(
-    not FROZEN.exists() or not MESH.exists(), reason="缺少冻结文件或 plate 网格")
+    not FROZEN.exists() or not MESH.exists(), reason="frozen files or plate mesh missing")
 
 
 def _frozen_cons():

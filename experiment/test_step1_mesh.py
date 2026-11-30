@@ -186,7 +186,7 @@ def test_generic_sod_faces(built):
 
 @pytest.mark.skipif(
     not (_REPO_TAX / "channel_case_iiA/quick/OCFD3d-Mesh.dat").exists(),
-    reason="缺少 channel_case_iiA/quick/OCFD3d-Mesh.dat")
+    reason="channel_case_iiA/quick/OCFD3d-Mesh.dat missing")
 def test_channel_real_mesh_keeps_inner_coords_and_metrics():
     """U2：真网格时描述引用内区原始坐标，并带真实度量。"""
     quick = _REPO_TAX / "channel_case_iiA/quick"
@@ -240,7 +240,7 @@ def _base_case(**over):
 @pytest.mark.parametrize("bad", ["bogus", None])
 def test_unknown_boundary_type_is_rejected(bad):
     """U2：未知/缺失边界类型明确报错，不静默当周期处理。"""
-    with pytest.raises(ValueError, match="边界类型|bcs"):
+    with pytest.raises(ValueError, match="boundary type|bcs"):
         mesh_data.from_case(_base_case(bcs=(bad, PERIODIC, PERIODIC)))
 
 
@@ -258,7 +258,7 @@ def test_duplicate_axes_are_rejected():
 
 def test_nonpositive_step_on_solved_axis_is_rejected():
     """U2：求解方向步长为 0/负值必须拒绝；未求解方向的 0 仍允许。"""
-    with pytest.raises(ValueError, match="步长必须为正"):
+    with pytest.raises(ValueError, match="must be positive"):
         mesh_data.from_case(_base_case(dxs=(0.0, 0.1, 0.1)))
     tg_like = _base_case(axes=(0, 1), dxs=(0.1, 0.1, 0.0))
     assert mesh_data.from_case(tg_like).dxs == (0.1, 0.1, 0.0)

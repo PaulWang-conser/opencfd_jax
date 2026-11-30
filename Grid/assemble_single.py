@@ -97,14 +97,17 @@ def _place(zones, topology):
                 if there in boxes:
                     if boxes[there] != box:
                         raise ValueError(
-                            f"{there} 经接口 {it.names[0]} 摆在 {box}，经别的接口却摆在 "
-                            f"{boxes[there]}；各块对不上，拼不成整块")
+                            f"{there}: via interface {it.names[0]} it is placed at {box}, but via "
+                            f"other interfaces at "
+                            f"{boxes[there]}; the blocks do not line up, cannot be assembled into "
+                            f"one block")
                     continue
                 boxes[there] = box
                 queue.append(there)
     lost = [zone.name for zone in zones if zone.name not in boxes]
     if lost:
-        raise ValueError(f"这些块与其余的块之间没有接口，拼不成整块：{lost}")
+        raise ValueError(f"these blocks have no interface to the remaining blocks, cannot be "
+                         f"assembled into one block: {lost}")
     low = [min(box[0][a] for box in boxes.values()) for a in range(3)]
     size = tuple(max(box[1][a] for box in boxes.values()) - low[a] for a in range(3))
     boxes = {name: (tuple(s[a] - low[a] for a in range(3)),
@@ -116,12 +119,13 @@ def _place(zones, topology):
         (i0, j0, k0), (i1, j1, k1) = boxes[zone.name]
         cells = owner[k0:k1 - 1, j0:j1 - 1, i0:i1 - 1]
         if np.any(cells >= 0):
-            raise ValueError(f"{zone.name} 与别的块盖住了同一片面元；拼不成整块")
+            raise ValueError(f"{zone.name} covers the same face cells as another block; cannot be "
+                             f"assembled into one block")
         cells[...] = number
     if np.any(owner < 0):
         raise ValueError(
-            f"拼出来的范围里有 {int((owner < 0).sum())} 个面元不属于任何块；"
-            "这不是按下标面切开的一个整块")
+            f"the assembled range has {int((owner < 0).sum())} face cells that belong to no block; "
+            "this is not a whole block cut along index planes")
     return size, boxes
 
 
@@ -137,7 +141,8 @@ def _side_bc(zones, topology, size, boxes, side):
         face = topology.faces[(zone.name, side)]
         kinds.add("BCSymmetryPolar" if face.kind == PERIODIC_FACE else face.bc_type)
     if len(kinds) != 1:
-        raise ValueError(f"整块的 {side} 面上的边条不止一种：{sorted(kinds)}；一个面只能是同一种边条")
+        raise ValueError(f"more than one BC patch kind on the whole block's {side} face: "
+                         f"{sorted(kinds)}; a face can only carry one kind of BC patch")
     return kinds.pop()
 
 
@@ -153,11 +158,12 @@ def _check_no_inner_faces(topology, size, boxes) -> None:
         on_face = start[axis] == 0 if side.endswith("-") else stop[axis] == size[axis]
         if not on_face:
             what = face.bc_type or " / ".join(face.sources)
-            inner.append(f"{name} 的 {side} 面（{what}）")
+            inner.append(f"{name} {side} face ({what})")
     if inner:
         raise ValueError(
-            "拼不成整块：这些面在整块的内部，却不是普通切口，拼起来会丢掉这道内部边界——"
-            "把相贴的两面改成一条普通切口，或者不要拼这个网格：" + "、".join(inner))
+            "cannot be assembled into one block: these faces are inside the whole block but are "
+            "not plain cuts, so this internal boundary would be lost - turn the two touching "
+            "faces into one plain cut, or do not assemble this mesh: " + ", ".join(inner))
 
 
 def assemble(zones) -> Assembled:
@@ -178,9 +184,12 @@ def assemble(zones) -> Assembled:
             if not (same | ~shared).all():
                 bad = shared & ~same
                 raise ValueError(
-                    f"{zone.name} 与别的块共享的顶点里有 {int(bad.sum())} 个，两份坐标不"
-                    f"逐位相同（{key}，最大差 {np.abs(old[bad] - mine[bad]).max():.3e}）；"
-                    "拼整块要求共享点的坐标逐位相同")
+                    f"{zone.name}: {int(bad.sum())} vertices shared with other blocks have two "
+                    f"copies of coordinates "
+                    f"that are not bitwise identical ({key}, max difference "
+                    f"{np.abs(old[bad] - mine[bad]).max():.3e}); "
+                    "assembling into one block requires bitwise identical coordinates at shared "
+                    "points")
             coords[key][window] = mine
         owner[window] = number + 1
     bcs = tuple(_side_bc(zones, topology, size, boxes, side) for side in SIDES)
@@ -196,7 +205,8 @@ def write_assembled(mesh, out_dir) -> SimpleNamespace:
     """
     mesh, out_dir = Path(mesh), Path(out_dir)
     if out_dir.resolve() == mesh.resolve().parent:
-        raise ValueError(f"工作目录不能是网格自己所在的目录（{out_dir}）；工具不往那里写东西")
+        raise ValueError(f"the working directory must not be the directory holding the mesh itself "
+                         f"({out_dir}); the tool does not write there")
     zones = mesh_cgns.read_cgns_zones(mesh)
     whole = assemble(zones)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -223,20 +233,23 @@ def write_assembled(mesh, out_dir) -> SimpleNamespace:
 
 
 def main(argv=None) -> None:
-    ap = argparse.ArgumentParser(description="把同向切块的多块 CGNS 网格拼回一个整块，写出旁记和多块网格的副本")
-    ap.add_argument("--mesh", default=str(DEFAULT_MESH), help="多块 CGNS 网格")
+    ap = argparse.ArgumentParser(description="assemble a multi-block CGNS mesh cut into aligned "
+                                             "blocks back into one block, and write the sidecar "
+                                             "and a copy of the multi-block mesh")
+    ap.add_argument("--mesh", default=str(DEFAULT_MESH), help="multi-block CGNS mesh")
     ap.add_argument("--out-dir", default=None,
-                    help="工作目录，三样输出都写在这里；不给时用系统临时目录下的 "
-                         "opencfd_assembled/<网格名>/。不能是网格自己所在的目录")
+                    help="working directory, all three outputs are written here; when not given, "
+                         "opencfd_assembled/<mesh name>/ under the system temp directory is used. "
+                         "Must not be the directory holding the mesh itself")
     args = ap.parse_args(argv)
     mesh = Path(args.mesh)
     out_dir = (Path(args.out_dir) if args.out_dir
                else Path(tempfile.gettempdir()) / "opencfd_assembled" / mesh.stem)
     done = write_assembled(mesh, out_dir)
-    print(f"整块：{done.single}（{'×'.join(map(str, done.size))} 个顶点）")
-    print(f"多块副本：{done.copy}")
-    print(f"旁记：{done.sidecar}")
-    print("多块运行的参考尺度（JSON numerics.flux_scale，命令行 --flux-scale）："
+    print(f"whole block: {done.single} ({'x'.join(map(str, done.size))} vertices)")
+    print(f"multi-block copy: {done.copy}")
+    print(f"sidecar: {done.sidecar}")
+    print("reference scale for the multi-block run (JSON numerics.flux_scale, CLI --flux-scale): "
           + " ".join(map(str, done.scale)))
 
 

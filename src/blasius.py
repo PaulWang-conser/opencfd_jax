@@ -113,9 +113,9 @@ def cf(x, U=1.0, nu=1.0):
 
 
 if __name__ == "__main__":
-    print("f''(0) = %.16f  (参考 %.16f)" % (fpp0(), _FPP0_REF))
+    print("f''(0) = %.16f  (reference %.16f)" % (fpp0(), _FPP0_REF))
     eta, f, fp, fpp = table()
     for e in (1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0):
         i = int(round(e / _H))
         print("eta=%4.1f  f=%.6f  f'=%.6f  f''=%.6f" % (eta[i], f[i], fp[i], fpp[i]))
-    print("δ99/√(νx/U) ≈ %.4f" % eta[np.argmax(fp > 0.99)])
+    print("delta99/sqrt(nu*x/U) ~= %.4f" % eta[np.argmax(fp > 0.99)])

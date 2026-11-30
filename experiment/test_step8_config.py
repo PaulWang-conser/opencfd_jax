@@ -36,7 +36,7 @@ def test_non_positive_output_interval_is_rejected_at_startup(tmp_path, option, n
         cwd=PROJECT, capture_output=True, text=True)
     assert done.returncode == 2, done.stderr
     assert "Traceback" not in done.stderr
-    reported = [line for line in done.stderr.splitlines() if "配置错误" in line]
+    reported = [line for line in done.stderr.splitlines() if "config error" in line]
     assert len(reported) == 1 and name in reported[0], done.stderr
     assert not out.exists() or not list(out.iterdir())
 

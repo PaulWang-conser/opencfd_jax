@@ -66,9 +66,10 @@ MAX_VERTICES = 2**31 - 1    # 旁记里全局顶点数的上限：CGNS 的下标
 CD_ORDER = {"CD6": 6, "CD8": 8}           # 粘性导数的阶数，与 main.build_rhs 里的表相同；
                                           # runtime_config.VIS_ORDERS 是允许的名字，不是这张表
 # 粘性打开而参考温度取缺省值时的提示，与单块 main.run 打印的那一句逐字相同
-REF_T_WARNING = ("WARNING: Ref_T 用了缺省 288.15 K（空气）。Ref_T 是有量纲参考温度"
-                 "（对应原码 T_REF），只影响 μ 的温度曲线（μ(T=1)=1/Re 与它无关）；"
-                 "与原码对拍时必须用 --ref-t 给出 in 文件里的同值。")
+REF_T_WARNING = ("WARNING: Ref_T uses the default 288.15 K (air). Ref_T is the dimensional "
+                 "reference temperature (T_REF of the original code); it only affects the "
+                 "temperature curve of mu (mu(T=1)=1/Re does not depend on it); for comparison "
+                 "against the original code, --ref-t must give the same value as the in file.")
 
 
 @dataclass(frozen=True)
@@ -161,55 +162,59 @@ def _check_record(zone: CgnsZone, conn, sizes: dict) -> tuple[str, str]:
     tag = _record(zone, conn)
     if conn.transform != (1, 2, 3):
         raise CgnsError(
-            f"{tag} 的 Transform={list(conn.transform)}；第六步暂不支持翻转、"
-            "轴交换或分量写成 0 的 Transform，只接受 (1, 2, 3)")
+            f"{tag}: Transform={list(conn.transform)}; flips, axis swaps and zero components are "
+            "not supported, only (1, 2, 3) is")
     donor = conn.donor_zone
     if donor not in sizes:
         raise CgnsError(
-            f"{tag} 的供体 zone {donor!r} 不存在；文件里的 zone 是 {list(sizes)}")
+            f"{tag}: donor zone {donor!r} does not exist; the zones in the file are {list(sizes)}")
     lo, hi = conn.point_range
     dlo, dhi = conn.point_range_donor
     check_extent(lo, hi, zone.vertex_size, tag)     # 多块读取时读取器不查，留到这里
     recv = face_axes(lo, hi)
     if recv is None:
         raise CgnsError(
-            f"{tag} 的 PointRange={lo}..{hi} 不是面片；连接要落在块的一个侧面上")
+            f"{tag}: PointRange={lo}..{hi} is not a face patch; a connection must lie on one "
+            "side face of the block")
     give = face_axes(dlo, dhi)
     check_extent(dlo, dhi, sizes[donor], tag)
     if give is None:
-        raise CgnsError(f"{tag} 的 PointRangeDonor={dlo}..{dhi} 不是面片")
+        raise CgnsError(f"{tag}: PointRangeDonor={dlo}..{dhi} is not a face patch")
     normal, *tangential = recv
     if give[0] != normal:
         raise CgnsError(
-            f"{tag} 接在 {AXIS_NAMES[normal]} 侧面上，供体范围却在 "
-            f"{AXIS_NAMES[give[0]]} 侧面上；第六步暂不支持轴交换，只接受同轴相接")
+            f"{tag} lies on the {AXIS_NAMES[normal]} side face, but the donor range lies on the "
+            f"{AXIS_NAMES[give[0]]} side face; axis swaps are not supported, only same-axis "
+            "connections")
     side = side_of_face(normal, lo, zone.vertex_size)
     if side is None:
-        raise CgnsError(f"{tag} 的 PointRange={lo}..{hi} 不在 {zone.name} 的表面上")
+        raise CgnsError(f"{tag}: PointRange={lo}..{hi} is not on the surface of {zone.name}")
     donor_side = side_of_face(normal, dlo, sizes[donor])
     if donor_side is None:
         raise CgnsError(
-            f"{tag} 的 PointRangeDonor={dlo}..{dhi} 不在供体 {donor} 的表面上")
+            f"{tag}: PointRangeDonor={dlo}..{dhi} is not on the surface of donor {donor}")
     if side[-1] == donor_side[-1]:
         raise CgnsError(
-            f"{tag} 把 {zone.name} 的 {side} 面接给 {donor} 的 {donor_side} 面；"
-            "只能低侧接高侧、高侧接低侧")
+            f"{tag} connects the {side} face of {zone.name} to the {donor_side} face of {donor}; "
+            "only low side to high side or high side to low side")
     for axis in tangential:
         span, donor_span = hi[axis] - lo[axis], dhi[axis] - dlo[axis]
         if abs(span) != abs(donor_span):
             raise CgnsError(
-                f"{tag} 在 {AXIS_NAMES[axis]} 向接收 {abs(span) + 1} 个点、"
-                f"供体给出 {abs(donor_span) + 1} 个点；两个切向轴的点数分配必须相同")
+                f"{tag} receives {abs(span) + 1} points and the donor gives {abs(donor_span) + 1} "
+                f"points along {AXIS_NAMES[axis]}; the point counts of the two tangential axes "
+                "must be assigned the same way")
         if span != donor_span:
             raise CgnsError(
-                f"{tag} 在 {AXIS_NAMES[axis]} 向只倒写了一侧（接收端 {span:+d}，"
-                f"供体端 {donor_span:+d}）；要两侧一同倒写")
+                f"{tag} reverses only one side along {AXIS_NAMES[axis]} (receiving {span:+d}, "
+                f"donor {donor_span:+d}); both sides must be reversed together")
     if donor == zone.name:
         if not (_covers_whole_face(tangential, lo, hi, zone.vertex_size)
                 and _covers_whole_face(tangential, dlo, dhi, sizes[donor])):
             raise CgnsError(
-                f"{tag} 是同块自连接，但没有覆盖相对的两个整面；"
-                "块内周期只认相对整面的自连接")
+                f"{tag} is a same-block self-connection but does not cover the two opposite "
+                "whole faces; in-block periodicity only accepts self-connections of opposite "
+                "whole faces")
     return side, donor_side
 
 
@@ -229,8 +234,9 @@ def _pair_interfaces(records, placed, by_name):
         candidates = back.get((donor.name, zone.name, (donor_side, side)), [])
         if not candidates:
             raise CgnsError(
-                f"{tag} 在 {donor.name} 里找不到互逆的方向记录；应当有一条从 "
-                f"{donor.name} 的 {donor_side} 面接回 {zone.name} 的 {side} 面的记录")
+                f"{tag} has no inverse directed record in {donor.name}; there should be a record "
+                f"from the {donor_side} face of {donor.name} back to the {side} face of "
+                f"{zone.name}")
         # 两条记录各有“两侧一同倒写”的检查，所以只看范围覆盖哪些点，不看怎么写
         mutual = [j for j in candidates
                   if _span(records[j][1].point_range) == _span(conn.point_range_donor)
@@ -238,16 +244,17 @@ def _pair_interfaces(records, placed, by_name):
         if not mutual:
             other = records[candidates[0]][1]
             raise CgnsError(
-                f"{tag} 与 {_record(donor, other)} 不互逆：{tag} 的供体范围是 "
-                f"{conn.point_range_donor}，对方接回的范围却是 "
-                f"{other.point_range}..{other.point_range_donor}")
+                f"{tag} and {_record(donor, other)} are not inverse to each other: the donor "
+                f"range of {tag} is {conn.point_range_donor}, but the range the other record "
+                f"connects back with is {other.point_range}..{other.point_range_donor}")
         free = [j for j in mutual if not used[j]]
         if not free:
             raise CgnsError(
-                f"{tag} 与 {_record(donor, records[mutual[0]][1])} 重复描述同一个接口")
+                f"{tag} and {_record(donor, records[mutual[0]][1])} describe the same interface "
+                "twice")
         if len(free) > 1:
             raise CgnsError(
-                f"{tag} 在 {donor.name} 里有 {len(free)} 条互逆的方向记录："
+                f"{tag} has {len(free)} inverse directed records in {donor.name}: "
                 f"{[_record(donor, records[j][1]) for j in free]}")
         partner = records[free[0]][1]
         used[index] = used[free[0]] = True
@@ -263,15 +270,16 @@ def _pair_interfaces(records, placed, by_name):
         receiving = _patch(zone.coords, conn.point_range)
         giving = _patch(donor.coords, conn.point_range_donor)
         if not (np.isfinite(receiving).all() and np.isfinite(giving).all()):
-            raise CgnsError(f"{tag} 两侧对应顶点的坐标含非有限值")
+            raise CgnsError(f"{tag}: the coordinates of the paired vertices on the two sides "
+                            "contain non-finite values")
         scale = max(1.0, float(np.abs(receiving).max()),
                     float(np.abs(giving).max()))
         tolerance = max(GEOMETRY_ATOL, GEOMETRY_RTOL * scale)
         gap = float(np.abs(receiving - giving).max())    # 普通切口：两侧是同一批顶点
         if gap > tolerance:
             raise CgnsError(
-                f"{tag} 两侧对应顶点的坐标不重合，最大坐标差 {gap:.3e}"
-                f"（容差 {tolerance:.1e}）")
+                f"{tag}: the coordinates of the paired vertices on the two sides do not "
+                f"coincide, max coordinate gap {gap:.3e} (tolerance {tolerance:.1e})")
         cross.append(Interface(kind=CUT, max_gap=gap, tolerance=tolerance, **common))
     return cross, in_block
 
@@ -291,9 +299,9 @@ def _check_periodic_origins(zones, in_block):
                     origins.append(None)
             if "bc" in origins and "conn" in origins:
                 raise CgnsError(
-                    f"{zone.name} 的 {name} 轴周期两侧来源不同"
-                    f"（{origins[0]}/{origins[1]}）；BCSymmetryPolar 必须同轴正负"
-                    "整面成对，不与 1to1 自连接混配")
+                    f"{zone.name}: the two sides of the {name}-axis periodicity have different "
+                    f"sources ({origins[0]}/{origins[1]}); BCSymmetryPolar must pair the + and - "
+                    "whole faces on the same axis, not mixed with 1to1 self-connections")
 
 
 def _collect_sources(zones, interfaces, in_block):
@@ -306,13 +314,14 @@ def _collect_sources(zones, interfaces, in_block):
             axes = face_axes(lo, hi)
             if axes is None:
                 raise CgnsError(
-                    f"{tag} 的 PointRange={lo}..{hi} 不是面片；边条要落在块的一个侧面上")
+                    f"{tag}: PointRange={lo}..{hi} is not a face patch; a BC patch must lie on "
+                    "one side face of the block")
             side = side_of_face(axes[0], lo, zone.vertex_size)
             if side is None:
                 raise CgnsError(
-                    f"{tag} 的 PointRange={lo}..{hi} 不在 {zone.name} 的表面上")
+                    f"{tag}: PointRange={lo}..{hi} is not on the surface of {zone.name}")
             if bc_kind(bc.bc_type) is None:
-                raise CgnsError(f"{tag} 的 BCType={bc.bc_type!r} 不在本步执行子集")
+                raise CgnsError(f"{tag}: BCType={bc.bc_type!r} is not in the supported subset")
             sources[(zone.name, side)].append(("bc", bc))
     for it in interfaces + in_block:
         sources[(it.zone, it.side)].append((it.kind, it))
@@ -324,11 +333,11 @@ def _describe(item, zone_name) -> tuple[str, tuple]:
     """一个来源在报错里的说法，和它在这个面上的范围。"""
     kind, obj = item
     if kind == "bc":
-        return f"边条 {obj.name}（{obj.bc_type}）", obj.point_range
+        return f"BC patch {obj.name} ({obj.bc_type})", obj.point_range
     if kind == SELF:
-        what = f"自连接 {obj.names[0]} ↔ {obj.names[1]}"
+        what = f"self-connection {obj.names[0]} <-> {obj.names[1]}"
     else:
-        what = f"接口段 {obj.names[0]} ↔ {obj.names[1]}"
+        what = f"interface segment {obj.names[0]} <-> {obj.names[1]}"
     here = obj.zone == zone_name
     return what, (obj.point_range if here else obj.point_range_donor)
 
@@ -347,34 +356,35 @@ def _check_coverage(zone: CgnsZone, side: str, items):
             old_what, (old_lo, old_hi) = _describe(
                 items[int(owner[cells][owner[cells] >= 0][0])], zone.name)
             raise CgnsError(
-                f"{zone.name} 的 {side} 面带面积的重叠：{what}（{lo}..{hi}）与 "
-                f"{old_what}（{old_lo}..{old_hi}）盖住了同一片面元")
+                f"{zone.name} {side} face: overlapping face cells: {what} ({lo}..{hi}) and "
+                f"{old_what} ({old_lo}..{old_hi}) cover the same face cells")
         owner[cells] = number
     if np.any(owner < 0):
         missing = owner < 0
         rows = np.where(missing.any(axis=1))[0]
         cols = np.where(missing.any(axis=0))[0]
         raise CgnsError(
-            f"{zone.name} 的 {side} 面有缺口：{int(missing.sum())} 个面元没有被边条"
-            f"或连接覆盖（0-based 顶点范围 {AXIS_NAMES[first]}={cols[0]}..{cols[-1] + 1}，"
-            f"{AXIS_NAMES[second]}={rows[0]}..{rows[-1] + 1}）")
+            f"{zone.name} {side} face has a gap: {int(missing.sum())} face cells are covered by "
+            f"no BC patch or connection (0-based vertex range {AXIS_NAMES[first]}={cols[0]}.."
+            f"{cols[-1] + 1}, {AXIS_NAMES[second]}={rows[0]}..{rows[-1] + 1})")
 
 
 def _classify(zone_name, side, items) -> FaceInfo:
     """给一个面归类：全是边条是物理面，全是接口段是接口面，自连接是块内周期面。"""
-    where = f"{zone_name} 的 {side} 面"
+    where = f"{zone_name} {side} face"
     bcs = [obj for kind, obj in items if kind == "bc"]
     segments = [obj for kind, obj in items if kind != "bc"]
     if bcs and segments:
         raise CgnsError(
-            f"{where}上边条段与接口段并存（边条 {[b.name for b in bcs]}，接口 "
-            f"{[s.names[0] for s in segments]}）；一个面要么全是物理边条，要么全是接口")
+            f"{where}: BC patches and interface segments coexist (BC patches "
+            f"{[b.name for b in bcs]}, interfaces {[s.names[0] for s in segments]}); a face must "
+            "be all physical BC patches or all interfaces")
     if bcs:
         if len({bc.bc_type for bc in bcs}) > 1:
             raise CgnsError(
-                f"{where}上边条段的类型不同（"
-                f"{[f'{bc.bc_type} {bc.name}' for bc in bcs]}）；"
-                "同一个面的边条必须是同一种类型")
+                f"{where}: BC patches of different kinds ("
+                f"{[f'{bc.bc_type} {bc.name}' for bc in bcs]}); "
+                "the BC patches on one face must all be of the same kind")
         return FaceInfo(zone_name, side, PHYSICAL, bc_type=bcs[0].bc_type,
                         sources=tuple(bc.name for bc in bcs))
     if segments[0].kind == SELF:
@@ -399,9 +409,10 @@ def _pair_polar_faces(faces):
         opposite = side[0] + ("+" if side[1] == "-" else "-")
         if not _is_polar(faces[(zone_name, opposite)]):
             raise CgnsError(
-                f"{zone_name} 的 {side} 面是 BCSymmetryPolar，对面的 {opposite} 面"
-                "不是；周期边条必须同块同轴成对（周期要留在同一个块内，不支持"
-                "跨块的周期接缝）")
+                f"the {side} face of {zone_name} is BCSymmetryPolar but the opposite {opposite} "
+                "face is not; periodic BC patches must be paired on the same axis in the same "
+                "block (periodicity must stay in the same block, periodic seams across blocks are "
+                "not supported)")
         faces[(zone_name, side)] = replace(face, kind=PERIODIC_FACE)
 
 
@@ -409,20 +420,22 @@ def _check_sizes(faces, sizes):
     """按每个面实际用到的模板诊断块的尺寸。"""
     for (zone_name, side), face in faces.items():
         axis = side_axis(side)
-        label = {PHYSICAL: "物理面", PERIODIC_FACE: "块内周期面"}.get(face.kind)
+        label = {PHYSICAL: "a physical face",
+                 PERIODIC_FACE: "an in-block periodic face"}.get(face.kind)
         if label is not None:
             if sizes[zone_name][axis] < MIN_FACE_VERTICES:
                 raise CgnsError(
-                    f"{zone_name} 的 {side} 面是{label}，{AXIS_NAMES[axis]} 向只有 "
-                    f"{sizes[zone_name][axis]} 个顶点，至少 {MIN_FACE_VERTICES} 个")
+                    f"the {side} face of {zone_name} is {label}, but the {AXIS_NAMES[axis]} "
+                    f"direction has only {sizes[zone_name][axis]} vertices, at least "
+                    f"{MIN_FACE_VERTICES} are needed")
             continue
         for it in face.interfaces:            # 普通切口：看供体在法向的顶点数
             donor = it.donor_zone if it.zone == zone_name else it.zone
             if sizes[donor][axis] < MIN_DONOR_VERTICES:
                 raise CgnsError(
-                    f"{zone_name} 的 {side} 面通过 {it.names[0]} 接 {donor}，供体在 "
-                    f"{AXIS_NAMES[axis]} 向只有 {sizes[donor][axis]} 个顶点，"
-                    f"至少 {MIN_DONOR_VERTICES} 个")
+                    f"the {side} face of {zone_name} connects to {donor} via {it.names[0]}, but "
+                    f"the donor has only {sizes[donor][axis]} vertices along {AXIS_NAMES[axis]}, "
+                    f"at least {MIN_DONOR_VERTICES} are needed")
 
 
 def _report(zones, interfaces, faces) -> str:
@@ -430,23 +443,22 @@ def _report(zones, interfaces, faces) -> str:
     periodic = [(zone.name, name, faces[(zone.name, name + "-")])
                 for zone in zones for name in AXIS_NAMES
                 if faces[(zone.name, name + "-")].kind == PERIODIC_FACE]
-    lines = [f"多块网格：{len(zones)} 个 zone；接口对 {len(interfaces)} 个"
-             f"（都是普通切口）；"
-             f"块内周期轴 {len(periodic)} 个"]
+    lines = [f"multiblock mesh: {len(zones)} zones; {len(interfaces)} interface pair(s) "
+             f"(all plain cuts); {len(periodic)} in-block periodic axes"]
     for number, it in enumerate(interfaces, 1):
-        line = (f"接口对 {number}：{it.names[0]} ↔ {it.names[1]}；"
-                f"{it.zone} 的 {it.side} 面 ↔ {it.donor_zone} 的 {it.donor_side} 面；"
-                f"范围 {it.point_range[0]}..{it.point_range[1]} ↔ "
-                f"{it.point_range_donor[0]}..{it.point_range_donor[1]}；"
-                f"{it.points} 个对应点")
-        line += f"；普通切口；最大坐标差 {it.max_gap:.1e}"
-        lines.append(line + f"；几何容差 {it.tolerance:.1e}")
+        line = (f"interface {number}: {it.names[0]} <-> {it.names[1]}; "
+                f"{it.zone} {it.side} face <-> {it.donor_zone} {it.donor_side} face; "
+                f"range {it.point_range[0]}..{it.point_range[1]} <-> "
+                f"{it.point_range_donor[0]}..{it.point_range_donor[1]}; "
+                f"{it.points} paired points")
+        line += f"; plain cut; max coordinate gap {it.max_gap:.1e}"
+        lines.append(line + f"; geometry tolerance {it.tolerance:.1e}")
     for zone_name, name, face in periodic:
         if face.bc_type is not None:          # 边条铺成的；自连接的没有 bc_type
             source = f"{face.bc_type} {list(face.sources)}"
         else:
-            source = f"{face.sources[0]} ↔ {face.sources[1]}"
-        lines.append(f"块内周期：{zone_name} 的 {name} 轴（{source}）")
+            source = f"{face.sources[0]} <-> {face.sources[1]}"
+        lines.append(f"in-block periodic: {zone_name} {name} axis ({source})")
     return "\n".join(lines)
 
 
@@ -458,13 +470,13 @@ def build_topology(zones) -> Topology:
     """
     zones = tuple(zones)
     if not zones:
-        raise CgnsError("多块网格没有 zone")
+        raise CgnsError("the multi-block mesh has no zone")
     sizes = {}
     for zone in zones:
         if zone.name in sizes:
             raise CgnsError(
-                f"zone 名 {zone.name!r} 出现了不止一次；供体按原始 zone 名解析，"
-                "名字必须唯一")
+                f"zone name {zone.name!r} occurs more than once; donors are resolved by the "
+                "original zone name, so names must be unique")
         sizes[zone.name] = zone.vertex_size
     by_name = {zone.name: zone for zone in zones}
 
@@ -618,7 +630,7 @@ def _check_single_writer(topology, tables) -> None:
                            []).append(table.slots)
     stray = sorted(set(written) - faces)
     if stray:
-        raise CgnsError(f"交换表写到了不是接口面的 {stray} 上")
+        raise CgnsError(f"the exchange table writes to {stray}, which is not an interface face")
     for name, side in sorted(faces):
         wanted = _expected_slots(name, side, sizes)
         slots = (np.concatenate(written[(name, side)], axis=1) if (name, side) in written
@@ -626,8 +638,9 @@ def _check_single_writer(topology, tables) -> None:
         if (slots.shape[1] != wanted.shape[1]
                 or not np.array_equal(np.unique(slots, axis=1), np.unique(wanted, axis=1))):
             raise CgnsError(
-                f"{name} 的 {side} 面上应收 {wanted.shape[1]} 个鬼胞槽，交换表写到 "
-                f"{slots.shape[1]} 个，与应收的槽对不上；每个槽恰好要有一张表写")
+                f"{name} {side} face should receive {wanted.shape[1]} ghost cell slots, but the "
+                f"exchange tables write {slots.shape[1]}, which do not match the expected slots; "
+                "each slot must be written by exactly one table")
 
 
 def build_exchange_tables(topology) -> tuple[Exchange, ...]:
@@ -645,7 +658,7 @@ def build_exchange_tables(topology) -> tuple[Exchange, ...]:
     接收范围只取面内区对应的部分，切向的鬼胞不换。一个接收面上有几段时，相接的
     顶点归哪一段见 :func:`_vertex_owners`；建完自检每个接收槽恰好被一张表写到。
     """
-    tables = _interface_tables(topology, np.arange(1, LAP + 1), "交换表")
+    tables = _interface_tables(topology, np.arange(1, LAP + 1), "exchange table")
     _check_single_writer(topology, tables)
     return tables
 
@@ -693,7 +706,7 @@ def build_sync_tables(topology, blocks) -> list:
             parent[node], node = root, parent[node]
         return root
 
-    for table in _interface_tables(topology, np.zeros(1, dtype=int), "同步表"):
+    for table in _interface_tables(topology, np.zeros(1, dtype=int), "sync table"):
         it = table.interface
         for slot, source in zip(table.slots.T, table.sources.T):
             recv, give = (it.zone, tuple(slot)), (it.donor_zone, tuple(source))
@@ -770,8 +783,9 @@ def _interface_tables(topology, layers, what) -> tuple[Exchange, ...]:
             # 接收槽在鬼胞里（交换表）或面的内点层上（同步表），总之不在内区内部
             if not (np.all(~((slot_depth > 0) & (slot_depth < sizes[it.zone][axis] - 1)))
                     and np.all((source_depth >= 0) & (source_depth < n))):
-                raise ValueError(f"{it.names[0]} 的{what}越界：接收槽要在鬼胞里或面的"
-                                 "内点层上，供体源要在内区里")
+                raise ValueError(f"the {what} of {it.names[0]} is out of range: receiving slots "
+                                 "must be in the ghost cells or on the inner layer of the face, "
+                                 "and donor sources must be in the interior")
             tables.append(Exchange(
                 interface=it, slots=slots[:, ~edge], sources=sources[:, ~edge],
                 yielded_slots=slots[:, edge], yielded_sources=sources[:, edge]))
@@ -818,12 +832,14 @@ def _verify_partition(windows, topology, sources, case) -> None:
     for number, ((i0, j0, k0), (i1, j1, k1)) in enumerate(windows):
         cells = owner[k0:k1 - 1, j0:j1 - 1, i0:i1 - 1]
         if np.any(cells >= 0):
-            fail(f"多块网格的旁记里，块 {topology.zones[number].name} 的窗口和别的块盖住了"
-                 "同一批面元；旁记的窗口和网格对不上")
+            fail(f"in the sidecar of the multi-block mesh, the window of block "
+                 f"{topology.zones[number].name} covers the same face cells as another block; "
+                 "the sidecar windows do not match the mesh")
         cells[...] = number
     if np.any(owner < 0):
-        fail(f"多块网格的旁记里，等价整块有 {int((owner < 0).sum())} 个面元不属于任何块；"
-             "旁记的窗口和网格对不上")
+        fail(f"in the sidecar of the multi-block mesh, {int((owner < 0).sum())} face cells of "
+             "the equivalent whole block belong to no block; the sidecar windows do not match "
+             "the mesh")
     where = {zone.name: number for number, zone in enumerate(topology.zones)}
     for pair in topology.interfaces:
         start_recv = np.array(windows[where[pair.zone]][0])
@@ -834,9 +850,11 @@ def _verify_partition(windows, topology, sources, case) -> None:
         box_donor = (donor.min(axis=0) + start_donor, donor.max(axis=0) + start_donor)
         if not (np.array_equal(box_recv[0], box_donor[0])
                 and np.array_equal(box_recv[1], box_donor[1])):
-            fail(f"多块网格的旁记里，接口 {pair.names[0]} 两侧在等价整块里的下标对不上"
-                 f"（接收 {box_recv[0].tolist()}..{box_recv[1].tolist()}，供体 "
-                 f"{box_donor[0].tolist()}..{box_donor[1].tolist()}）；旁记的窗口和网格对不上")
+            fail(f"in the sidecar of the multi-block mesh, the two sides of interface "
+                 f"{pair.names[0]} do not have matching indices in the equivalent whole block "
+                 f"(receiving {box_recv[0].tolist()}..{box_recv[1].tolist()}, donor "
+                 f"{box_donor[0].tolist()}..{box_donor[1].tolist()}); the sidecar windows do "
+                 "not match the mesh")
 
 
 def _check_sizes_match(windows, whole, mesh) -> None:
@@ -849,9 +867,9 @@ def _check_sizes_match(windows, whole, mesh) -> None:
     given = tuple(int(value) for value in whole)
     if given != derived:
         raise SetupError(
-            f"多块网格的旁记 {Path(mesh).with_suffix('.json')} 自相矛盾："
-            f"global_vertices={given!r}，但各块的窗口拼起来是 {derived}；"
-            "两处要用同一份等价整块尺寸")
+            f"the sidecar {Path(mesh).with_suffix('.json')} of the multi-block mesh contradicts "
+            f"itself: global_vertices={given!r}, but the block windows add up to {derived}; "
+            "both must use the same equivalent whole-block size")
 
 
 def _inlet_rows(args, topology, inlets, params, windows) -> dict[str, np.ndarray]:
@@ -865,8 +883,9 @@ def _inlet_rows(args, topology, inlets, params, windows) -> dict[str, np.ndarray
     if windows is None:
         raise runtime_config.ConfigError(runtime_config.blame(
             sources, "inflow_profile",
-            "多块网格有入口面，网格旁边没有可用的旁记，取不到各块该用剖面的哪几行；"
-            "用 Grid/assemble_single.py 生成一份", case=args.case))
+            "the multi-block mesh has an inflow face but has no usable sidecar next to it, so "
+            "the profile rows of each block cannot be determined; generate one with "
+            "Grid/assemble_single.py", case=args.case))
     whole = max(stop[1] for _, stop in windows)
     profile = inlet_profile(
         args, [side for sides in inlets.values() for side in sides], whole, params)
@@ -878,8 +897,9 @@ def _inlet_rows(args, topology, inlets, params, windows) -> dict[str, np.ndarray
         if piece.shape[1] != zone.nj:
             raise runtime_config.ConfigError(runtime_config.blame(
                 sources, "inflow_profile",
-                f"旁记里块 {zone.name} 的 j 向范围 {start[1]}..{stop[1]} 超出等价整块的 "
-                f"{whole} 个点，取不到剖面的行", case=args.case))
+                f"the j range {start[1]}..{stop[1]} of block {zone.name} in the sidecar exceeds "
+                f"the {whole} points of the equivalent whole block, the profile rows cannot be "
+                "determined", case=args.case))
         rows[zone.name] = piece
     return rows
 
@@ -958,7 +978,7 @@ def build_blocks(topology, args, whole=None) -> BlockSet:
                     side, bc_kind(face.bc_type),
                     f"CGNS {face.bc_type} {list(face.sources)}"))
             elif face.kind == PERIODIC_FACE:
-                faces.append(face_boundary(side, PERIODIC, "块内周期"))
+                faces.append(face_boundary(side, PERIODIC, "in-block periodic"))
         faces = external_flow_faces(
             tuple(faces), args.boundary_wall_temperature,
             getattr(args, "boundary_outlet_ghost", None) or "keep")
@@ -1086,8 +1106,10 @@ def attach_script_boundaries(built: BlockSet, topology: Topology, args) -> Block
     special = call_script(load_script(args), {"blocks": blocks_info, "params": params}, args)
     apply_one = special.bc_apply
     needs_info = SetupError(
-        "多块的特殊边界脚本要把 bc_apply 写成 bc_apply(q, info)：q 是这一块的守恒量，"
-        "info 是这一块的网格信息（拿不到 info 就分不清块）；单参的写法只在单块上用")
+        "a multi-block special boundary script must define bc_apply(q, info): q is the "
+        "conserved variables of this block, info is the mesh information of this block (without "
+        "info the blocks cannot be told apart); the single-argument form only works on a single "
+        "block")
     try:
         signature = inspect.signature(apply_one)
     except (TypeError, ValueError):
@@ -1106,8 +1128,10 @@ def attach_script_boundaries(built: BlockSet, topology: Topology, args) -> Block
         def callback(q, _info=info, _mask=mask, _apply=apply_one, _block=block.name):
             out = _apply(q, _info)
             if getattr(out, "shape", None) != q.shape:
-                raise SetupError(f"特殊边界脚本 {name} 在块 {_block} 上的 bc_apply 返回的不是和 q "
-                                 f"同形状 {q.shape} 的数组，得到 {getattr(out, 'shape', out)!r}")
+                raise SetupError(
+                    f"bc_apply of special boundary script {name} on block {_block} did not "
+                    f"return an array of the same shape {q.shape} as q, got "
+                    f"{getattr(out, 'shape', out)!r}")
             return _merge(out, q, _mask)
         callbacks.append(callback)
     return _attach(built, topology, callbacks)
@@ -1448,7 +1472,8 @@ def _sidecar(mesh):
     except FileNotFoundError:
         return None
     except Exception as exc:      # 语法坏了、读不了、嵌套太深：一律算旁记读不出来
-        raise SetupError(f"多块网格的旁记 {path} 读不出来：{exc}") from exc
+        raise SetupError(f"the sidecar {path} of the multi-block mesh cannot be read: "
+                         f"{exc}") from exc
     return note if isinstance(note, dict) else {}
 
 
@@ -1468,8 +1493,8 @@ def _block_list(blocks, note) -> dict:
              else [])
     if names != [block.name for block in blocks]:
         if note:
-            print("提示：多块网格的旁记里的块名与网格的 zone 顺序对不上，"
-                  "检查点不记各块的位置")
+            print("note: the block names in the sidecar of the multi-block mesh do not match the "
+                  "zone order of the mesh; the checkpoint does not record the block positions")
         return {"blocks": plain}
     if ("global_vertices" in note and len(entries) == len(blocks)
             and all(_window(entry, size) for entry, size in zip(entries, sizes))):
@@ -1500,8 +1525,8 @@ def _global_sizes(mesh):
     reason = _why_not_sizes(whole)
     if reason is not None:
         raise SetupError(
-            f"多块网格的旁记 {Path(mesh).with_suffix('.json')} 里 "
-            f"global_vertices={whole!r} 不对：{reason}")
+            f"global_vertices={whole!r} in the sidecar {Path(mesh).with_suffix('.json')} of the "
+            f"multi-block mesh is wrong: {reason}")
     return tuple(int(value) for value in whole)
 
 
@@ -1510,20 +1535,20 @@ def _why_not_sizes(whole) -> str | None:
     返回 None。合格的写法是三个 1 到 2³¹−1 的整数（CGNS 的下标范围是 32 位整数）；
     整数值的小数可以，字符串、布尔值都不算数字。"""
     if isinstance(whole, (str, bytes)) or not isinstance(whole, (list, tuple)):
-        return "要写成含三个正整数的列表"
+        return "it must be a list of three positive integers"
     if len(whole) != 3:
-        return f"要有三个数，得到 {len(whole)} 个"
+        return f"it must have three numbers, got {len(whole)}"
     for value in whole:
         if isinstance(value, bool) or not isinstance(value, numbers.Real):
-            return f"{value!r} 不是数字"
+            return f"{value!r} is not a number"
         if isinstance(value, numbers.Integral):    # 整数单独判：超大的转不成浮点数
             integral = value
         elif np.isfinite(value) and value == int(value):
             integral = int(value)
         else:
-            return f"{value!r} 不是整数"
+            return f"{value!r} is not an integer"
         if not 1 <= integral <= MAX_VERTICES:
-            return f"{value!r} 不在 1 到 {MAX_VERTICES} 之间"
+            return f"{value!r} is not between 1 and {MAX_VERTICES}"
     return None
 
 
@@ -1538,20 +1563,22 @@ def _restart(args, built, params):
         meta, blocks, fields = io.load_checkpoint(args.restart, params)
         step, t = io.restart_clock(meta)
     except io.CheckpointError as exc:
-        raise SetupError(f"续算的检查点不可用：{exc}") from exc
+        raise SetupError(f"cannot restart from the checkpoint: {exc}") from exc
     if not blocks:
-        raise SetupError("续算的检查点不可用：这是单块的检查点，多块运行只能从多块的检查点续算")
+        raise SetupError("cannot restart from the checkpoint: it is a single-block checkpoint, "
+                         "a multi-block run can only restart from a multi-block checkpoint")
     prefix = getattr(args, "out_prefix", None) or args.case
     clash = io.clobber_step(args.restart, args.out_dir, prefix, step)
     if clash is not None:
         raise runtime_config.ConfigError(
-            f"续算的检查点 {args.restart} 会被这次运行在第 {clash} 步写出的文件覆盖"
-            "（文件名里的步号比它记的步号大）；换一个输出目录，或把检查点挪走")
+            f"the restart checkpoint {args.restart} would be overwritten by the file this run "
+            f"writes at step {clash} (the step number in its file name is larger than the one "
+            "it records); use another output directory, or move the checkpoint away")
     zones = [(block.name, (block.grid.ni, block.grid.nj, block.grid.nk)) for block in built.blocks]
     problems, unchecked = io.check_mesh(meta, args.case, zones, blocks["blocks"])
     if problems:
         raise runtime_config.ConfigError(
-            "续算的检查点与这一次的网格对不上：" + "；".join(problems))
+            "the restart checkpoint does not match the mesh of this run: " + "; ".join(problems))
     start, changed, dtype = {}, [], None
     for block, field in zip(built.blocks, fields):
         dtype = np.asarray(block.cons0).dtype
@@ -1561,12 +1588,14 @@ def _restart(args, built, params):
         start[block.name] = own
     messages = []
     if unchecked:
-        messages.append("检查点里没有记这些项，没有核对：" + "、".join(unchecked))
+        messages.append("checkpoint does not record these items; not checked: "
+                        + ", ".join(unchecked))
     note = io.legacy_case_note(meta, args.case)
     if note:
         messages.append(note)
     if any(changed):
-        messages.append(f"精度变了：检查点是 {field.dtype}，这一次是 {dtype}，续出来的值会跟着变")
+        messages.append(f"precision changed: the checkpoint is {field.dtype}, this run is "
+                        f"{dtype}, the restarted values will change accordingly")
     return start, t, step, messages
 
 
@@ -1590,8 +1619,9 @@ def start(args, setup: MultiSetup, boundary=None) -> SimpleNamespace:
         built = build_blocks(setup.topology, args, whole)
         script = getattr(args, "specificboundary", None)
         if script and boundary is not None:
-            raise SetupError("配置里的特殊边界脚本和库的边界函数不能同时用："
-                             "去掉 specificboundary，或者不传 boundary")
+            raise SetupError("the special boundary script in the config and the library boundary "
+                             "function cannot be used together: remove specificboundary, or do "
+                             "not pass boundary")
         if script:
             built = attach_script_boundaries(built, setup.topology, args)
         elif boundary is not None:
@@ -1600,13 +1630,13 @@ def start(args, setup: MultiSetup, boundary=None) -> SimpleNamespace:
         vis_order = CD_ORDER[args.vis_order] if args.viscous else None
         kernels = compile_blocks(built, setup.flux_scale, vis_order, args.scheme, weno_tv)
     except mesh_cgns.CgnsError as exc:       # 交换表建完后的自检
-        raise SetupError(f"多块网格没有通过校验：{exc}") from exc
+        raise SetupError(f"the multi-block mesh failed validation: {exc}") from exc
     except runtime_config.ConfigError:
         raise                                # 入口剖面的问题：照配置错误报
     except SetupError:
         raise                                # 特殊边界脚本加载、入口校验的错：原样报
     except Exception as exc:
-        raise SetupError(f"多块网格装配失败：{exc}") from exc
+        raise SetupError(f"multi-block mesh assembly failed: {exc}") from exc
     params = physical_params(args)
     prefix = getattr(args, "out_prefix", None) or args.case
     listing = _block_list(built.blocks, _sidecar(args.mesh))
@@ -1626,9 +1656,10 @@ def start(args, setup: MultiSetup, boundary=None) -> SimpleNamespace:
         cons, t, step, messages = _restart(args, built, params)
         print(f"restart: file={args.restart} step={step} t={t}")
         for message in messages:
-            print(f"提示：{message}")
+            print(f"note: {message}")
         if getattr(args, "specificboundary", None):
-            print("提示：带了特殊边界脚本，不保证与不中断的运行在阈值内一致")
+            print("note: with a special boundary script attached, the restarted run is not "
+                  "guaranteed to agree within tolerance with an uninterrupted run")
     # 续算以后才报告。算的是初场或检查点内区的状态（入口剖面和壁面点在首个右
     # 端项里才写）；每个方向先在各块里取最大，再跨块取最大。
     # 只报告，不改步长
@@ -1642,10 +1673,10 @@ def start(args, setup: MultiSetup, boundary=None) -> SimpleNamespace:
         solve_step(kernels, cons, args.dt)
     except Exception as exc:
         raise RuntimeExecutionError(
-            "运行期错误（RHS 预热）："
+            "runtime error (RHS warm-up): "
             f"case={args.case} step=0 t={t} dt={args.dt} "
             f"blocks={len(built.blocks)} "
-            f"原始异常={type(exc).__name__}: {exc}") from exc
+            f"original exception={type(exc).__name__}: {exc}") from exc
     return SimpleNamespace(args=args, built=built, kernels=kernels, params=params,
                            cons=cons, t=t, step=step, prefix=prefix, listing=listing)
 
@@ -1671,10 +1702,10 @@ def advance(started):
             cons = solve_step(kernels, cons, dt).final
         except Exception as exc:
             raise RuntimeExecutionError(
-                "运行期错误（时间推进）："
+                "runtime error (time stepping): "
                 f"case={args.case} step={step + 1} t={t} dt={dt} "
                 f"blocks={len(built.blocks)} "
-                f"原始异常={type(exc).__name__}: {exc}") from exc
+                f"original exception={type(exc).__name__}: {exc}") from exc
         t += dt
         step += 1
         if step % args.kstep_show == 0:
@@ -1694,10 +1725,10 @@ def advance(started):
                     blocks=listing)
             except Exception as exc:
                 raise RuntimeExecutionError(
-                    "运行期错误（存盘）："
+                    "runtime error (saving checkpoint): "
                     f"case={args.case} step={step} t={t} dt={dt} "
                     f"blocks={len(built.blocks)} "
-                    f"输出路径={path} 原始异常={type(exc).__name__}: {exc}") from exc
+                    f"output path={path} original exception={type(exc).__name__}: {exc}") from exc
         yield step, t, cons
     print(f"done: t={t:.4f}, steps={step}, wall={time.time() - t0:.2f}s")
 
@@ -1741,16 +1772,18 @@ def _check_release(args) -> None:
     sources = getattr(args, "config_sources", None)
 
     def stop(name: str, text: str) -> None:
-        raise SetupError(f"多块模式不放行：{runtime_config.blame(sources, name, text)}")
+        raise SetupError(
+            f"not allowed in the multi-block path: {runtime_config.blame(sources, name, text)}")
 
     if getattr(args, "case", None) != "external_flow":
-        stop("case", f"算例是 {getattr(args, 'case', None)!r}，只放行 external_flow")
+        stop("case", f"the case is {getattr(args, 'case', None)!r}, only external_flow is allowed")
     dt = getattr(args, "dt", None)
-    if dt is None or not np.isfinite(dt) or dt <= 0.0:
-        stop("dt", f"步长 dt={dt!r}，需要有限正数的固定步长")
+    if dt is None or not np.isfinite(dt) or dt <= 0:
+        stop("dt", f"dt={dt!r}, a fixed positive finite step size is needed")
     for name in _NOT_GIVEN:
         if _given(args, name):
-            stop(name, "显式给出了这个参数；多块模式只放行它的缺省值，取值与缺省相同时也算给出")
+            stop(name, "this option was given explicitly; the multi-block path only allows its "
+                       "default value, and giving a value equal to the default counts as given")
 
 
 def _check_flux_scale(args, meta) -> tuple[float, float, float]:
@@ -1763,19 +1796,21 @@ def _check_flux_scale(args, meta) -> tuple[float, float, float]:
 
     scale = getattr(args, "flux_scale", None)
     if scale is None:
-        stop("多块运行必须给出三轴参考尺度：取等价单块的全局顶点数里"
-             "其余两轴 (N-1) 的乘积，100×40×40 对应 1521 3861 3861")
+        stop("a multi-block run must give the three-axis reference scale: the product of the "
+             "other two axes' (N-1) of the global vertex count of the equivalent whole block, "
+             "100x40x40 gives 1521 3861 3861")
     scale = tuple(float(value) for value in scale)
     bad = [f"{value:g}" for value in scale if not np.isfinite(value) or value <= 0.0]
     if bad:
-        stop(f"每个分量都要是有限正数，得到 {bad}")
+        stop(f"every component must be a finite positive number, got {bad}")
     bounds = [scales_from_sizes(zone.vertex_size) for zone in meta]
     for axis, name in enumerate(AXIS_NAMES):
         widest = int(np.argmax([bound[axis] for bound in bounds]))
         if scale[axis] < bounds[widest][axis]:
-            stop(f"在 {name} 向的分量 {scale[axis]:g} 小于按块 "
-                 f"{meta[widest].name} 自身尺寸算出的 {bounds[widest][axis]:g}；"
-                 "参考尺度取等价单块的全局顶点数，不能按某一块的尺寸填")
+            stop(f"the {name} component {scale[axis]:g} is smaller than {bounds[widest][axis]:g} "
+                 f"computed from the size of block {meta[widest].name} itself; the reference "
+                 "scale is taken from the global vertex count of the equivalent whole block, "
+                 "not from the size of one block")
     return scale
 
 
@@ -1785,15 +1820,18 @@ def _check_config(args, meta) -> tuple[float, float, float]:
     for name in ("kstep_show", "kstep_save"):
         if getattr(args, name, 0) <= 0:
             raise runtime_config.ConfigError(runtime_config.blame(
-                sources, name, f"输出间隔 {name} 必须是正数，得到 {getattr(args, name)}"))
+                sources, name, f"the output interval {name} must be positive, "
+                               f"got {getattr(args, name)}"))
     if getattr(args, "boundary_wall_temperature", None) is None:
         raise runtime_config.ConfigError(
-            "external_flow 的多块运行缺少 boundary 参数 ['boundary.wall_temperature']；壁温由 "
-            "JSON 给出，命令行没有对应的选项")
+            "the multi-block run of external_flow lacks the boundary parameter "
+            "['boundary.wall_temperature']; the wall temperature is given in the JSON, there "
+            "is no corresponding command-line option")
     if args.boundary_wall_temperature <= 0:
         raise runtime_config.ConfigError(runtime_config.blame(
             sources, "boundary_wall_temperature",
-            "external_flow 的多块运行要求等温壁的 boundary.wall_temperature 大于 0，得到 "
+            "a multi-block run of external_flow requires the isothermal wall "
+            f"boundary.wall_temperature to be greater than 0, got "
             f"{args.boundary_wall_temperature:g}"))
     return _check_flux_scale(args, meta)
 
@@ -1805,8 +1843,8 @@ def reject_single_block_extras(args) -> None:
     if getattr(args, "flux_scale", None) is not None:
         raise runtime_config.ConfigError(runtime_config.blame(
             getattr(args, "config_sources", None), "flux_scale",
-            "只在多块网格上使用：内置网格、单 zone 的文件和显式选了 --cgns-zone "
-            "的运行不要给出"))
+            "only used on multi-block meshes: do not give it for a built-in mesh, a single-zone "
+            "file or a run with an explicit --cgns-zone"))
 
 
 def enter(args) -> MultiSetup | None:
@@ -1833,18 +1871,18 @@ def enter(args) -> MultiSetup | None:
         return None
     problems = [zone.problem for zone in meta if zone.problem is not None]
     if problems:
-        raise SetupError(f"多块网格没有通过校验：{problems[0]}")
+        raise SetupError(f"the multi-block mesh failed validation: {problems[0]}")
     _check_release(args)
     scale = _check_config(args, meta)
     try:
         topology = build_topology(mesh_cgns.read_cgns_zones(args.mesh))
     except mesh_cgns.CgnsError as exc:
-        raise SetupError(f"多块网格没有通过校验：{exc}") from exc
+        raise SetupError(f"the multi-block mesh failed validation: {exc}") from exc
     except Exception as exc:
         # 读的是用户的文件：节点残缺的方式枚举不完，读取器抛出的任何异常都是网格
         # 没通过校验。消息里带着原始异常的类型和文字。
         raise SetupError(
-            f"多块网格没有通过校验：{type(exc).__name__}: {exc}") from exc
+            f"the multi-block mesh failed validation: {type(exc).__name__}: {exc}") from exc
     # 有没有入口面，要知道全部 zone 的边条才定得下来，所以放在读完网格以后
     check_inlet_profile(args, bool(_inlet_sides(topology)))
     print(topology.report)

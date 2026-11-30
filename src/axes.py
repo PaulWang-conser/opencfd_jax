@@ -24,10 +24,10 @@ def resolve_dimensions(ni=MISSING, nj=MISSING, nk=MISSING):
     values = []
     for canonical, label in ((ni, "i"), (nj, "j"), (nk, "k")):
         if canonical is MISSING:
-            raise ValueError(f"缺少网格尺寸 {label}")
+            raise ValueError(f"missing mesh size {label}")
         if not isinstance(canonical, Integral) or canonical < 1:
             raise ValueError(
-                f"网格尺寸 {label} 必须为正整数，得到 {canonical!r}")
+                f"mesh size {label} must be a positive integer, got {canonical!r}")
         values.append(canonical)
     return tuple(values)
 
@@ -38,10 +38,10 @@ def normalize_axis(axis):
         value = int(axis)
         if 0 <= value < len(AXIS_NAMES):
             return value
-        raise ValueError(f"计算轴必须是 0/1/2，得到 {axis!r}")
+        raise ValueError(f"computational axis must be 0/1/2, got {axis!r}")
     if axis in _AXIS_TO_INDEX:
         return _AXIS_TO_INDEX[axis]
-    raise ValueError(f"计算轴必须是 i/j/k 或 0/1/2，得到 {axis!r}")
+    raise ValueError(f"computational axis must be i/j/k or 0/1/2, got {axis!r}")
 
 
 def axis_name(axis):
@@ -53,7 +53,7 @@ def normalize_side(side):
     """接受 i±/j±/k±，返回规范六侧标签；旧 x±/y±/z± 不再接受。"""
     if side in _SIDE_TO_INDEX:
         return side
-    raise ValueError(f"side 必须是 {SIDES} 之一，得到 {side!r}")
+    raise ValueError(f"side must be one of {SIDES}, got {side!r}")
 
 
 def side_axis(side):
@@ -77,4 +77,4 @@ def grid_extent(grid, axis):
     canonical = DIMENSION_NAMES[index]
     if hasattr(grid, canonical):
         return getattr(grid, canonical)
-    raise ValueError(f"grid 缺少 {canonical} 属性")
+    raise ValueError(f"grid has no {canonical} attribute")

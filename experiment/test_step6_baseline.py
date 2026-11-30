@@ -32,7 +32,7 @@ PERIODICS = ((True, False, True), (False, False, False), (True, True, True))
 
 pytestmark = pytest.mark.skipif(
     not SAMPLES.exists() or not all(p.exists() for p in MESHES.values()),
-    reason="缺少抽样基线文件或网格")
+    reason="sampling baseline files or mesh missing")
 
 
 def _same_bits(a, b) -> bool:

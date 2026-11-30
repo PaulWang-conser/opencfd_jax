@@ -31,7 +31,7 @@ for path in (REPO, REPO / "experiment"):
 import step6_support as support  # noqa: E402
 
 SOURCE = REPO / "Grid" / "testcgnstest.cgns"
-needs_mesh = pytest.mark.skipif(not SOURCE.exists(), reason="缺少源网格")
+needs_mesh = pytest.mark.skipif(not SOURCE.exists(), reason="source mesh missing")
 OLD, NEW = "plate", "external_flow"
 
 
@@ -68,7 +68,7 @@ def test_plate_with_a_single_block_cgns_mesh_is_rejected(tmp_path, capsys):
     path = _write(tmp_path, _config(SOURCE, case=OLD))
     lines = _startup(capsys, "--config", str(path))
     assert len(lines) == 1, lines
-    assert lines[0].startswith("配置错误：")
+    assert lines[0].startswith("config error: ")
     assert OLD in lines[0] and NEW in lines[0]
 
 
@@ -78,7 +78,7 @@ def test_plate_with_a_multiblock_cgns_mesh_is_rejected(tmp_path, capsys):
                                     flux_scale=(1521, 3861, 3861)))
     lines = _startup(capsys, "--config", str(path))
     assert len(lines) == 1, lines
-    assert lines[0].startswith("配置错误：")
+    assert lines[0].startswith("config error: ")
     assert OLD in lines[0] and NEW in lines[0]
 
 
@@ -144,7 +144,7 @@ def test_a_builtin_plate_checkpoint_is_not_mistaken_for_external_flow(tmp_path):
     """内置网格的 plate 检查点记的网格格式不是 cgns，不能拿来给 external_flow 续算。"""
     meta = {"case": OLD, "mesh": {"format": "builtin", "file": "", "zone": "", "size": [16, 8, 4]}}
     problems, _ = io.check_mesh(meta, NEW, [(None, (16, 8, 4))])
-    assert any("算例名不同" in problem for problem in problems)
+    assert any("case name differs" in problem for problem in problems)
 
 
 # ---- 4. 内置的 plate 保留原名 ----
@@ -156,5 +156,5 @@ def test_builtin_plate_and_external_flow_have_separate_jobs(tmp_path, capsys):
     capsys.readouterr()
     assert (tmp_path / "builtin" / io.checkpoint_name(OLD, 1)).exists()
     lines = _startup(capsys, "--case", NEW, "--dt", "1e-4", "--out-dir", str(tmp_path / "none"))
-    assert lines == ["配置错误：mesh（命令行 --mesh，JSON mesh.file）："
-                     "external_flow 要配 CGNS 网格：给 mesh.file"]
+    assert lines == ["config error: mesh (CLI --mesh, JSON mesh.file): "
+                     "external_flow requires a CGNS mesh: give mesh.file"]

@@ -59,7 +59,7 @@ def reference(vis_order: str = "CD8"):
 
 
 def box_reference(vis_order: str = "CD8"):
-    """box27 的等价单块，粘性打开：25×25×25 的全远场立方体，走正式入口的装配。"""
+    """box27 的等价单块，粘性打开：25×25×25 的全远场长方体，走正式入口的装配。"""
     if ("box", vis_order) not in _BUILT:
         from opencfd_jax.src import init
         _BUILT[("box", vis_order)] = init.prepare(viscous_args(support.box_single(), vis_order))
@@ -126,7 +126,7 @@ def preset(name: str):
     """验收网格（或 box27）的三样东西：装配好的块 ``built``、参考尺度 ``scale``、从验收
     初场出发的起点 ``initial``。每个预设只做一次。
 
-    box27 是全远场的立方体，没有 plate 那样的源网格：参考尺度取 25×25×25 的等价单块，
+    box27 是全远场的长方体，没有 plate 那样的源网格：参考尺度取 25×25×25 的等价单块，
     初场按各块自己的坐标取。
     """
     if ("preset", name) not in _BUILT:

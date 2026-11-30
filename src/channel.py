@@ -80,11 +80,11 @@ class ChannelBC:
         if "IBC" not in inp or infile.as_int(inp["IBC"]) != 200:
             return None
         if "BC_RPARA" not in inp:
-            raise ValueError("IBC=200 但 in 文件没有 BC_RPARA（原码会打印警告并"
-                             "关掉 channel BC）")
+            raise ValueError("IBC=200 but the in file has no BC_RPARA (the original code prints "
+                             "a warning and turns off the channel BC)")
         tp = infile.as_floats(inp["BC_RPARA"])
         if len(tp) < 3:
-            raise ValueError(f"BC_RPARA 需要 3 个值 Tw_bottom/Tw_top/F，得到 {tp}")
+            raise ValueError(f"BC_RPARA needs 3 values Tw_bottom/Tw_top/F, got {tp}")
         return cls(tp[0], tp[1], tp[2], work=work)
 
     def apply(self, cons, grid, phys):

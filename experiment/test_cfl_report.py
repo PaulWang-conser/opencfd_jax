@@ -35,7 +35,7 @@ for path in (REPO, REPO / "experiment"):
 import step6_support as support  # noqa: E402
 from Grid.make_cgns_fixture import ZoneSpec, build_multizone  # noqa: E402
 
-needs_mesh = pytest.mark.skipif(not support.SOURCE.exists(), reason="缺少源网格")
+needs_mesh = pytest.mark.skipif(not support.SOURCE.exists(), reason="source mesh missing")
 NI, NJ, NK = 12, 10, 9
 C = 10.0                      # Ama = 0.1、T = 1 时的声速
 LINE = re.compile(r"cfl_convective: i=(\S+) j=(\S+) k=(\S+) max=(\S+)")

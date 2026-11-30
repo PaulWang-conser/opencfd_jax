@@ -28,7 +28,7 @@ import step6_support as support  # noqa: E402
 from Grid.split_cgns import PRESETS, write_preset  # noqa: E402
 
 SOURCE = support.SOURCE
-pytestmark = pytest.mark.skipif(not SOURCE.exists(), reason="缺少源网格")
+pytestmark = pytest.mark.skipif(not SOURCE.exists(), reason="source mesh missing")
 FROM_PLATE = [preset for preset in PRESETS if preset != "box27"]
 INTERFACES = {"x2": 1, "y2": 1, "t3": 3, "t3v": 3, "x2i6": 1, "box27": 54}   # 接口对的个数
 DOCUMENTED = {
@@ -71,7 +71,7 @@ def test_preset_passes_topology_with_the_planned_interfaces(preset):
     top = support.topology(preset)
     kinds = [it.kind for it in top.interfaces]
     assert kinds == [CUT] * INTERFACES[preset]
-    assert f"接口对 {INTERFACES[preset]} 个（都是普通切口）" in top.report
+    assert f"{INTERFACES[preset]} interface pair(s) (all plain cuts)" in top.report
 
 
 # ---- 2. 尺寸、拼回 ----
@@ -149,7 +149,7 @@ def test_cutting_a_periodic_axis_is_rejected(source):
     """周期方向被切开：两个对应的周期面分属两块，求解器不支持（jisen 2026-11-29 定），
     切网格的工具直接拒绝，不写出网格。"""
     from Grid.split_cgns import _cartesian, _parts, split_zone
-    with pytest.raises(ValueError, match="周期方向 k 被切开了"):
+    with pytest.raises(ValueError, match="the periodic direction k is cut"):
         split_zone(source, _cartesian(_parts(([], [], [20]), source.vertex_size)))
 
 
@@ -159,7 +159,7 @@ def test_a_source_with_1to1_connections_is_refused():
     from Grid.split_cgns import _cartesian, _parts, split_zone
     zone = mesh_cgns.read_cgns_zone(REPO / "Grid" / "fixtures" / "poiseuille_box.cgns", validate=False)
     assert zone.connections and all(conn.donor_zone == zone.name for conn in zone.connections)
-    with pytest.raises(ValueError, match="源网格带着 1to1 连接.*不认 1to1 自连接"):
+    with pytest.raises(ValueError, match="source mesh carries 1to1 connections.*1to1 self-connections"):
         split_zone(zone, _cartesian(_parts(([8], [], []), zone.vertex_size)))
 
 
@@ -174,7 +174,7 @@ def test_generating_twice_gives_identical_coordinates(tmp_path):
 
 def test_output_on_the_source_is_rejected():
     before = SOURCE.read_bytes()
-    with pytest.raises(SystemExit, match="源网格"):
+    with pytest.raises(SystemExit, match="must not equal the source mesh"):
         write_preset(SOURCE.stem, SOURCE.parent)      # 输出路径正好是源网格
     assert SOURCE.read_bytes() == before
 

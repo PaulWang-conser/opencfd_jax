@@ -30,7 +30,7 @@ from opencfd_jax.src import boundary, init, main, runtime_config  # noqa: E402
 REPO = Path(__file__).resolve().parents[1]
 CFG = REPO / "experiment" / "cases" / "plate_cgns_step49.json"
 MESH = REPO / "Grid" / "testcgnstest.cgns"
-pytestmark = pytest.mark.skipif(not MESH.exists(), reason="缺少 testcgnstest.cgns")
+pytestmark = pytest.mark.skipif(not MESH.exists(), reason="testcgnstest.cgns missing")
 
 
 def _resolve(cfg, extra_cli=()):

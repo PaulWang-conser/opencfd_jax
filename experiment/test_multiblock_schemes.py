@@ -34,7 +34,7 @@ DT = 1e-4
 STEPS = 2
 RUNS = [("UP7", False), ("NND2", False), ("WENO5", False), ("OMP6-1", False),
         ("OMP6-2", False), ("OMP6-3", False)]
-pytestmark = pytest.mark.skipif(not X2.exists(), reason="缺少 x2 合成网格")
+pytestmark = pytest.mark.skipif(not X2.exists(), reason="x2 synthetic mesh missing")
 
 
 def _config(out, mesh, scheme, tv, precision="fp64"):
@@ -105,7 +105,7 @@ def test_weno7_symbo_is_refused_on_cgns_metrics_as_before(tmp_path):
                                "--config", str(path)],
                               capture_output=True, text=True)
         assert done.returncode != 0, name
-        assert "尚未接入 flux_scale 换算" in done.stderr, name
+        assert "does not yet apply the flux_scale conversion" in done.stderr, name
 
 
 def test_multiblock_matches_the_whole_block_in_fp32(tmp_path, monkeypatch):

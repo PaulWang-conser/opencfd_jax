@@ -203,7 +203,7 @@ def _sampled(name: str):
 
 
 pytestmark = pytest.mark.skipif(
-    not SAMPLES.exists() or not PLATE.exists(), reason="缺少抽样基线文件或 plate 网格")
+    not SAMPLES.exists() or not PLATE.exists(), reason="sampling baseline files or plate mesh missing")
 
 
 @pytest.mark.parametrize("name", CASE_NAMES)

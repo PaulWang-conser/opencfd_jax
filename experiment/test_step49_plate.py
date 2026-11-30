@@ -27,7 +27,8 @@ def test_single_polar_periodic_side_is_rejected():
         replace(bc, bc_type="BCOutflow") if bc.bc_type == "BCSymmetryPolar"
         and mesh_cgns._side_of(*bc.point_range, zone.vertex_size) == "k+" else bc
         for bc in zone.bcs))
-    with pytest.raises(mesh_cgns.CgnsError, match="周期"):
+    with pytest.raises(mesh_cgns.CgnsError,
+                       match="periodic boundaries on the k axis must be paired"):
         mesh_cgns.to_block_mesh(modified)
 
 
@@ -237,9 +238,10 @@ def test_cross_axis_polar_and_duplicate_or_partial_patch_rejected():
         side = mesh_cgns._side_of(*bc.point_range, zone.vertex_size)
         faces.append(replace(bc, bc_type="BCSymmetryPolar"
                              if side in ("i-", "k+") else "BCOutflow"))
-    with pytest.raises(mesh_cgns.CgnsError, match="周期"):
+    with pytest.raises(mesh_cgns.CgnsError,
+                       match="periodic boundaries on the .+ axis must be paired"):
         mesh_cgns.to_block_mesh(replace(zone, bcs=tuple(faces)))
-    with pytest.raises(mesh_cgns.CgnsError, match="同时由"):
+    with pytest.raises(mesh_cgns.CgnsError, match="is defined by both"):
         mesh_cgns.to_block_mesh(replace(zone, bcs=zone.bcs + (zone.bcs[0],)))
     bc = zone.bcs[0]
     lo, hi = bc.point_range
@@ -247,7 +249,7 @@ def test_cross_axis_polar_and_duplicate_or_partial_patch_rejected():
     shortened = list(hi)
     shortened[axis] -= 1
     partial = replace(bc, point_range=(lo, tuple(shortened)))
-    with pytest.raises(mesh_cgns.CgnsError, match="不是整面"):
+    with pytest.raises(mesh_cgns.CgnsError, match="is not a whole face"):
         mesh_cgns.to_block_mesh(replace(zone, bcs=(partial,) + zone.bcs[1:]))
 
 

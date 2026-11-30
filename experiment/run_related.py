@@ -63,22 +63,25 @@ def every() -> list[str]:
 
 def main(argv=None) -> int:
     """命令行入口；返回 pytest 的退出码。"""
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser = argparse.ArgumentParser(
+        description="Run one topic group of tests: reader, config, library, multiblock, single, "
+                    "all.")
     parser.add_argument("groups", nargs="*", default=[],
-                        help="组名（reader、config、library、multiblock、single、all）；不给就只列出来")
+                        help="group names (reader, config, library, multiblock, single, all); "
+                             "with none given, only list the groups")
     args, passthrough = parser.parse_known_args(argv)
     unknown = [name for name in args.groups if name not in GROUPS]
     if unknown:
-        parser.error(f"没有这些组：{unknown}；有的是 {', '.join(GROUPS)}")
+        parser.error(f"unknown groups {unknown}; available: {', '.join(GROUPS)}")
     if not args.groups:
         for name, files in GROUPS.items():
-            print(f"{name:10s} {len(files):2d} 个测试文件")
+            print(f"{name:10s} {len(files):2d} test files")
         return 0
     chosen = []
     for name in args.groups:
         chosen += [file for file in GROUPS[name] if file not in chosen]
     files = [file for file in chosen if (REPO / file).exists()]      # tests/ 只在本地
-    print(f"{len(files)} 个测试文件：{' '.join(args.groups)}")
+    print(f"{len(files)} test files: {' '.join(args.groups)}")
     return subprocess.run([sys.executable, "-m", "pytest", "-q", *files, *passthrough], cwd=REPO).returncode
 
 
