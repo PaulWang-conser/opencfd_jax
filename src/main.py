@@ -35,7 +35,8 @@ def build_rhs(case, args, execution=None):
     """根据算例和命令行参数构造单个 RK 子步的右端项函数 ``L(q)``。
 
     返回的 JIT 函数依次组合物理边界、无粘通量散度、可选粘性项、通用体积力
-    和槽道专用源项，但不推进流场。激波滤波属于整步后处理，不在这个函数内。
+    和算例的源项（内置槽道的体积力，或库的 ``source=`` 装进来的源项函数，见 ``library._single_state``），
+    但不推进流场。激波滤波属于整步后处理，不在这个函数内。
     """
     desc = from_case(case)
     if execution is None:
@@ -86,7 +87,9 @@ def build_rhs(case, args, execution=None):
                                   fill_state_halos=False)
         du = du + apply_forcing(case, q)
         if src is not None:
-            du = du + src(q)         # IBC=200 体积力（channel_body_force_kernel）
+            # 算例的源项：内置 channel 的体积力（IBC=200，channel_body_force_kernel），
+            # 或库装进来的 source 回调
+            du = du + src(q)
         return du
 
     return jax.jit(rhs)

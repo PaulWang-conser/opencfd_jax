@@ -1,18 +1,19 @@
-"""按主题只跑一组测试。平时用它；全量两遍（CPU、GPU）留到一批改动做完、送审或提交以前跑。
+"""按主题只跑一组测试。平时用它；全量留到一批改动做完、送审或提交以前，在 GPU 上跑一遍
+（jisen 2026-11-30 定，CPU 那一遍不跑）。
 
-用法（仓库根目录 opencfd_jax/ 下）：
-    python experiment/run_related.py                   # 列出各组和它们含的测试文件数
-    python experiment/run_related.py reader            # 跑一组
-    python experiment/run_related.py reader config     # 跑几组
-    python experiment/run_related.py all               # 全量（CPU，约 20 分钟）
-    python experiment/run_related.py library -x -k dict    # 其余参数原样转给 pytest
+用法（WSL 的 GPU 环境，仓库根目录 opencfd_jax/ 下）：
+    ~/venv-jax/bin/python experiment/run_related.py          # 列出各组和它们含的测试文件数
+    ~/venv-jax/bin/python experiment/run_related.py reader   # 跑一组
+    ~/venv-jax/bin/python experiment/run_related.py reader config   # 跑几组
+    ~/venv-jax/bin/python experiment/run_related.py all      # 全量（GPU，约一小时）
+    ~/venv-jax/bin/python experiment/run_related.py library -x -k dict   # 其余参数原样转给 pytest
 
 组按主题分，每个测试文件只属于一个组：
 
   reader      读 CGNS、拓扑校验、切网格和拼整块的工具（mesh_cgns.py、multiblock.py 的
               build_topology、Grid/ 下的工具）。不跑求解器，最快。
   config      配置解析、命令行入口和报错（runtime_config.py、main.py 的参数部分）。
-  library     import oj 的 load、run、steps，边界函数和特殊边界脚本（library.py、oj.py）。
+  library     import oj 的 load、run、steps，边界函数、源项函数和特殊边界脚本（library.py、oj.py）。
               含 jisen 的五块网格。
   multiblock  多块求解：装配、交换、粘性、存盘续算、其他格式和精度（multiblock.py）。
   single      单块路径：网格、边界、格式、粘性、内置算例，含 tests/ 下的早期测试。

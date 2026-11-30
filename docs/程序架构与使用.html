@@ -89,7 +89,7 @@
 <div class="two">
   <div class="card"><b>能做到</b>
     <ul>
-      <li>在自己的 Python 里 <code>import oj</code>：配置直接写成字典，边界写成函数，算完拿回流场。单块、多块网格都行。</li>
+      <li>在自己的 Python 里 <code>import oj</code>：配置直接写成字典，边界写成函数，算完拿回流场。单块、多块网格都行；单块还能传源项函数（<code>source=</code>）。</li>
       <li>四个内置算例（Sod 激波管、Taylor–Green 涡、Poiseuille 槽道、平板边界层），和配 CGNS 网格的算例 <code>external_flow</code>。</li>
       <li>无粘和粘性（CD6 / CD8 中心差分），层流。</li>
       <li>八种无粘格式：UP7、NND2、WENO5、WENO7、WENO7-SYMBO、OMP6-1/2/3。</li>
@@ -106,7 +106,7 @@
       <li>非结构网格、重叠网格、块间带轴交换的连接。</li>
       <li>跨块的周期：周期必须留在同一个块内，两个对应的周期面分属两块的网格直接拒绝。</li>
       <li>对称面（<code>BCSymmetryPlane</code>）、<code>BCWallViscous*</code>、单块网格的一个面分几段。</li>
-      <li>随时间变的边界函数：以后加在 <code>info.t</code> 上。</li>
+      <li>随时间变的边界函数、源项函数：以后加在 <code>info.t</code> 上。多块网格暂不收源项函数。</li>
       <li>边界函数改接口面旁边的鬼胞：权限固定不开放。</li>
       <li><code>WENO7-SYMBO</code> 配 CGNS 网格：既有的未完成项，单块多块一样跑不了。</li>
     </ul>
@@ -139,7 +139,7 @@ case = oj.load({
 })
 field = oj.run(case)
 print(field.shape, field.dtype)      # (5, 40, 40, 100) float64</code></pre>
-<p>这就是全部：配置是一个字典，结构和 <code>input.json</code> 相同；<code>oj.load</code> 读配置、读网格、校验；<code>oj.run</code> 从头算到尾，把最终的流场交回来。</p>
+<p>这就是全部：配置是一个字典，结构和 <code>input.json</code> 相同；<code>oj.load</code> 读配置、读网格、校验；<code>oj.run</code> 从头算到尾，把最终的流场交回来。要改边界、要加源项（第 2 节），再给 <code>oj.run</code> 传 <code>boundary=</code>、<code>source=</code>。</p>
 
 <h3>拿回来的是什么</h3>
 <p>一个 NumPy 数组，形状 <code>(5, nk, nj, ni)</code>：第一根轴依次是 ρ、u、v、w、T，后面三根是 k、j、i，<b>只有内区</b>，没有鬼胞。多块网格按 zone 名给每块一个同样的数组（第 5 节）。</p>
@@ -255,6 +255,30 @@ def wall_jet(q, info):
 </ul>
 <div class="ok"><b>验收过</b>上面两条（远场的入射激波、壁面的射流）在五块的多块网格上，同一个函数交给五块和交给拼出来的整块，从同一份检查点起步各走两步，每一步的末态在四层里（全域、接口邻域、物理边界带、其余）都在阈值内；比的是原始变量 ρ、u、v、w、T，容差的算法和多块验收的同一套。无粘、粘性 CD8 各验了一遍。故意写错的两种写法（远场那条只在一块上生效、壁面那条拿本块下标当整块下标）都被对照抓到。见 <code>experiment/test_multiblock_real.py</code>。</div>
 <p>精度是按算例设的全局开关。库在交出结果以前、抛错以后都会把它还成你自己的设置，所以交错推进两种精度的算例也不串。</p>
+
+<h3>源项：往右端项里加一项</h3>
+<p>边界函数改的是状态，源项函数改的是右端项：它返回五个守恒量每单位时间的增量，每个子步在无粘、粘性项算完以后逐点加上去。单块专用，只能用关键字传；<code>boundary=</code> 和 <code>source=</code> 可以同时给。</p>
+<pre><code>import jax.numpy as jnp
+import numpy as np
+
+
+def my_source(q, info):
+    """x 向的单位质量体力 G=1：动量源 ρG，做功 (ρu)G。"""
+    du = jnp.zeros_like(q)
+    du = du.at[1].set(q[0] * 1.0)
+    du = du.at[4].set(q[1] * 1.0)
+    return du
+
+
+plain = oj.run(case)                             # 不改边界、不加源项（第 1 节的单步 case）
+forced = oj.run(case, source=my_source)
+print(np.abs(forced[1] - plain[1]).max())        # 1.0e-04，就是 G·dt</code></pre>
+<ul>
+  <li>签名固定 <code>source(q, info)</code>，返回和 <code>q</code> <b>形状完全相同</b>的数组 <code>(5, nk+8, nj+8, ni+8)</code>，依次是 ρ、ρu、ρv、ρw、ρE 每单位无量纲时间的增量：逐点加在已经做完度量换算的右端项上，步长由 RK 自己乘，有量纲的数据先在脚本里换成这套无量纲。<code>q</code> 是本子步边界处理以后的状态，边界函数刚写的值读得到。</li>
+  <li>五个分量都要自己给。单位质量力 <code>f</code> 对应 <code>(0, ρfx, ρfy, ρfz, (ρu)fx+(ρv)fy+(ρw)fz)</code>，做功一项不能漏。</li>
+  <li>形状不对库会拦住：第一次取步报 <code>RuntimeExecutionError</code>，消息里有实得和期望的形状；不是函数报 <code>SetupError</code>；多块网格给了也报 <code>SetupError</code>（<code>run</code> 在调用时就报，<code>steps</code> 在第一次取步时报）。</li>
+  <li>和边界函数一样，里面只能做数组运算，没有时间。常数（剖面）用 NumPy 存，回调里 <code>jnp.asarray(profile, dtype=q.dtype)</code>：两次取步之间全局精度是你自己的，在 FP32 下先用 JAX 建了剖面、再交给 FP64 的算例，舍掉的位数就找不回来了（库会把回调的返回值转成 <code>q.dtype</code>）。规定了状态的入口、壁面、远场的边界点，下一次边界处理时仍按各面的规则重写。</li>
+</ul>
 </section>
 
 <section id="steps">
@@ -266,12 +290,34 @@ def wall_jet(q, info):
 
 <h3>从检查点接着算</h3>
 <p>配置里给 <code>time.restart</code>，指向一张检查点（第 14 节），就从那一步接着算：</p>
-<pre><code>case = oj.load({
+<pre><code>resumed = oj.load({
     ...,
     "time": {"dt": 0.0001, "end_step": 4, "restart": "output/testcgnstest-istep-00000002.npz"},
 })
-field = oj.run(case)                  # 走第 3、4 步</code></pre>
+field = oj.run(resumed)                  # 走第 3、4 步</code></pre>
 <p>步号和时间从检查点接着算，其余配置以这一次为准。启动时核对网格：算例名，每个 zone 的名字和顶点数；对不上报配置错误。</p>
+
+<h3>逐站换剖面</h3>
+<p>只依赖壁法向坐标的剖面（比如 Maeder 算例的强迫项，一个 <code>(5, nj)</code> 的数组）这样铺到整块。下面沿用第 1 节的单步 <code>case</code>，和它交回来的 <code>field</code> 比：</p>
+<pre><code>def profile_source(profile):
+    """profile 是 (5, nj) 的 NumPy 数组。"""
+    def source(q, info):
+        lap = info.lap
+        inner = jnp.asarray(profile, dtype=q.dtype)[:, None, :, None]       # (5, 1, nj, 1)
+        inner = jnp.broadcast_to(inner, (5, info.nk, info.nj, info.ni))
+        return jnp.pad(inner, ((0, 0), (lap, lap), (lap, lap), (lap, lap)))
+    return source
+
+
+profile = np.zeros((5, case.info.nj))
+profile[4, :] = 1e-2                                   # 全场常数能量源 1e-2
+heated = oj.run(case, source=profile_source(profile)) # 中心点的 ρE 比 field 多 1e-6，就是 1e-2·dt</code></pre>
+<p>逐站推进的写法：每一站用带 <code>time.restart</code> 的配置重新 <code>oj.load</code>，传这一站的剖面调用 <code>oj.steps</code>，累计的 <code>end_step</code> 要高于检查点的步号。三件事要记着：</p>
+<ul>
+  <li>每重新调用一次 <code>oj.run</code> 或 <code>oj.steps</code>，程序重新准备、重新追踪一次，编译能不能复用没有保证。实测（GPU、FP64、WENO7、CD8，192×180×144 约 500 万个点）新调用的第一步 18 到 20 秒，之后每步 0.86 秒。取步开始后改脚本里的剖面变量不生效，要换就重新调用。</li>
+  <li>源项不进检查点。复现同一站，重新提供等价的 <code>source</code> 和相同的剖面；开新站，传新的，并自己保存每站用过的剖面和对应的检查点。</li>
+  <li>只到步数上限、不逢存盘步时程序不存盘，切站要在存盘步。</li>
+</ul>
 
 <h3>同一个 case 可以反复用</h3>
 <p><code>oj.run(case)</code>、<code>oj.steps(case)</code> 调几次都行，每次都从同一个起点出发；挂不挂边界函数、挂哪个，可以各试各的。</p>
@@ -501,6 +547,8 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
   <div class="step"><b>2 粘性</b><code>viscous_rhs</code><small>需要时才算</small></div>
   <div class="arrow">→</div>
   <div class="step"><b>3 源项</b><code>apply_forcing</code><small>体积力</small></div>
+  <div class="arrow">→</div>
+  <div class="step"><b>4 源项函数</b><code>source(q, info)</code><small>单块，传了才加</small></div>
 </div>
 <p>边界只在"准备"这一步走一遍，RK 的两个函数不碰边界。步长固定，最后一步按终止时间截短。整步结束以后再做一次准备，交出来的末态就是准备过的。</p>
 
@@ -521,8 +569,9 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
   <div class="card"><b>单块路径</b>
     <ul>
       <li><code>init.prepare</code> 建算例，<code>main.start</code> 准备，<code>main.advance</code> 推进。</li>
-      <li>右端项是 <code>execution.prepare</code> 加 <code>rk3_step</code>，整步编成一个 jit。</li>
+      <li><code>build_rhs</code> 组装右端项，<code>rk3_step</code> 用它推进，整步编成一个 jit。</li>
       <li>参考尺度不用给，程序按网格尺寸自己算。</li>
+      <li>可以传源项函数 <code>source=</code>（第 2 节）。</li>
       <li>数值结果必须逐位不变。这是移植的底线，所有回归都守着它。</li>
     </ul>
   </div>
@@ -531,6 +580,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
       <li><code>multiblock.enter</code> 判定与校验，<code>multiblock.start</code> 装配编译，<code>multiblock.advance</code> 推进。</li>
       <li>每个 RK 阶段：各块准备 → 全块同步交换鬼胞 → 各块算右端项 → RK 组合。整步结束后再做一次带交换的准备。</li>
       <li>必须给参考尺度 <code>flux_scale</code>；有入口面时必须有旁记。</li>
+      <li>暂不收源项函数，给了报初始化错误。</li>
       <li>验收标准：和等价的整块在阈值内一致。</li>
     </ul>
   </div>
@@ -690,22 +740,22 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <tr><td><code>_meta</code></td><td>时间、步号、步长、算例、格式、物性，粘性开关和阶数、精度、网格</td></tr>
 <tr><td><code>_blocks</code></td><td>多块才有：等价整块的顶点数，每块的 zone 名、尺寸和起止下标</td></tr>
 </table>
+<p>边界函数、源项函数都不进检查点。</p>
 <h3>怎么续算</h3>
 <p>配置里 <code>time.restart</code>，命令行 <code>--restart 检查点</code>。步号和时间从检查点接着算，其余配置以这一次为准。启动时只核对网格：算例名，每个 zone 的名字和顶点数；对不上报一行配置错误。多块的检查点只能从多块的运行续算。</p>
 <p>读回用 <code>io.load_checkpoint(path)</code>，返回 <code>(meta, 块清单, 各块数组)</code>；多块拼回整块用 <code>io.assemble</code>。</p>
 <h3>什么时候续算结果对得上</h3>
-<p>两边是同一套数值配置，走过的步长序列相同。末步会按剩余时间截短，所以要用终止步数在保存步切开，不要靠终止时间。带特殊边界脚本或边界函数的运行不保证，启动时会提示。</p>
+<p>两边是同一套数值配置，走过的步长序列相同。末步会按剩余时间截短，所以要用终止步数在保存步切开，不要靠终止时间。带特殊边界脚本的运行不保证，启动时会提示；库的边界函数、源项函数由调用者在续算时重新提供：要复现同一站的结果，传等价的 <code>source</code>，开新站可以换，程序不核对这一项。</p>
 </section>
 
 <section id="dev">
 <h2>15 改程序的人要知道的</h2>
 <h3>测试怎么跑</h3>
-<p>CPU，在仓库目录 <code>opencfd_jax/</code> 下，约 20 分钟：</p>
-<pre><code>python -m pytest . -q</code></pre>
-<p>GPU，在工作区根目录下，约 55 分钟：</p>
+<p>平时只跑改到的那个组（jisen 2026-11-30 定）：</p>
+<pre><code>~/venv-jax/bin/python experiment/run_related.py library     # 组名见脚本的说明，all 是全量</code></pre>
+<p>一批改动做完、送审或提交以前，在 GPU 上跑一遍全量，在工作区根目录下，约一小时：</p>
 <pre><code>XLA_PYTHON_CLIENT_PREALLOCATE=false /root/venv-jax/bin/python -m pytest opencfd_jax -q -p no:cacheprovider</code></pre>
-<p>测试里有十几处另起进程跑命令行入口。显存紧的机器上，跑以前关掉 JAX 的显存预分配（上面的环境变量），否则父进程把显存占满、子进程起不来。两边的全量不要同时跑，会把内存挤爆。</p>
-<p>规矩：每做完一步，CPU 和 GPU 各跑一遍全量，先后单独跑，全绿才进下一步。</p>
+<p>CPU 那一遍（仓库目录 <code>opencfd_jax/</code> 下 <code>python -m pytest . -q</code>，约 20 分钟）平时不跑，要用时再跑。测试里有十几处另起进程跑命令行入口。显存紧的机器上，跑以前关掉 JAX 的显存预分配（上面的环境变量），否则父进程把显存占满、子进程起不来。</p>
 
 <h3>测试和数据的分层</h3>
 <table>
@@ -721,7 +771,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <ul>
   <li><b>单块逐位不变</b>：改了任何共用的代码，单块路径的结果必须一个比特都不变。</li>
   <li><b>多块对整块</b>：阈值写在 <code>experiment/step6_support.py</code>，每个守恒量的容差是相对容差 1e-11 乘自身最大值，加绝对容差 1e-13 乘参考场五个分量的最大值。比较分四层：全域、接口邻域、物理边界带、其余。</li>
-  <li><b>库对命令行</b>：同一台设备上，每步每块逐位相同。</li>
+  <li><b>库对命令行</b>：不传边界函数和源项函数时，同一台设备上，每步每块逐位相同。</li>
   <li><b>边界函数对整块</b>：同一个函数交给多块和整块，四层里在阈值内；再故意写错几种，确认对照抓得到。</li>
   <li><b>CPU 对 GPU</b>：不逐位相同，差在舍入量级，按阈值比。</li>
 </ul>
@@ -732,14 +782,14 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
   <li><code>docs/plans/</code>：每一步的计划文档。里面有目标、定下的决定、验收例子和实施记录。想知道"为什么这么设计"，先看这里。</li>
   <li><code>docs/boundary_scheme_notes.md</code>：边界带公式的原码核对笔记。</li>
   <li><code>Grid/CGNS多块网格说明.md</code>：CGNS 格式要点，和程序对多块网格的检查。</li>
-  <li><code>AGENTS.md</code>（工作区根目录）：工作规则。有分叉先对齐；送审前先问。</li>
+  <li><code>AGENTS.md</code>（工作区根目录）：工作规则。有分叉先对齐；送审前先问；sol 的结论先给 jisen 看；测试先单模块、最后在 GPU 上跑一遍全量。</li>
 </ul>
 </section>
 
 <section id="status">
 <h2>16 现状、限制与遗留</h2>
 <h3>现状</h3>
-<p>分支 <code>feat/step2-boundary</code> 上最近两次提交：<code>ed70285</code>（跨块周期接缝全局拒绝、<code>oj.load</code> 接受配置字典、五块网格上的两条边界函数验收；sol 第 5 轮审查后修复），以及其后的一次（程序输出改英文，sol 复审的三条文档建议也在里面）。没有推送。每批改动的全量结果记在 <code>docs/plans/2026-11-28-001-multiblock-openup-plan.md</code> 的文末：最近一批 CPU 和 GPU 各 917 passed、3 skipped、1 xfailed。</p>
+<p>分支 <code>feat/step2-boundary</code> 上最近三次提交：<code>ed70285</code>（跨块周期接缝全局拒绝、<code>oj.load</code> 接受配置字典、五块网格上的两条边界函数验收；sol 第 5 轮审查后修复），其后的一次（程序输出改英文，sol 复审的三条文档建议也在里面），再后的一次（库的 <code>source=</code>：脚本可以给源项，单块；sol 第 6 轮咨询、第 7 轮审查后修复）。没有推送。每批改动的全量结果记在 <code>docs/plans/2026-11-28-001-multiblock-openup-plan.md</code> 的文末：最近一批（库的 <code>source=</code>）GPU 926 passed、3 skipped、1 xfailed。</p>
 
 <h3>多块的验收覆盖到哪</h3>
 <table>

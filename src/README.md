@@ -63,7 +63,8 @@ output/sod-istep-00000100.npz
 显示按累计的步号触发；其余配置以这一次为准。启动时只核对网格（算例名，每个 zone 的
 名字和顶点数），对不上报一行配置错误；检查点读不了、单块和多块的给反了，报一行初始化
 错误。这次的输出会把那张检查点覆盖掉时（它被改过名，文件名里的步号比它记的大），也报
-配置错误。续算的起点以初场 `cons0` 为底，只把内区换成检查点的值。
+配置错误。续算的起点以初场 `cons0` 为底，只把内区换成检查点的值。检查点不记边界函数，也不
+记源项（1.5）：要复现同一站的结果，续算时传等价的 `source`；开新站可以换。程序不核对这一项。
 
 `time.restart` 有两条规则。写空字符串等于没给，和 `--restart ""` 一样从头算。读 JSON 时
 只把它的相对路径解析出来，不核对文件在不在：命令行给了 `--restart` 时以命令行的为准，
@@ -424,9 +425,9 @@ uv pip install --python D:/Desktop/ocfd2jax/.venv/Scripts/python.exe --no-deps -
 | `oj.run(case)` | 从头算到尾，返回最终的流场。单块是一个 NumPy 数组，形状 `(5, nk, nj, ni)`，依次是 ρ、u、v、w、T；多块按 zone 名交出每块的数组（如 `{"blk-4": …}`）。都只有内区。一步都没走时返回起点的流场 |
 | `oj.steps(case)` | 一步一步算，每算完一步交出 `(步号, 时间, 流场)`。流场同 `run`。交出去的流场已经换成了原始变量，留住它不受下一步的影响 |
 
-`run` 和 `steps` 都可以再传一个 `boundary=`。检查点、诊断、续算都照 `input.json`，和命令行一样；
-不传边界函数时，库交出来的流场和命令行存下的检查点在同一台设备上逐位相同（单块是 `b0`，
-多块是各块的 `b0`、`b1`、…）。
+`run` 和 `steps` 都可以再传一个 `boundary=`，单块还可以再传一个 `source=`（源项函数，见下面"源项
+函数"）。检查点、诊断、续算都照 `input.json`，和命令行一样；边界函数和源项函数都不传时，库交出
+来的流场和命令行存下的检查点在同一台设备上逐位相同（单块是 `b0`，多块是各块的 `b0`、`b1`、…）。
 
 精度是按算例设的全局开关。`run` 算完或抛错以后，库把它还成你调用前的设置；`steps` 每交出
 一步以前也先还回去，下一次 `next` 再重新设上。所以取到一步之后，你自己的 JAX 运算用的还是
@@ -511,6 +512,66 @@ print(abs(touched - plain).max())                      # 3.9e-05
 - 现在不带时间。以后要带，加在 `info.t` 上，不用改写好的函数。
 - 同一次运行里不能再用配置里的特殊边界脚本（`specificboundary`）。
 
+**源项函数（单块）。** `run` 和 `steps` 还可以传 `source=`，只能用关键字传。在工作区根目录下，
+接着上面读 `src/input.json` 的例子：
+
+```python
+import jax.numpy as jnp
+
+
+def my_source(q, info):
+    """x 向的单位质量体力 G=1：动量源 ρG，做功 (ρu)G。"""
+    du = jnp.zeros_like(q)
+    du = du.at[1].set(q[0] * 1.0)
+    du = du.at[4].set(q[1] * 1.0)
+    return du
+
+
+forced = oj.run(case, source=my_source)
+print(np.abs(forced[1] - plain[1]).max())           # 1.0e-04，就是 G·dt
+```
+
+约定：
+
+- 签名固定是 `source(q, info)`，返回和 `q` 同形状的数组 `(5, nk+8, nj+8, ni+8)`，依次是 ρ、ρu、
+  ρv、ρw、ρE 每单位无量纲时间的增量：逐点加在已经做完度量换算的右端项上，时间步长由 RK 自己
+  乘；有量纲的数据先在脚本里换成这套无量纲。五个分量都要自己给。单位质量力 `f` 对应
+  `(0, ρfx, ρfy, ρfz, (ρu)fx+(ρv)fy+(ρw)fz)`，做功一项不能漏。
+- `q` 是本 RK 阶段边界处理以后的状态，边界函数刚写的值读得到；`info` 和边界函数拿到的相同。
+  每个 RK 阶段调用一次，加在无粘、黏性项之后；和 `boundary=` 可以同时给。规定了状态的入口、
+  壁面、远场的边界点，下一次边界处理时仍按各面的规则重写；剖面按下面的写法给鬼胞补零。
+- 形状必须和 `q` 完全相同。能广播的形状（比如 `(5, 1, nj+8, 1)`）库会拦住，第一次取步时报
+  `RuntimeExecutionError`，消息里有实得和期望的形状；不是函数报 `SetupError`。
+- 里面只能做数组的运算，没有时间。常数（剖面）用 NumPy 保存，回调里 `jnp.asarray(profile,
+  dtype=q.dtype)`：两次取步之间全局精度是调用者的，在 FP32 下先用 JAX 建了剖面、再交给 FP64
+  的算例，舍掉的位数就找不回来了。库会把回调的返回值转成 `q.dtype`，加进右端项的源项精度
+  由它管住。
+- 多块网格暂不收源项，给了报 `source= is only supported on the single-block path`（`run` 在
+  调用时就报，`steps` 在第一次取步时报）；从多 zone 文件里只选一个 zone 走单块路径时能传。
+- 每重新调用一次 `run` 或 `steps`，程序重新准备、重新追踪一次，编译能不能复用没有保证。实测
+  （GPU、FP64、WENO7、CD8，192×180×144 约 500 万个点）新调用的第一步 18 到 20 秒，之后每步
+  0.86 秒。逐站换剖面就是每站重新调用一次；取步开始后改脚本里的变量不生效。
+- 源项不进检查点。复现同一站，重新提供等价的 `source` 和相同的剖面；开新站，传新的，并自己
+  保存每站用过的剖面和对应的检查点。只到步数上限、不逢存盘步时程序不存盘，切站要在存盘步。
+
+只依赖壁法向坐标的剖面（Maeder 算例的强迫项就是这样，`(5, nj)` 的数组）这样铺到整块：
+
+```python
+def profile_source(profile):
+    """profile 是 (5, nj) 的 NumPy 数组。"""
+    def source(q, info):
+        lap = info.lap
+        inner = jnp.asarray(profile, dtype=q.dtype)[:, None, :, None]       # (5, 1, nj, 1)
+        inner = jnp.broadcast_to(inner, (5, info.nk, info.nj, info.ni))
+        return jnp.pad(inner, ((0, 0), (lap, lap), (lap, lap), (lap, lap)))
+    return source
+
+
+profile = np.zeros((5, case.info.nj))
+profile[4, :] = 1e-2                                 # 全场常数能量源 1e-2
+heated = oj.run(case, source=profile_source(profile))   # 中心点的 ρE 比不传多 1e-6，就是 1e-2·dt
+```
+
 **多块的边界函数。** 每次准备（每个 RK 阶段一次，整步结束以后还有一次末态准备）每个块各
 调用一次，没有物理面的块不调用；
 `info` 按块给：`ni/nj/nk`、`coords`、`inner`、
@@ -539,8 +600,8 @@ print(abs(touched - plain).max())                      # 3.9e-05
 壁面上一段按全局 i 下标给法向速度。同一个函数交给五块和拼出来的整块，无粘、粘性 CD8
 各走两步，每一步的末态在四层里都在阈值内，见 `experiment/test_multiblock_real.py`。
 
-现在的范围：单块和多块 CGNS 网格都能算，边界函数单块和多块都收；随时间变的边界函数
-以后。
+现在的范围：单块和多块 CGNS 网格都能算，边界函数单块和多块都收，源项函数只收单块；随时间变的
+边界函数以后。
 
 
 ***
@@ -686,7 +747,7 @@ Q(n+1) = 1/3 Qn + 2/3 [Q** + dt L(Q**)]
 1. 计算无粘右端项 inviscid_rhs
 2. 若算例需要，叠加 viscous_rhs
 3. 叠加 cases.apply_forcing 的通用体积力
-4. 若算例提供 source，再叠加专用源项（channel 体积力）
+4. 若算例带 source，再叠加它：内置 channel 的体积力，或库的 source= 装进来的源项函数
 返回 du，但不在这里更新 Q
 ```
 
@@ -823,8 +884,10 @@ du = -(F_right - F_left) / h
 | 平板下壁 / 顶部 | `plate.py` / `boundary.py` | 下壁只写壁面点（ρ 两点外推 + 无滑移 + ρ Cv Tw）；顶部远场只写最后一层内点，鬼层清零 + 该侧单侧带 |
 | 通用体积力     | `cases.py::apply_forcing` | 动量源 `rho*G`，可选能量做功源 `rho*u*G`        |
 | 槽道专用体积力   | `channel.py::body_force`  | 按 `ChannelBC.F` 生成源项；是否做功由 `work` 控制 |
+| 库的源项函数（单块） | `library.py::_single_state` → `main.py::build_rhs` | `source(q, info)` 返回五个守恒量的增量，每个 RK 阶段在无粘、黏性、`apply_forcing` 之后逐点相加；形状必须和 `q` 相同，库显式查；多块不收（见 1.5） |
 
 与原码 channel 逐项对拍时使用 `--forcing-work off`，因为原码对应内核只添加动量源。正式 `main.py` 的默认值为 `on`。
+`forcing_work` 管的是 `apply_forcing` 的做功项，不管用户回调的第五分量。
 
 ### 7.1 单块网格与边界描述（第 1 步）
 

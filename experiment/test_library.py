@@ -15,12 +15,20 @@ jisen 2026-11-27 定的：在自己的 Python 里 ``import oj``，读 ``input.js
      的计算（壁面开着单侧差分带），改了逐位不变。
   5. 多块网格在 ``load`` 里、装配以前就拒绝；文件里不止一个 zone 而只算其中一个时，和命令行的
      ``--cgns-zone`` 一样走单块路径。单 zone 上给了多块专属的参数（``flux_scale``）也拒。
+  6. 源项（sol 第 6 轮咨询；jisen 2026-11-30 定先只做单块）：``source(q, info)`` 返回五个守恒变量的
+     增量，加在无粘、黏性、算例自带源项之后。全零的源项和不传逐位相同；同一个 case 各次调用各取
+     各的源项。六面周期的盒子里静止流体加体力，带做功和不带做功两条轨迹对解析解；五个常数源按
+     Q(τ)=Q0+τS 走。多块网格给了 source 报 ``SetupError``，只选一个 zone 走单块路径时能传。源项
+     读得到边界函数刚写的值。坏形状、不是函数、按位置传，各有各的错；FP32 算例里结果是 FP32，
+     调用者的精度还得回来。
+     逐站续算：同源续算和连续算一致，换一个力以后对解析解。
 """
 
 import json
 import sys
 from pathlib import Path
 
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -34,7 +42,7 @@ for path in (REPO, REPO / "experiment"):
 
 import oj  # noqa: E402
 import step6_support as support  # noqa: E402
-from opencfd_jax.src import io, main, mesh_cgns, runtime_config  # noqa: E402
+from opencfd_jax.src import io, library, main, mesh_cgns, runtime_config  # noqa: E402
 from opencfd_jax.src.errors import RuntimeExecutionError, SetupError  # noqa: E402
 
 SOURCE = support.SOURCE                       # 100×40×40，i- 入口、i+ 出口、j- 壁面、j+ 远场、k 周期
@@ -750,3 +758,260 @@ def test_with_a_boundary_function_the_multiblock_still_matches_the_whole_block(t
     support.compare(saved["whole"][1][0], back, "挂了边界函数的两步末态")
     for field in (saved["whole"][1][0], saved["multi"][1][0]):      # 全局 i≥30 的远场边界点
         np.testing.assert_allclose(field[0, :, 39, 30:], 1.5)
+
+
+# ---- 9. 源项（sol 第 6 轮咨询；jisen 2026-11-30 定：先只做单块）----
+
+ZERO = lambda q, info: jnp.zeros_like(q)                      # noqa: E731
+
+
+def _constant_source(rates):
+    """五个守恒变量的常数源：每单位时间各加 ``rates`` 里的值。"""
+    rates = np.asarray(rates, dtype=np.float64)
+
+    def source(q, info):
+        return jnp.ones(q.shape, q.dtype) * jnp.asarray(rates, dtype=q.dtype)[:, None, None, None]
+    return source
+
+
+def _body_force(g, work=True):
+    """x 向的单位质量体力：动量源 ρG，做功打开时能量源 (ρu)G。"""
+    def source(q, info):
+        du = jnp.zeros_like(q)
+        du = du.at[1].set(q[0] * g)
+        if work:
+            du = du.at[4].set(q[1] * g)
+        return du
+    return source
+
+
+def _periodic_box(tmp_path):
+    """六面全周期的小盒子 8×7×7：源项解析解用的网格，没有入口也没有壁面。"""
+    from Grid.make_cgns_fixture import build_multizone
+    ni, nj, nk = 8, 7, 7
+    bcs = support.outer_bcs(ni, nj, nk, low=("Ilo", "BCSymmetryPolar"),
+                            high=("Ihi", "BCSymmetryPolar"), bottom=None, top=None) + (
+        ("Jlo", "BCSymmetryPolar", ((1, 1, 1), (ni, 1, nk))),
+        ("Jhi", "BCSymmetryPolar", ((1, nj, 1), (ni, nj, nk))))
+    path = tmp_path / "periodic.cgns"
+    build_multizone(path, [support.block("Zone 1", ni, nj, nk, bcs=bcs)])
+    return path
+
+
+def _box_config(tmp_path, name, **changes):
+    """周期盒子的 external_flow 配置：无粘，dt=1e-3，缺省走 10 步、每 10 步存盘。"""
+    return _config(tmp_path / name, **{
+        "mesh.file": str(_periodic_box(tmp_path)), "boundary.inflow_profile": None,
+        "time.dt": 1e-3, "time.end_step": 10, "output.kstep_save": 10,
+        "output.kstep_show": 10, **changes})
+
+
+def _still_fluid(tmp_path, cfg, name, rho=1.0, temp=1.0):
+    """把 ``cfg`` 的起点换成静止流体 (ρ0, 0, 0, 0, T0)：写成一张第 0 步的检查点，``cfg`` 从它起算。"""
+    state = oj.load(cfg).state
+    grid, params = state.desc.grid, state.case["params"]
+    field = np.zeros((5, grid.nk, grid.nj, grid.ni))
+    field[0], field[4] = rho, temp
+    path = tmp_path / f"{name}-initial.npz"
+    io.save_checkpoint(path, {"b0": field}, meta=io.checkpoint_meta(
+        state.args, params, 0.0, 0, state.args.dt, viscous=False,
+        mesh=main._mesh_meta(state.args, grid), ni=grid.ni))
+    cfg["time"]["restart"] = str(path)
+    return cfg
+
+
+def _energy(cv):
+    """由库交出的原始变量算 ρE。"""
+    def energy(field):
+        f = np.asarray(field)
+        return f[0] * (cv * f[4] + 0.5 * (f[1] ** 2 + f[2] ** 2 + f[3] ** 2))
+    return energy
+
+
+def test_a_zero_source_is_no_source_and_each_call_takes_its_own(tmp_path):
+    """(b)：全零的 source 和不传逐位相同；同一个 case 交替传两种 source、再不传，各取各的值。"""
+    two = {"time.end_step": 2}
+    case = _load(tmp_path, _config(tmp_path / "out", **two), "case")
+    plain = oj.run(case)
+    assert _same(oj.run(case, source=ZERO), plain)
+    plus, minus = _constant_source([0, 0, 0, 0, 1.0]), _constant_source([0, 0, 0, 0, -1.0])
+    a, b = oj.run(case, source=plus), oj.run(case, source=minus)
+    assert not _same(a, plain) and not _same(a, b), "两种源项的结果要不同，也要和不传不同"
+    assert _same(oj.run(case, source=minus), b)        # 同一个 case 再来一遍，各取各的值
+    assert _same(oj.run(case), plain)
+    assert _same(oj.run(case, source=plus), a)
+
+
+def test_a_body_force_in_a_periodic_box_matches_the_analytic_solution(tmp_path):
+    """(c)(d)：六面周期的盒子里静止流体加 x 向体力，τ 取 steps 交出的时间，每一步都比
+    （sol 第 7 轮建议 4）。带做功：ρ、T 不变，u=Gτ，Δ(ρE)=½ρ0G²τ²；只给动量：速度相同，
+    Δ(ρE)=0，T=T0−G²τ²/(2Cv)。ρE 由库交出的 ρ、u、v、w、T 重构。"""
+    g = 1.0
+    for work in (True, False):
+        cfg = _still_fluid(tmp_path, _box_config(tmp_path, f"work{work}"), f"work{work}")
+        case = oj.load(cfg)
+        cv = case.state.case["params"].Cv
+        trace = list(oj.steps(case, source=_body_force(g, work)))
+        assert [step for step, _, _ in trace] == list(range(1, 11))
+        for step, tau, field in trace:
+            rho, u, v, w, temp = np.asarray(field)
+            np.testing.assert_allclose(rho, 1.0, rtol=0, atol=1e-13)
+            np.testing.assert_allclose(u, g * tau, rtol=0, atol=1e-13)
+            np.testing.assert_allclose(v, 0.0, rtol=0, atol=1e-13)
+            np.testing.assert_allclose(w, 0.0, rtol=0, atol=1e-13)
+            energy = rho * (cv * temp + 0.5 * u ** 2)
+            if work:                                # ρE≈178.6，来回换算的舍入约 1e-13
+                np.testing.assert_allclose(temp, 1.0, rtol=0, atol=1e-13)
+                np.testing.assert_allclose(energy - cv, 0.5 * g ** 2 * tau ** 2,
+                                           rtol=1e-7, atol=5e-13)   # 第一步的信号是 5e-7
+            else:
+                np.testing.assert_allclose(energy, cv, rtol=1e-13, atol=0)   # 能量一点没加
+                drop = -g ** 2 * tau ** 2 / (2 * cv)
+                np.testing.assert_allclose(temp - 1.0, drop, rtol=1e-4, atol=1e-16)
+
+
+def test_five_constant_sources_add_up_linearly(tmp_path):
+    """五个不同的非零常数源：盒子里的状态保持均匀，五个守恒量按 Q(τ)=Q0+τS 走。体力用例
+    只激发流向动量和总能量，这条把质量和另外两个动量分量也覆盖到。"""
+    rates = np.array([0.1, 0.2, 0.3, 0.05, 0.5])
+    case = oj.load(_still_fluid(tmp_path, _box_config(tmp_path, "five"), "five"))
+    cv = case.state.case["params"].Cv
+    step, tau, field = list(oj.steps(case, source=_constant_source(rates)))[-1]
+    f = np.asarray(field)
+    q = np.stack([f[0], f[0] * f[1], f[0] * f[2], f[0] * f[3], _energy(cv)(f)])
+    q0 = np.array([1.0, 0.0, 0.0, 0.0, cv])
+    expected = np.broadcast_to((q0 + tau * rates)[:, None, None, None], q.shape)
+    np.testing.assert_allclose(q, expected, rtol=1e-11, atol=1e-13)
+
+
+def test_a_source_is_refused_on_a_multiblock_mesh_but_taken_on_one_zone(tmp_path):
+    """(e)：多块网格传 source：run 立刻报，steps 第一次取步报，都是 SetupError；
+    同一个文件只选一个 zone 走单块路径时能传。"""
+    case = _load(tmp_path, _multiblock_config(tmp_path / "out"), "case")
+    with pytest.raises(SetupError, match="source.*single-block"):
+        oj.run(case, source=ZERO)
+    with pytest.raises(SetupError, match="source.*single-block"):
+        next(oj.steps(case, source=ZERO))
+    solo = _config(tmp_path / "solo", **{"mesh.file": str(_two_lonely_zones(tmp_path)),
+                                         "boundary.inflow_profile": None})
+    alone = oj.load(_write(tmp_path, solo, "one"), zone="second")
+    solo_plain = oj.run(alone)
+    assert _same(oj.run(alone, source=ZERO), solo_plain)
+    touched = oj.run(alone, source=_constant_source([0, 0, 0, 0, 1.0]))   # 看得见的源项：
+    assert not _same(touched, solo_plain)                                 # 没有被单块路径悄悄忽略
+
+
+def test_a_source_reads_what_the_boundary_function_wrote(tmp_path):
+    """(f)：边界函数把 j- 壁外面鬼胞的密度写成 2；源项在那之后的 q 里读它，乘上系数 c 作为
+    全场的能量源。边界和源项一起传时读到的是 2：内区的 ρE 比只挂边界多 2c·τ。不挂边界时
+    那里是清零的鬼胞，源项为零，和不传逐位相同。"""
+    two = {"time.end_step": 2}
+    case = _load(tmp_path, _config(tmp_path / "out", **two), "case")
+    cv, c, tau = case.state.case["params"].Cv, 0.5, 2 * DT
+
+    def reads(q, info):
+        value = q[(0, *info.ghosts("j-"))][0, 0, 0]
+        return jnp.zeros_like(q).at[4].set(jnp.full(q.shape[1:], c, q.dtype) * value)
+
+    both = oj.run(case, boundary=_density_under("j-"), source=reads)
+    bound = oj.run(case, boundary=_density_under("j-"))
+    plain = oj.run(case)
+    inner = (slice(2, -2), slice(6, -6), slice(20, -20))         # 离四面边界都远一些的内点
+    gain = (_energy(cv)(both) - _energy(cv)(bound))[inner]
+    np.testing.assert_allclose(gain, 2.0 * c * tau, rtol=1e-3, atol=0)
+    assert _same(oj.run(case, source=reads), plain)
+
+
+def test_a_wrong_shape_or_a_non_callable_source_is_reported(tmp_path):
+    """(g)：能广播的坏形状在第一次取步时报 RuntimeExecutionError，消息里有实得和期望的形状，
+    原因是适配器的 ValueError；不是函数的 source 报 SetupError（run 和 steps 都是）；
+    source 只能用关键字传。"""
+    case = _load(tmp_path, _config(tmp_path / "out"), "case")
+    bad_shape = lambda q, info: jnp.zeros((5, 1, info.nj + 8, 1))     # noqa: E731
+    with pytest.raises(RuntimeExecutionError) as bad:
+        oj.run(case, source=bad_shape)
+    assert "(5, 1, 48, 1)" in str(bad.value) and "(5, 48, 48, 108)" in str(bad.value)
+    assert isinstance(bad.value.__cause__, ValueError)
+    with pytest.raises(SetupError, match="source must be a function"):
+        oj.run(case, source=1.5)
+    with pytest.raises(SetupError, match="source must be a function"):
+        next(oj.steps(case, source=1.5))
+    with pytest.raises(TypeError):
+        oj.run(case, None, ZERO)
+
+
+def test_a_source_in_an_fp32_case_keeps_the_precision_and_gives_it_back(tmp_path):
+    """(g)：FP32 算例里，回调把 NumPy 的 float64 常数按 q.dtype 转成源项：交出的结果是 FP32、
+    贡献对得上；生成器停着的时候、走完以后、回调抛错以后，调用者都在自己的 FP64。坏形状
+    的那条分支也用 FP32 算例（sol 第 7 轮：用 FP64 的话，漏了还原这条断言照样过）。"""
+    g = 1.0
+    cfg = _still_fluid(tmp_path, _box_config(tmp_path, "p32", **{"time.end_step": 2}), "p32")
+    cfg["precision"] = "fp32"
+    force = np.float64(g)
+
+    def source(q, info):
+        return jnp.zeros_like(q).at[1].set(q[0] * jnp.asarray(force, dtype=q.dtype))
+
+    config.enable_x64()
+    stream = oj.steps(oj.load(cfg), source=source)
+    _, tau, field = next(stream)                     # 只取一步，生成器停着
+    assert config.precision_name() == "float64"
+    _, tau, field = next(stream)                     # 第二步走完，生成器结束
+    assert config.precision_name() == "float64"
+    f = np.asarray(field)
+    assert f.dtype == np.float32
+    np.testing.assert_allclose(f[1], g * tau, rtol=1e-5, atol=0)
+    bad = _box_config(tmp_path, "bad", **{"time.end_step": 2})
+    bad["precision"] = "fp32"
+    broken = oj.steps(oj.load(bad), source=lambda q, info: jnp.zeros((5, 1, info.nj + 8, 1)))
+    with pytest.raises(RuntimeExecutionError, match="shape"):
+        next(broken)
+    assert config.precision_name() == "float64"
+
+
+def test_the_adapter_casts_the_increment_to_the_dtype_of_q(tmp_path):
+    """库那一层的转换（sol 第 7 轮建议 2）：x64 打开时给适配器一个 FP32 的 q，回调交回的是
+    FP64 的 NumPy 数组，出来的增量是 FP32，不会把 FP32 算例的右端项提升成 FP64。"""
+    case = _load(tmp_path, _config(tmp_path / "out"), "case")
+    constant = lambda q, info: np.full(q.shape, 1.0)            # noqa: E731
+    adapted = library._single_state(case, None, constant).case["source"]
+    out = adapted(jnp.zeros((5, 48, 48, 108), jnp.float32))
+    assert np.asarray(out).dtype == np.float32 and np.all(np.asarray(out) == 1.0)
+    assert np.asarray(adapted(jnp.zeros((5, 48, 48, 108)))).dtype == np.float64
+
+
+def test_a_restart_picks_up_the_same_or_a_new_source(tmp_path):
+    """逐站续算：带做功的体力走 6 步，在第 3 步（存盘步）切开，用同一个源续 3 步，步号、
+    时间、流场和连续算在阈值内一致；用同一张检查点换成 G2 续算，u=u3+G2τ、
+    Δ(ρE)=ρ0(u3·G2τ+½G2²τ²)。"""
+    g1, g2 = 1.0, -0.5
+    whole = list(oj.steps(oj.load(_still_fluid(tmp_path, _box_config(
+        tmp_path, "whole", **{"time.end_step": 6, "output.kstep_save": 3}), "whole")),
+        source=_body_force(g1)))
+    half = oj.load(_still_fluid(tmp_path, _box_config(
+        tmp_path, "half", **{"time.end_step": 3, "output.kstep_save": 3}), "half"))
+    saved = list(oj.steps(half, source=_body_force(g1)))[-1]
+    checkpoint = tmp_path / "half" / io.checkpoint_name("periodic", 3)
+    assert checkpoint.exists()
+    cv = half.state.case["params"].Cv
+
+    def continued(force):
+        cfg = _box_config(tmp_path, f"cont{force}", **{"time.end_step": 6, "output.kstep_save": 3})
+        cfg["time"]["restart"] = str(checkpoint)
+        return list(oj.steps(oj.load(cfg), source=_body_force(force)))
+
+    again = continued(g1)
+    assert [s for s, _, _ in again] == [4, 5, 6] == [s for s, _, _ in whole[3:]]
+    assert [t for _, t, _ in again] == pytest.approx([t for _, t, _ in whole[3:]])
+    for (_, _, mine), (_, _, solo) in zip(again, whole[3:]):
+        support.compare(solo, mine, "同源续算")
+
+    energy = _energy(cv)
+    f3 = np.asarray(saved[2])
+    for step, tau, field in continued(g2):              # 换力以后的每一步，第一步也在内
+        f = np.asarray(field)
+        spent = tau - saved[1]
+        np.testing.assert_allclose(f[1], f3[1] + g2 * spent, rtol=0, atol=1e-13)
+        np.testing.assert_allclose(energy(f) - energy(f3),     # ρE≈178.6，舍入约 1e-13
+                                   f3[0] * (f3[1] * g2 * spent + 0.5 * g2 ** 2 * spent ** 2),
+                                   rtol=1e-6, atol=1e-13)
