@@ -4,7 +4,8 @@
 不是现在；文里的相对路径多半按原来的位置写（仓库根、`experiment/` 或 `docs/plans/`）。
 
 在用的文档不在这里：路线图 `11-16 我建议先对齐的.md`（仓库根），开发文档 `src/README.md`，用户手册
-`docs/程序架构与使用.html`，还在进行的四份计划在 `docs/plans/`，边界带的核对笔记
+`docs/程序架构与使用.html`，还在进行的四份计划在 `docs/plans/`，下一阶段（先验证、再优化）的计划是
+`docs/plans/2026-12-01-001-verify-then-optimize-plan.md`，边界带的核对笔记
 `docs/boundary_scheme_notes.md`。归档的算例在 `examples/ETDNS/`。
 
 ## 仓库根的早期文档（2026-12-01 归档）

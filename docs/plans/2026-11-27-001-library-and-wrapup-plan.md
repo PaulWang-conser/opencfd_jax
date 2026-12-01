@@ -457,6 +457,7 @@ for step, t, field in oj.steps(case, boundary=my_boundary):
 - Requirements: NN1。
 - Approach: 按 KTD16。先确认原码能构建、能跑这张整块，再定对比的工况、跑多长时间、怎么取定常。
 - 这一步的做法等 W、L 做完再细化，届时请 jisen 定。
+- 2026-12-01 起 N 组归下一阶段的计划接手：`docs/plans/2026-12-01-001-verify-then-optimize-plan.md` 第 3 节。
 
 ---
 
