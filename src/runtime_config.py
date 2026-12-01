@@ -1,6 +1,6 @@
 """`input.json` 运行配置：读取、校验、合并与输出前缀推导。
 
-设计口径见 `docs/plans/2026-11-17-step3-input-requirements.md`：
+设计口径见 `docs/archive/plans/2026-11-17-step3-input-requirements.md`：
 
 - JSON 只承载运行参数，不设置网格维数、边界类型或 `DIF_BOUND/JAC_BOUND` 开关；
 - 优先级为 程序默认值 → JSON → 用户显式命令行；

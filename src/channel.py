@@ -26,7 +26,7 @@
 
 import jax.numpy as jnp
 
-from .boundary import LAP, primitive, _wall_layer, apply_channel_wall_bc as apply_wall_bc
+from .boundary import primitive, apply_channel_wall_bc as apply_wall_bc
 
 
 def cons_from_primitive(prim, grid, phys):

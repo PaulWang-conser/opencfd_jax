@@ -12,6 +12,8 @@ product_contract_source: ce-plan-bootstrap
 
 # 第七步 多块粘性通量交换 - Plan
 
+> 归档记录（2026-12-01 搬到这里）：文中的相对路径按原来的位置写（仓库根、`experiment/` 或 `docs/plans/`），索引见 `../README.md`。
+
 ## 实施进度（2026-11-27）
 
 本步已落地（提交 `ce9bf94`）。下面计划里的 R11（粘性导数不是 CD8 时报错）、R15（CD6 不放行）和 Key Decisions 里的“放行 plate 加 CD8”，自 2026-11-27 起被补尾巴 C1 取代（`docs/plans/2026-11-26-001-tails-before-step9-plan.md`）：多块运行粘性打开时，粘性导数的阶数 CD6、CD8 都放行。两层验收、四种故意注错的测试对两种阶数各验了一遍，比较分全域、接口邻域、物理边界带、其余四层。计划正文保留为当时的设计记录。
@@ -134,7 +136,7 @@ product_contract_source: ce-plan-bootstrap
 
 - 第六步已经提交（`ddf4162`）。第七步直接用它的交换表、块的装配、求解函数和测试辅助模块。
 - 鬼胞层数是 4，对 CD8 刚好够：一阶导数读 4 层守恒量，第二次求导读 4 层 `Ev`。
-- 单块的粘性路径有基准。真实 plate 的一步、三个阶段的总右端项和末态与原码比过，签收范围是 plate、FP64、WENO7/CD8、固定一步，差在舍入量级，见 `experiment/step49_progress_2026-11-19.md`。第七步拿单块 JAX 当基准。
+- 单块的粘性路径有基准。真实 plate 的一步、三个阶段的总右端项和末态与原码比过，签收范围是 plate、FP64、WENO7/CD8、固定一步，差在舍入量级，见 `docs/archive/experiment/step49_progress_2026-11-19.md`。第七步拿单块 JAX 当基准。
 - 冻结测试 `experiment/test_step49_frozen.py` 用的配置开着粘性，它守住单块一步的末态。
 
 ### Outstanding Questions

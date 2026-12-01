@@ -27,10 +27,10 @@
 
 import jax.numpy as jnp
 
-from .boundary import (LAP, PLATE, WALL, _EV_WALL_SIGNS,
-                       fill_ev_axis, fill_ev_faces, fill_ev_plate_j,
-                       fill_ev_wall_j, fill_faces, fill_halos_i, fill_halos_j,
-                       fill_halos_k, fill_wall_j, zero_nonperiodic_ghosts)
+from .boundary import (LAP, WALL, _EV_WALL_SIGNS,
+                       fill_ev_axis, fill_ev_faces, fill_ev_plate_j, fill_ev_wall_j,
+                       fill_faces, fill_halos_i, fill_halos_j, fill_halos_k, fill_wall_j,
+                       zero_nonperiodic_ghosts)
 from .fields import array_axis
 
 _CD6_A = (45.0, -9.0, 1.0)

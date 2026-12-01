@@ -10,6 +10,8 @@ execution: code
 
 # Step 4.n 边界执行扩展、特殊边界顺序与错误分层 - Plan
 
+> 归档记录（2026-12-01 搬到这里）：文中的相对路径按原来的位置写（仓库根、`experiment/` 或 `docs/plans/`），索引见 `../README.md`。
+
 ## 实施进度（2026-11-26）
 
 对照这份计划，现在的状态：
@@ -18,7 +20,7 @@ execution: code
 - R7（删 RK 接口的 `bc_apply`）：当时没做，补尾巴 A 组做掉了（2026-11-27，见 `docs/plans/2026-11-26-001-tails-before-step9-plan.md` 的 A3）。
 - R19（运行期错误分层）：装配 RHS、RHS 预热、时间推进已落地；存盘那一步当时没包进去，补尾巴 A 组补上了（同上，A2）。滤波已在 2026-11-23 从正式入口删除（提交 `9f90ebd`），不再相关。
 - 旧 `plate_1step` 基准：2026-11-23 已下线（提交 `4840d8b`）。下面说的它与新口径不逐位一致，不再有待办。
-- 其余各条的验收以 Step 4.9 的收口为准（`experiment/step49_progress_2026-11-19.md`）。这次没有逐条对照 R1–R20 复核。
+- 其余各条的验收以 Step 4.9 的收口为准（`docs/archive/experiment/step49_progress_2026-11-19.md`）。这次没有逐条对照 R1–R20 复核。
 
 下面 2026-11-18 的进度留作历史记录。
 
@@ -287,7 +289,7 @@ Step 4.n 把边界执行统一成一次 `prepare`：先按六侧 `executor` 填�
 
 **Dependencies.** U1, U2, U3, U5.
 
-**Files.** `src/README.md`; `11-16 我建议先对齐的.md`; `docs/plans/2026-11-18-001-feat-cgns-single-block-read-plan.md`; `experiment/test_step2_boundary.py`; `experiment/test_step4n_boundary.py`.
+**Files.** `src/README.md`; `11-16 我建议先对齐的.md`; `docs/archive/plans/2026-11-18-001-feat-cgns-single-block-read-plan.md`; `experiment/test_step2_boundary.py`; `experiment/test_step4n_boundary.py`.
 
 **Approach.** 更新 `src/README.md` 第 7.2 节：通用边界列表加入 `FARFIELD`；说明 `prepare` 四阶段；把 `special_boundary` 的“回调后由执行配置填充”改成“常规填充后叠加特殊回调”；把 `input.json` 的 `specificboundary` 写成正式入口，并标注“只填 `src/special_boundaries/` 下的脚本名（可带 `.py`），入口函数固定为 `build_special_boundary(case)`”。同时新增“错误分类”说明：`配置错误`、`初始化错误` 走 `parser.error`（退出码 2），运行期异常抛 `RuntimeExecutionError` 并保留原始 traceback，不转成启动错误。路线图在第 4 步与第 5 步之间插入“第 4.n 步”摘要，指向本计划。Step 4 计划的 deferred 条目把 `boundary.specific` 改为 `specificboundary`，并指向本计划；`BCFarfield` 的读取层实现仍保留在 Step 4 后续，不写成已解决。迁移 `test_step2_boundary.py` 中 `execution.apply` 与 `rk3_step_stages(bc_apply=...)` 的旧断言。最后用 `rg` 复核 `bc_apply=` / `execution.apply` / `boundary.specific` 无残留（`case["bc_apply"]` 数据字段本身保留）。
 
@@ -315,7 +317,7 @@ Step 4.n 把边界执行统一成一次 `prepare`：先按六侧 `executor` 填�
 | G4 | `python -m pytest experiment -q` | U4 | 全量 tracked experiment 测试通过；跳过项/已知失败单独列出 |
 | G5 | `python -m pytest experiment/test_step1_mesh.py -q` | U2, U4 | 网格描述与 `build_rhs` 入口未回归 |
 | G6 | `git diff --check` | U4 | 无空白错误 |
-| G7 | `rg -n "bc_apply=|execution\\.apply|boundary\\.specific" src experiment docs/plans/2026-11-18-001-feat-cgns-single-block-read-plan.md` | U4 | 仅剩允许的数据字段/文档说明，无旧调用 |
+| G7 | `rg -n "bc_apply=|execution\\.apply|boundary\\.specific" src experiment docs/archive/plans/2026-11-18-001-feat-cgns-single-block-read-plan.md` | U4 | 仅剩允许的数据字段/文档说明，无旧调用 |
 | G8 | `python -m opencfd_jax.src.main --case poiseuille --mesh opencfd_jax/Grid/fixtures/poiseuille_box.cgns --ni 32 --dt 1e-3 --end-step 0 --end-time 0.5` | U5 | 退出码 2，stderr 含 `初始化错误` 与冲突值，不含 `运行参数错误`，不打印 traceback |
 | G9 | `python -m pytest experiment/test_step4n_boundary.py -q` 的运行期注入用例 | U5 | `RuntimeExecutionError.__cause__` 保留原始 `ValueError`，消息含 `case/step/t/dt`，未被 `parser.error` 吞掉 |
 

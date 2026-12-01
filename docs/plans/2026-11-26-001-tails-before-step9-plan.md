@@ -14,7 +14,7 @@ product_contract_source: ce-plan-bootstrap
 ## Goal Capsule
 
 - 目标：把第九步之前留下的尾巴里这次说好要补的补掉；让程序在 WSL 的 GPU 上跑通，并有验收的办法。
-- 依据：2026-11-26 对路线图、各步方案、README、CGNS 说明和 `experiment/step49_待闭合事项_2026-11-19.md` 的清点，每一条都到代码和测试里核了现状；jisen 对每一条的答复（见 Key Decisions 和 Sources）。
+- 依据：2026-11-26 对路线图、各步方案、README、CGNS 说明和 `docs/archive/experiment/step49_待闭合事项_2026-11-19.md` 的清点，每一条都到代码和测试里核了现状；jisen 对每一条的答复（见 Key Decisions 和 Sources）。
 - 约束：CPU 上单块路径的数值逐位不变；第六步到第八步的结果不变；原码树不动。
 - 未决：B、D 两组各有几个要 grilling 的问题，轮到时再定，不挡 A、E、C1 开工。
 
@@ -76,7 +76,7 @@ product_contract_source: ce-plan-bootstrap
 
 **A 组：小尾巴**
 
-- RA1. 路线图里第 4、4.n、4.9 步的进度行改成现状；第 4.n 步的旧方案和 `experiment/step49_待闭合事项_2026-11-19.md` 里过时的状态段也改，历史记录留着，在旁边写现状。旧待办每一节现在算关闭还是转去了哪里，按 KTD11 的对照表写。
+- RA1. 路线图里第 4、4.n、4.9 步的进度行改成现状；第 4.n 步的旧方案和 `docs/archive/experiment/step49_待闭合事项_2026-11-19.md` 里过时的状态段也改，历史记录留着，在旁边写现状。旧待办每一节现在算关闭还是转去了哪里，按 KTD11 的对照表写。
 - RA2. 启动时的两类错误各只往 stderr 写一行，退出码 2：`配置错误：<出处>：<原因>`、`初始化错误：<出处>：<原因>`。不再跟着打印命令行的用法说明。命令行本身解析不了（不认识的选项、缺值）时照旧由 argparse 报。时间推进开始以前出的错，都归这两类，没有例外。
 - RA3. 出处只有一种写法。由某个参数引起的，写 `<参数名>（命令行 <选项>，JSON <键>）`，例 `kstep_save（命令行 --kstep-save，JSON output.kstep_save）`；不是参数引起的，写阶段：新加的阶段名只有读 JSON 配置、建输出目录两个，其余沿用消息里原有的开头（初始化失败、多块模式不放行、多块网格没有通过校验、续算的检查点）。路径、文件名写在原因里，并写它是从命令行来的还是从 JSON 来的。原因的说法不改，只在前面加出处，原来消息里的关键词保留。
 - RA4. 运行期错误的消息统一成 `运行期错误（<阶段>）：case=… step=… t=… dt=… grid=… 原始异常=…`。阶段四个：装配 RHS、RHS 预热、时间推进、存盘。存盘是新加的：写不出检查点（目录不可写、磁盘满）时报它，带输出路径。多块原来只有“时间推进”一个名目，补上另外三个：进循环以前先用起点状态空跑一步、结果丢弃，算“RHS 预热”，这样编译出的错和第一步跑出来的错分得开。traceback 照旧保留。
@@ -266,7 +266,7 @@ B、D 两组和数值验证建议的意见，分别记在 Outstanding Questions�
   | 时间推进 | 循环 | 循环 | 运行期错误（时间推进） |
   | 存盘 | 存盘 | 存盘 | 运行期错误（存盘） |
 
-- **KTD11. 旧待办的对照表。** `experiment/step49_待闭合事项_2026-11-19.md` 每一节的现状，A1 照这张表写进文件头。只写核过的；没有逐项复核的如实写。
+- **KTD11. 旧待办的对照表。** `docs/archive/experiment/step49_待闭合事项_2026-11-19.md` 每一节的现状，A1 照这张表写进文件头。只写核过的；没有逐项复核的如实写。
 
   | 那份文件的节 | 现状（2026-11-26） |
   |---|---|
@@ -291,7 +291,7 @@ B、D 两组和数值验证建议的意见，分别记在 Outstanding Questions�
 
 | 组 | 文件 | 改动 |
 |---|---|---|
-| A | `11-16 我建议先对齐的.md`、`experiment/step49_待闭合事项_2026-11-19.md`、`docs/plans/2026-11-18-002-feat-step4n-boundary-execution-plan.md` | 进度和现状 |
+| A | `11-16 我建议先对齐的.md`、`docs/archive/experiment/step49_待闭合事项_2026-11-19.md`、`docs/archive/plans/2026-11-18-002-feat-step4n-boundary-execution-plan.md` | 进度和现状 |
 | A | `src/main.py`、`src/multiblock.py`、`src/runtime_config.py`、`src/solver.py` | 错误出处、存盘分层、`time.restart`、删 `bc_apply` |
 | A | `src/input.json`、`src/README.md` | 标准配置和说明 |
 | A | `experiment/test_step3_config.py`、`experiment/test_step6_config.py`、`experiment/test_step8_restart.py`、`experiment/test_step8_config.py`，新建 `experiment/test_tails_a.py` | 测试 |
@@ -319,13 +319,13 @@ B、D 两组和数值验证建议的意见，分别记在 Outstanding Questions�
 
 **A1. 记录**
 
-- Files: 路线图、`experiment/step49_待闭合事项_2026-11-19.md`、第 4.n 步的方案。
+- Files: 路线图、`docs/archive/experiment/step49_待闭合事项_2026-11-19.md`、第 4.n 步的方案。
 - Approach:
   - 路线图第 4 步：单块 CGNS 读取已落地；plate 的边条和正确性验收由第 4.9 步在 2026-11-22 收口到机器精度；拒绝清单里被指出有漏洞的两项（`Periodic_t` 的层级漏检、两种周期写法混配）已修，有测试；`BCWallViscous*`、`BCSymmetryPlane`、子区边条归补尾巴 B 组，翻转和轴交换的连接归第十步。
   - 第 4.n 步：`specificboundary` 的入口已实现；R7（删 RK 的 `bc_apply`）和 R19 里存盘那一步，当时没做完，补尾巴 A 组做。
   - 第 4.9 步：改成已收口，写明日期和口径（三阶段总 RHS 与一步末态到机器精度）。
   - 待闭合事项的文件头加“现状（2026-11-26）”，照 KTD11 的对照表逐节写：已关闭的、转到哪里的、没有逐项复核的。
-  - 第 4.n 步的旧方案（`docs/plans/2026-11-18-002-feat-step4n-boundary-execution-plan.md`）文件头加一段现状：`specificboundary` 的入口已实现；R7 和 R19 里存盘那一步由补尾巴 A 组补上；验收以 4.9 的收口为准。历史记录留着。
+  - 第 4.n 步的旧方案（`docs/archive/plans/2026-11-18-002-feat-step4n-boundary-execution-plan.md`）文件头加一段现状：`specificboundary` 的入口已实现；R7 和 R19 里存盘那一步由补尾巴 A 组补上；验收以 4.9 的收口为准。历史记录留着。
 - Verification: 文档里每句话都能在代码、测试或路线图里找到对应。
 
 **A2. 报错写清出处，连同存盘的错误分层**
@@ -401,6 +401,10 @@ B、D 两组和数值验证建议的意见，分别记在 Outstanding Questions�
 **A6. README**：报错的格式、`time.restart` 的两条规则、标准 `input.json` 怎么用。
 
 ### E 组：GPU 环境
+
+> 2026-12-01：E 组当时用的冻结测试 `experiment/test_step49_frozen.py` 已删（它存的是改前 JAX 自己的快照，
+> WENO7 的负通量在边界带改用 M 宏后对不上是预期的）。下面的文件表和验收条目记的是当时的口径，
+> 第 516 行起的实施记录按原样读。
 
 **E1. 入库的测试在 Linux 上能跑**
 
@@ -491,7 +495,7 @@ A2 报错：
 
 A3：`rk3_step_stages`、`rk3_step` 删掉 `bc_apply` 和四个分支，测试查签名。冻结测试和第七步的线性小网格测试照旧通过。
 
-    17. 写方案时说“全仓库的调用方没有一处传 `bc_apply`”，这句不对：本机不入库的 `tests/test_plate_boundaries.py::test_rk3_applies_boundary_to_each_intermediate_state` 给 RK 传了它。漏查的原因是当时用的搜索会跳过被 `.gitignore` 排除的 `tests/` 目录，而 `experiment/step49_progress_2026-11-19.md` 的 2026-11-23 追记里明明写着这条测试。A 组做完后的 CPU 全量抓到了它。这条测试验的是“每个 RK 中间态先过一遍边界”，改成了现在的口径：边界由右端项函数自己做，整步做完以后调用方再做一次。它在 `tests/` 下，改动只在本机。
+    17. 写方案时说“全仓库的调用方没有一处传 `bc_apply`”，这句不对：本机不入库的 `tests/test_plate_boundaries.py::test_rk3_applies_boundary_to_each_intermediate_state` 给 RK 传了它。漏查的原因是当时用的搜索会跳过被 `.gitignore` 排除的 `tests/` 目录，而 `docs/archive/experiment/step49_progress_2026-11-19.md` 的 2026-11-23 追记里明明写着这条测试。A 组做完后的 CPU 全量抓到了它。这条测试验的是“每个 RK 中间态先过一遍边界”，改成了现在的口径：边界由右端项函数自己做，整步做完以后调用方再做一次。它在 `tests/` 下，改动只在本机。
 
 A4：
 
@@ -535,7 +539,7 @@ A6（README）：
 5. 放行：删掉 `_check_release` 里“粘性打开时只放行 CD8”那一条。
 6. 原来断言“CD6 被拒”的测试：第六步配置测试的不放行清单里两行删掉，命令行那一条改用 UP7 做例子；第七步配置测试里，拒绝的那条改成“放行校验过了、拦在后面的读坐标上”，命令行的那条改成跑完并核对 `_meta.vis_order`，粘性关闭的那条保留；走通入口的那条按阶数参数化，并核对 `_meta.vis_order`。
 7. 两种阶数下，五个验收网格各阶段最大的差用到容差的 2% 以内（x2 第 2 步的粘性分项 3）。
-8. `src/README.md` 和第七步的方案（`docs/plans/2026-11-25-001-feat-step7-multiblock-viscous-plan.md`）里“只放行 CD8”的说法改掉了，第七步方案的文件头加了现状。
+8. `src/README.md` 和第七步的方案（`docs/archive/plans/2026-11-25-001-feat-step7-multiblock-viscous-plan.md`）里“只放行 CD8”的说法改掉了，第七步方案的文件头加了现状。
 
 ---
 
@@ -602,7 +606,7 @@ A6（README）：
      - 源项只给验证用，不进正式算例的配置：JSON 不加键，正式入口不读。
      - 现在的源项接口是 `case["source"]`，一个回调 `source(q)`，`build_rhs` 在每个 RK 子步把它的返回值加到右端项上。它只拿得到守恒量，拿不到坐标和时间。坐标由验证脚本自己备好、闭包进回调：CGNS 网格的内区坐标在 `desc.coords`，内置的直角网格由 `desc.dxs` 和下标算出来。与时间有关的制造解，验证脚本自己写推进循环，每一步带着当时的 t 重新装配右端项，不走 `main.run`。
      - 收敛阶分两块区域各报一个：内部区域，和物理边界带里的点（单侧差分模板盖到的范围）。只报整体一个阶数，分不出是内部格式还是单侧模板的问题。
-   - 低马赫数层流平板对 Blasius 解（代码里已有 `blasius.py`）。Astra 指出：这一个对照单独证明不了“问题只在摩擦系数的提取上”。所以先把摩擦系数拆开，分四样与 Blasius 的对应量比：壁面剪切（从速度剖面差分出来的）、壁面的黏度、无量纲化用的参考量（ρ∞、U∞）、最后的系数。差在哪一样，来源就缩小到哪一层。然后做低马赫数和可压缩平板（Ama=2）两个对照：四样在低马赫数下都对，问题在可压缩这一侧（黏度随温度的变化、温度的约定）；低马赫数下壁面剪切就低了，问题在壁面附近的边界实现和差分。
+   - 低马赫数层流平板对 Blasius 解（`blasius.py` 从没被调用过，2026-12-01 删了；做这一项时要重新带一个 Blasius 解）。Astra 指出：这一个对照单独证明不了“问题只在摩擦系数的提取上”。所以先把摩擦系数拆开，分四样与 Blasius 的对应量比：壁面剪切（从速度剖面差分出来的）、壁面的黏度、无量纲化用的参考量（ρ∞、U∞）、最后的系数。差在哪一样，来源就缩小到哪一层。然后做低马赫数和可压缩平板（Ama=2）两个对照：四样在低马赫数下都对，问题在可压缩这一侧（黏度随温度的变化、温度的约定）；低马赫数下壁面剪切就低了，问题在壁面附近的边界实现和差分。
 2. **层流可压缩。** 回到超声速平板，把摩擦系数对上 CLBL。放在第一段之后，因为第一段很可能直接指出原因。
 3. **带 recycling 的超声速湍流边界层。** 值得做，但不建议现在上：底下压着一条没定位的层流问题，湍流结果出了偏差分不清是谁的；recycling 自己还带进一批要调的东西（回收站的位置、重新标度、平均的时间）。Astra 认为放在最后合适。
 

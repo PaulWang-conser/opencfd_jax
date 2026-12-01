@@ -11,6 +11,8 @@ product_contract_source: ce-plan-bootstrap
 
 # 第八步 检查点格式与续算 - Plan
 
+> 归档记录（2026-12-01 搬到这里）：文中的相对路径按原来的位置写（仓库根、`experiment/` 或 `docs/plans/`），索引见 `../README.md`。
+
 ## Goal Capsule
 
 - 目标：检查点里存原始变量 ρ、u、v、w、T，单块和多块是同一种布局；多块运行每个保存步只写一个检查点文件，里面是所有块；检查点的 `_meta` 能分辨一次运行；能从检查点续算，float64 的运行结果与不中断的运行在验收的阈值内一致。
@@ -277,7 +279,7 @@ Product Contract 保留说明：这份方案没有上游的需求文档，Produc
 | `experiment/test_step49_frozen.py`、`experiment/test_step6_run.py`、`experiment/test_step6_acceptance.py`、`experiment/test_step7_config.py` | 存盘的断言按新格式改写 | 各文件其余断言不变 |
 | `experiment/run_step0.py`、`experiment/check_step0.py`、`outputest/snapshot_to_plt.py` | 认新格式，旧格式照旧认（Assumptions 第 13 条） | `experiment/test_check_step0.py`（补“基准旧、候选新”的用例）、`experiment/test_step8_format.py` |
 | `experiment/test_step8_*.py` | 新建三个 | — |
-| `src/README.md`、`11-16 我建议先对齐的.md`、`docs/plans/2026-11-23-001-feat-step6-multiblock-serial-plan.md`、`docs/plans/2026-11-25-001-feat-step7-multiblock-viscous-plan.md` | 文档 | — |
+| `src/README.md`、`11-16 我建议先对齐的.md`、`docs/plans/2026-11-23-001-feat-step6-multiblock-serial-plan.md`、`docs/archive/plans/2026-11-25-001-feat-step7-multiblock-viscous-plan.md` | 文档 | — |
 
 不动的文件：`src/viscous.py`、`src/solver.py`、`src/boundary.py`、`src/cases.py`（只调用它们的换算）、`src/compare.py`。
 
@@ -539,7 +541,7 @@ sequenceDiagram
 - 修改 `src/README.md`
 - 修改 `11-16 我建议先对齐的.md`
 - 修改 `docs/plans/2026-11-23-001-feat-step6-multiblock-serial-plan.md`
-- 修改 `docs/plans/2026-11-25-001-feat-step7-multiblock-viscous-plan.md`
+- 修改 `docs/archive/plans/2026-11-25-001-feat-step7-multiblock-viscous-plan.md`
 
 **Approach:**
 - README 的输出一节：检查点存什么（原始变量 ρ、u、v、w、T，每块一个数组 `b{块号}`，形状 (5, nk, nj, ni)，轴的顺序），`_meta` 的字段表，续算的用法和例子，只核对网格的规则，旧检查点的提示，带特殊边界脚本时不保证阈值内一致。选项表加 `--restart`。

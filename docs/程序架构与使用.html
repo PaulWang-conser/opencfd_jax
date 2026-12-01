@@ -109,6 +109,7 @@
       <li>随时间变的边界函数、源项函数：以后加在 <code>info.t</code> 上。多块网格暂不收源项函数。</li>
       <li>边界函数改接口面旁边的鬼胞：权限固定不开放。</li>
       <li><code>WENO7-SYMBO</code> 配 CGNS 网格：既有的未完成项，单块多块一样跑不了。</li>
+      <li>和原码的一处不同：WENO7 的负通量在壁面、远场附近用了正确的模板，带内 3 个面上和原码的结果不一样（原码那里多出一份汇）。</li>
     </ul>
   </div>
 </div>
@@ -457,9 +458,10 @@ def build_special_boundary(case):
 └─ opencfd_jax\                     <i>git 仓库</i>
    ├─ oj.py                         <i>库入口：import oj</i>
    ├─ pyproject.toml                <i>打包配置，发行名 openjaxYUM</i>
-   ├─ src\                          <i>求解器本体，27 个文件，约 9400 行</i>
-   │  ├─ README.md                  <i>主文档：流程、格式、边界、多块、库，共 12 章</i>
+   ├─ src\                          <i>求解器本体</i>
+   │  ├─ README.md                  <i>主文档：流程、格式、边界、多块、库</i>
    │  ├─ input.json                 <i>标准配置样例</i>
+   │  ├─ utils\                     <i>不在求解链上的工具：Sod 精确解、对拍脚本</i>
    │  └─ special_boundaries\        <i>特殊边界脚本只能放这里</i>
    ├─ Grid\                         <i>网格工具</i>
    │  ├─ split_cgns.py              <i>把单块网格切开，生成多块和旁记</i>
@@ -474,11 +476,16 @@ def build_special_boundary(case):
    │  ├─ cases\*.json               <i>各种算例的配置样例</i>
    │  └─ compare_*.py               <i>和原码对拍的脚本</i>
    ├─ docs\
-   │  ├─ plans\                     <i>每一步的计划、决定和实施记录</i>
+   │  ├─ plans\                     <i>还在进行的计划：多块串行、补尾巴、库接口、多块放开</i>
+   │  ├─ archive\                   <i>不再维护的文档和已验收步骤的计划，README.md 是索引</i>
+   │  ├─ 程序架构与使用.html          <i>这份手册</i>
    │  └─ boundary_scheme_notes.md   <i>边界带公式的原码核对笔记</i>
+   ├─ examples\
+   │  └─ ETDNS\                     <i>归档的算例：Maeder M3 时间发展边界层，README 写了停在哪</i>
+   ├─ refs\                         <i>参考文献的 PDF，不入库</i>
    ├─ tests\                        <i>早期测试，只在本地，不入库</i>
-   └─ outputest\                    <i>运行产物</i></div>
-<p>想找"某一步在哪个文件里做"，看 <code>src/README.md</code> 第 10 章"文件导航"；想知道某个功能当初为什么这么做，看 <code>docs/plans/</code> 里对应日期的计划文档。</p>
+   └─ outputest\                    <i>检查点转 Tecplot 的两个脚本</i></div>
+<p>想找"某一步在哪个文件里做"，看 <code>src/README.md</code> 第 10 章"文件导航"；想知道某个功能当初为什么这么做，看 <code>docs/plans/</code>（还在进行的）或 <code>docs/archive/plans/</code>（已验收的）里对应日期的计划文档。</p>
 </section>
 
 <section id="flow">
@@ -609,12 +616,12 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 
 <section id="modules">
 <h2>11 模块地图</h2>
-<p><code>src/</code> 下 27 个文件，按职责分层。行数用来看重头在哪。</p>
+<p><code>src/</code> 下的模块按职责分层如下（不含两份 <code>__init__.py</code>）。行数用来看重头在哪。</p>
 
 <h3>入口与配置</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>main.py</code></td><td>507</td><td>正式入口。<code>main</code> 解析参数、分发出错；<code>run</code> 判路径；单块的 <code>start</code>（准备）和 <code>advance</code>（推进）；<code>build_rhs</code> 把准备、无粘、粘性、源项组装成一个函数。</td></tr>
+<tr><td><code>main.py</code></td><td>536</td><td>正式入口。<code>main</code> 解析参数、分发出错；<code>run</code> 判路径；单块的 <code>start</code>（准备）和 <code>advance</code>（推进）；<code>build_rhs</code> 把准备、无粘、粘性、源项组装成一个函数。</td></tr>
 <tr><td><code>library.py</code></td><td>173</td><td>库接口 <code>load</code>、<code>run</code>、<code>steps</code>；精度按算例设、用完就还。</td></tr>
 <tr><td><code>runtime_config.py</code></td><td>600</td><td>读 <code>input.json</code> 或配置字典、校验、和命令行合并、推导输出前缀；报错时写清出处。</td></tr>
 <tr><td><code>init.py</code></td><td>149</td><td>单块的初始状态组装 <code>prepare</code>；特殊边界脚本的加载。</td></tr>
@@ -629,13 +636,14 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <tr><td><code>mesh.py</code>、<code>mesh_data.py</code></td><td>296、405</td><td>曲线坐标的度量，即雅可比；单块网格和六面边界的只读描述 <code>BlockMesh</code>。</td></tr>
 <tr><td><code>fields.py</code>、<code>axes.py</code></td><td>51、80</td><td>数组布局和 <code>Grid</code>；i、j、k 方向的命名与尺寸工具。</td></tr>
 <tr><td><code>inflow.py</code></td><td>78</td><td>读 OCFD 1D 入口剖面文件。</td></tr>
-<tr><td><code>plate.py</code>、<code>channel.py</code>、<code>blasius.py</code>、<code>exact_riemann.py</code></td><td>36–134</td><td>内置算例的专用边界与基准：平板、槽道、Blasius 相似解、Sod 精确解。</td></tr>
+<tr><td><code>plate.py</code>、<code>channel.py</code></td><td>36–96</td><td>内置算例的专用边界：平板。<code>channel.py</code> 是内部的槽道壁面库，不是命令行算例。</td></tr>
+<tr><td><code>utils/exact_riemann.py</code>、<code>utils/compare.py</code></td><td>134–456</td><td>不在求解链上的验证工具：Sod 精确解、和原码 dump 的对拍脚本。</td></tr>
 </table>
 
 <h3>数值</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>schemes.py</code></td><td>720</td><td>Steger–Warming 通量分裂；七种界面重构格式；边界带上的单侧与降阶通量公式。格式登记在 <code>SOLVE_SCHEMES</code>。</td></tr>
+<tr><td><code>schemes.py</code></td><td>720</td><td>Steger–Warming 通量分裂；七种界面重构格式；边界带上的单侧与降阶通量公式。格式登记在 <code>SOLVE_SCHEMES</code>。WENO7 的负通量在壁面、远场附近用 M 型模板，这一处不跟原码（原码调错了宏，见 <code>docs/boundary_scheme_notes.md</code> 末尾）。</td></tr>
 <tr><td><code>solver.py</code></td><td>354</td><td>无粘右端项 <code>inviscid_rhs</code>；SSP-RK3 组合；对流 CFL 数。</td></tr>
 <tr><td><code>viscous.py</code></td><td>381</td><td>CD6 / CD8 导数、粘性应力和能量通量、通量散度；粘性通量 <code>Ev</code> 的鬼胞规则。</td></tr>
 <tr><td><code>boundary.py</code></td><td>1019</td><td>统一边界层：鬼胞填充、壁面镜像、<code>Ev</code> 规则；边界执行器 <code>BoundaryExecution</code>；给边界函数的 <code>MeshInfo</code>。</td></tr>
@@ -650,9 +658,9 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <h3>输出与对比</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>io.py</code></td><td>342</td><td>检查点的读写；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
+<tr><td><code>io.py</code></td><td>327</td><td>检查点的读写；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
 <tr><td><code>ana.py</code></td><td>24</td><td>每个显示步的一行诊断。</td></tr>
-<tr><td><code>compare.py</code>、<code>infile.py</code></td><td>438、94</td><td>和原码对拍：读原码的 dump 文本和 in 文件，逐场比较。</td></tr>
+<tr><td><code>infile.py</code></td><td>94</td><td>读原码的 in 文件，内置算例和测试用。</td></tr>
 </table>
 </section>
 
@@ -779,7 +787,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <h3>文档在哪</h3>
 <ul>
   <li><code>src/README.md</code>：主文档，12 章，流程、格式、边界、多块、库、和原码对拍、文件导航。</li>
-  <li><code>docs/plans/</code>：每一步的计划文档。里面有目标、定下的决定、验收例子和实施记录。想知道"为什么这么设计"，先看这里。</li>
+<li><code>docs/plans/</code>：还在进行的计划文档，里面有目标、定下的决定、验收例子和实施记录；已验收步骤的计划在 <code>docs/archive/plans/</code>。想知道"为什么这么设计"，先看这两处。</li>
   <li><code>docs/boundary_scheme_notes.md</code>：边界带公式的原码核对笔记。</li>
   <li><code>Grid/CGNS多块网格说明.md</code>：CGNS 格式要点，和程序对多块网格的检查。</li>
   <li><code>AGENTS.md</code>（工作区根目录）：工作规则。有分叉先对齐；送审前先问；sol 的结论先给 jisen 看；测试先单模块、最后在 GPU 上跑一遍全量。</li>
@@ -789,7 +797,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <section id="status">
 <h2>16 现状、限制与遗留</h2>
 <h3>现状</h3>
-<p>分支 <code>feat/step2-boundary</code> 上最近三次提交：<code>ed70285</code>（跨块周期接缝全局拒绝、<code>oj.load</code> 接受配置字典、五块网格上的两条边界函数验收；sol 第 5 轮审查后修复），其后的一次（程序输出改英文，sol 复审的三条文档建议也在里面），再后的一次（库的 <code>source=</code>：脚本可以给源项，单块；sol 第 6 轮咨询、第 7 轮审查后修复）。没有推送。每批改动的全量结果记在 <code>docs/plans/2026-11-28-001-multiblock-openup-plan.md</code> 的文末：最近一批（库的 <code>source=</code>）GPU 926 passed、3 skipped、1 xfailed。</p>
+<p>分支 <code>feat/step2-boundary</code> 上最近几次提交：<code>ed70285</code>（跨块周期接缝全局拒绝、<code>oj.load</code> 接受配置字典、五块网格上的两条边界函数验收；sol 第 5 轮审查后修复），其后的一次（程序输出改英文，sol 复审的三条文档建议也在里面），再后的一次（库的 <code>source=</code>：脚本可以给源项，单块；sol 第 6 轮咨询、第 7 轮审查后修复），再后的一次 <code>879c421</code>（WENO7 的负通量在边界带改用 M 宏，连带删了拿改前 JAX 快照当参考的 4 个护栏；那一批 GPU 全量 956 passed，挂的只有删掉的 4 个）。没有推送。每批改动的全量结果记在 <code>docs/plans/2026-11-28-001-multiblock-openup-plan.md</code> 的文末：最近一批（库的 <code>source=</code>）GPU 926 passed、3 skipped、1 xfailed。</p>
 
 <h3>多块的验收覆盖到哪</h3>
 <table>

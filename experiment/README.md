@@ -123,7 +123,7 @@ python opencfd_jax\experiment\compare_ocfd_jax.py
    **必须显式重新生成 baseline** 并在提交说明里写明"基准因修复 x 而更新"，而不是
    悄悄放宽阈值。
 4. **不重跑** `channel_case_iiA/main_128x129x96` 的 20000 步原版长跑（那是原版程序
-   的外部参考，第 0 步不碰）；JAX 与原版的逐点对拍属于 `src/compare.py` 的职责，
+   的外部参考，第 0 步不碰）；JAX 与原版的逐点对拍属于 `src/utils/compare.py` 的职责，
    与本目录的"自身回归"分开。
 
 ## 第 1 步验收：单块网格与边界描述
@@ -274,28 +274,28 @@ CGNS `BCFarfield` 的 `BCDataSet` 来流参数、多块连接与翻转/轴交换
 
 ```text
 experiment/
-  step0_cases.py          用例清单（argv 与 JSON 配置入口）
-  run_step0.py            批量跑 + sha256/统计 + manifest.json + STEP0.md
-  check_step0.py          逐点比对 + check_report.json + PASS/FAIL 退出码
-  test_step1_mesh.py      第 1 步单块网格/边界描述验收测试
-  test_step2_boundary.py  第 2 步统一边界/执行配置验收测试
-  test_step3_config.py    第 3 步 input.json 合并/前缀/等价验收测试
-  test_step3_5_axes.py    第 3.5 步计算方向命名/兼容迁移验收测试
-  test_step4_cgns_reader.py  第 4 步 CGNS reader 验收测试
-  test_step4_cgns_adapter.py 第 4 步 CGNS -> BlockMesh 适配/度量测试
-  test_step4_cgns_run.py     第 4 步 CGNS 与内置 Poiseuille 一步 NPZ 对齐
-  test_step4n_farfield.py    第 4.n 步通用远场/单面 BCFarfield/特殊覆盖顺序
-  step6_support.py        第 6 步的测试辅助：验收网格、等价单块参考、阈值与比较
-  test_step6_*.py         第 6 步多块串行的读取、拓扑、装配、交换、运行与验收测试
-  compare_ocfd_jax.py     原码 dump vs JAX 的单步对拍（--dir/--scheme 可换口径）
-  cases/channel_small.in  小网格槽道 in 文件（历史遗留，当前入口不再读取）
-  cases/*.json            七条历史 Step 0 JSON；当前清单只引用 4 条
-  baseline/ocfd_plate/    历史 OCFD plate 参考、转换脚本和报告
-  ocfd/channel_weno7/     原码 WENO7 口径的运行目录 + 对拍_单步.md
-  ocfd/channel_up7/       原码 UP7 口径（逐层排查用，壁面带与 WENO7 共用）
+  run_related.py          按主题分组跑测试：reader / config / library / multiblock / single / all
+  test_*.py               验收测试，每个恰好属于一组（test_run_related.py 盯着）
+  step6_support.py        测试辅助：验收网格、等价单块参考、阈值与比较（第 6 步起，各组共用）
+  step7_support.py        测试辅助：粘性通量的装配与分项
+  step0_cases.py          第 0 步的用例清单（历史；check_step0、run_step0、test_step3_config 还在用）
+  run_step0.py            第 0 步：批量跑 + manifest.json + STEP0.md（历史）
+  check_step0.py          第 0 步：逐点比对（基准已于 2026-11-23 删除，历史）
+  compare_ocfd_jax.py     原码 dump vs JAX 的单步对拍（2026-11-17 找 WENO7 epsilon 的 bug 用）
+  compare_outlet_ghost.py、compare_supersonic_bl_stations.py   出口鬼层、超声速层流的对照，只读下面两个归档数据目录
+  stretch_cgns_y.py       CGNS 的 y 向指数拉伸（testcgnstest_ystr.cgns 的来源）
+  cases/                  配置样例：plate_cgns_step49.json、channel_small.in、第 0 步的 4 条 JSON 在用，其余是手工运行配置
+  step49/                 第 4.9 步的三个对照脚本（compare_rhs / compare_ev / compare_split）、prepare_reference.py、原码诊断补丁、各轮报告
+  baseline/ocfd_plate/    原码 plate 准例的输入、日志、to_npz.py
+  ocfd/channel_weno7/、ocfd/channel_up7/                 原码单步 dump 的解析缓存（各约 100 MB，不入库）
+  e1_outlet_ghost_20261123/、supersonic_bl_reference_20261123/   出口鬼层、超声速层流的对照数据（延期项的证据，入库）
+  step49_clean_{diag,ev,split}_20261119/                 原码的诊断导出，step49/ 的对照脚本读（不入库）
+  step49_eps_scaled_20261122/                            第 4.9 步最终一轮的一步末态
 ```
 
 两个 `ocfd/channel_*` 目录里只保留 `dump/parsed.npz`（各约 100 MB），
 原始文本 dump（各 724 MB）已删除，删掉 npz 会触发重新解析。
 
-`candidate/` 与 `candidate_json/` 是历史临时目录；JAX 基准已删除，`baseline/ocfd_plate/` 的 OCFD 参考保留。
+第 4.9 步的进度和交接记录、第 1 步前的任务书，2026-12-01 挪到了 `docs/archive/experiment/`；
+第 4.9 步没人再读的中间数据挪到了工作区的 `archive/opencfd_jax_experiment_step49_2026-12-01/`
+（仓库外）。第 0 步的候选目录（`candidate*/`）是临时的，随用随删。

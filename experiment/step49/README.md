@@ -14,7 +14,7 @@ make default -j4 DEV_PATH=/usr/local/cuda \
   'OPT_Dev=-dc -I /usr/include/x86_64-linux-gnu/mpich -I /usr/include/mpich -O3'
 ```
 
-这套参数与 Git HEAD 自带的 CUDA 11.6、sm_75、`-G` 设置不同，应记录为编译差异。已有输入、结果与哈希见 `../step49_待闭合事项_2026-11-19.md`。
+这套参数与 Git HEAD 自带的 CUDA 11.6、sm_75、`-G` 设置不同，应记录为编译差异。已有输入、结果与哈希见 `../../docs/archive/experiment/step49_待闭合事项_2026-11-19.md`。
 
 `prepare_reference.py` 从指定 CGNS 坐标生成本例网格、均匀入口初值、`.in` 与输入哈希；输出目录必须不存在，避免覆盖既有结果。默认只生成本次单位来流、固定步长、IBC=124 的参考，不支持将任意 JSON 参数隐式转换。重建的网格与初场文件和原输入 SHA-256 一致；以新 `.in` 从干净 HEAD 运行一步，五个原始量与先前干净 HEAD 输出逐位一致。
 

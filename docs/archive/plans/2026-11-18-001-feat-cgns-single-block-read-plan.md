@@ -10,6 +10,8 @@ execution: code
 
 # Step 4 CGNS 单块读取与最小运行 - Plan
 
+> 归档记录（2026-12-01 搬到这里）：文中的相对路径按原来的位置写（仓库根、`experiment/` 或 `docs/plans/`），索引见 `../README.md`。
+
 > 后续状态（2026-11-18）：Step 4.n 已把 `BCFarfield` 映射到通用 `FARFIELD`；本计划 R7/R8 中的“BCFarfield 不执行”保留为 Step 4 当时的范围记录，不再是当前行为。
 
 ## Goal Capsule
@@ -104,7 +106,7 @@ flowchart TB
 - 二维 zone、`GridLocation=CellCenter`、`Rind`、`PointList`、`Periodic_t`；本步在 reader 拒绝。
 - 子区周期条带、`Transform` 翻转/轴交换的执行支持。
 - `BCInflow*`、`BCFarfield`、`BCWallViscous*`、`BCDataSet` 的求解器实现；其中通用 `FARFIELD` 的均匀 Dirichlet 执行归入 Step 4.n，CGNS `BCFarfield` 的 `BCDataSet` 参数读取仍在本步之后。
-- `input.json` 的 `specificboundary` 入口（只填 `src/special_boundaries/` 下的脚本名）与“常规 halo 填充后叠加 special boundary”的执行顺序；见 `docs/plans/2026-11-18-002-feat-step4n-boundary-execution-plan.md`。
+- `input.json` 的 `specificboundary` 入口（只填 `src/special_boundaries/` 下的脚本名）与“常规 halo 填充后叠加 special boundary”的执行顺序；见 `docs/archive/plans/2026-11-18-002-feat-step4n-boundary-execution-plan.md`。
 - `mesh.scale` / 单位换算、`origin` 平移。旧 OCFD/`.in` 入口和 CFL 自适应已在本步删除，不再作为后续项。
 - ADF 文件读取、真实样例入库、完整 Pointwise BC 表。
 

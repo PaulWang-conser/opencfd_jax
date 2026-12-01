@@ -7,6 +7,8 @@ artifact_readiness: implementation-ready
 product_contract_source: ce-brainstorm
 execution: code
 ---
+> 归档记录（2026-12-01 搬到这里）：文中的相对路径按原来的位置写（仓库根、`experiment/` 或 `docs/plans/`），索引见 `../README.md`。
+
 
 ## Goal Capsule
 

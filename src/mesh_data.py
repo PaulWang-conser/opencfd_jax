@@ -1,6 +1,6 @@
 """单块网格与边界描述（第 1 步）。
 
-过渡期约定（见 ``docs/plans/2026-11-17-step1-mesh-boundary-requirements.md``）：
+过渡期约定（见 ``docs/archive/plans/2026-11-17-step1-mesh-boundary-requirements.md``）：
 现有算例字典仍是唯一可变来源；本模块只在消费者入口由 ``from_case()`` 即时
 构造一个只读快照，不与旧键并列保存。第 2 步起，``boundary.build_execution``
 会把这份描述与 case 回调收敛成唯一一份执行配置，``main.py`` / ``compare.py``
@@ -171,7 +171,7 @@ def _face(side, kind, executor, dif_bound, dif_axis_map, detail="",
 
 
 def _thermal_for_tw(tw):
-    """槽道壁的热条件：Tw>0 等温，Tw<=0 绝热（与 channel._wall_layer 一致）。"""
+    """槽道壁的热条件：Tw>0 等温，Tw<=0 绝热（与 boundary._wall_layer 一致）。"""
     return "isothermal" if float(tw) > 0.0 else "adiabatic"
 
 

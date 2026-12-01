@@ -9,7 +9,7 @@
 
 - y 向拉伸的 plate 源网格（100×40×40）和它的合成小块（15×7×7），都放上第六步的验收
   初场：带 ``faces`` 的正式路径（CD8）、``fill_state_halos`` 为真的旧接口（CD6）、只给
-  逐轴 ``bcs`` 的旧路径、``src/compare.py`` 那种省略 ``dif_bound`` 和
+  逐轴 ``bcs`` 的旧路径、``src/utils/compare.py`` 那种省略 ``dif_bound`` 和
   ``boundary_execution`` 的调用；
 - 只在小块上：只有部分方向、带 ``zero_state_ghosts``、只算一个方向且 ``bcs`` 全是出口；
 - 解析给出的非均匀立方体，直角度量（``metrics=None``）：CD6 与 CD8、``fill_state_halos``
@@ -133,7 +133,7 @@ def cases() -> dict:
             farfield=execution.farfield, faces=execution.faces, fill_state_halos=True))
         out[f"{name}_compare_cd8"] = (item.prepared, dict(
             base, order=8, farfield=execution.farfield, faces=execution.faces,
-            fill_state_halos=False))              # src/compare.py 的写法：不给边界带
+            fill_state_halos=False))              # src/utils/compare.py 的写法：不给边界带
         out[f"{name}_bcs_fill_cd6"] = (item.start, dict(base, order=6, fill_state_halos=True))
 
     small = _states()["small"]

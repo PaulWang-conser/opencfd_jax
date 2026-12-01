@@ -1022,8 +1022,3 @@ def build_block_execution(grid, faces, inflow, farfield, phys) -> BoundaryExecut
     return BoundaryExecution("generic", bcs, None, faces, grid=grid,
                              farfield=farfield, band=dif_bound_from_faces(faces),
                              inflow=inflow, phys=phys)
-
-
-def kinds_for(bcs):
-    """把轴级 bcs 展开成六侧语义序列（i-,i+,j-,j+,k-,k+）。"""
-    return (bcs[0], bcs[0], bcs[1], bcs[1], bcs[2], bcs[2])

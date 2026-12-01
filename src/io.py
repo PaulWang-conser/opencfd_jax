@@ -325,28 +325,3 @@ def load_npz(path) -> tuple[dict, dict | None]:
         else:
             fields[k] = data[k]
     return fields, meta
-
-
-def read_ocfd_dat(path, shape: tuple[int, int, int], n_fields: int,
-                  dtype=np.float64, offset: int = 0):
-    """读原版 OCFD dat 文件（MPI 并行写格式）为全场数组列表。
-
-    布局：逐场、逐 z 层，每层 = 2 个 int 头 + nx*ny 个 dtype（x 最快）。
-    shape 为全局 (nx, ny, nz)。返回 [n_fields 个 (nz, ny, nx) numpy 数组]。
-    注意：2 int 头的确切含义（层尺寸/哨兵）待首个基准文件核对后补充断言；
-    层头大小 8 字节由 OCFD_Comput_Jacobian3d.cu:127 的 offset 步进公式
-    (2*sizeof(int) + NX*NY*sizeof(REAL))*NZ 得出。
-    """
-    nx, ny, nz = shape
-    data_bytes = nx * ny * np.dtype(dtype).itemsize
-    arrays = []
-    with open(path, "rb") as fh:
-        fh.seek(offset)
-        for _ in range(n_fields):
-            field = np.empty((nz, ny, nx), dtype=dtype)
-            for k in range(nz):
-                fh.seek(8, 1)                          # 跳过层头（2 int）
-                layer = np.fromfile(fh, dtype=dtype, count=nx * ny)
-                field[k] = layer.reshape(ny, nx)
-            arrays.append(field)
-    return arrays

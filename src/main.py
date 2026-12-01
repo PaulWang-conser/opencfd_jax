@@ -23,7 +23,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from . import boundary, config, init, io, multiblock, runtime_config
-from .ana import check_nan, diagnostic_line
+from .ana import diagnostic_line
 from .cases import apply_forcing
 from .errors import RuntimeExecutionError, SetupError
 from .mesh_data import from_case

@@ -500,8 +500,8 @@ def _build_plate(args, params, nk):
     # 平板层流边界层（JAX 自身正确性验证）：均匀来流（入口=顶面=远场），
     # 底板无滑移等温壁，x 上侧零梯度，z 周期。边界层从入口（前缘）自然发展。
     # 无量纲口径：ρ∞=T∞=U∞=1 ⇒ μ(T=1)=1/Re（与 Ref_T 无关）、ν=1/Re、
-    # Re_x = x·Re、M∞ = U∞/sqrt(γ R T) = Ama。验收基准是 blasius.py。
-    from . import blasius, channel, inflow, plate
+    # Re_x = x·Re、M∞ = U∞/sqrt(γ R T) = Ama。
+    from . import channel, inflow, plate
     if getattr(args, "mesh_format", "builtin") == "cgns":
         raise ValueError("case plate uses the built-in mesh; to run with a CGNS mesh use case "
                          "external_flow")

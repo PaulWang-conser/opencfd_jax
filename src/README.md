@@ -1,6 +1,6 @@
 # OpenCFD-JAX 计算流程说明
 
-这套代码用 **JAX + NumPy** 求解五个守恒变量的可压缩流动方程，提供 Sod 激波管、Taylor–Green 涡、Poiseuille 槽道流和平板边界层四个命令行算例。代码包含无粘通量、可选粘性项、物理边界、体积力、三阶 Runge–Kutta 时间推进和 NPZ 存盘（激波选择性滤波已于 2026-11-23 删除）。单块 CGNS/HDF5 结构网格在 `poiseuille` 与 `external_flow` 上接入；多块 CGNS 在 `external_flow` 上以无粘、单进程的方式接入（7.1.2）；`channel` 不再是命令行算例，只保留为内部壁面库。
+这套代码用 **JAX + NumPy** 求解五个守恒变量的可压缩流动方程，提供 Sod 激波管、Taylor–Green 涡、Poiseuille 槽道流、平板边界层和 `external_flow` 五个命令行算例。代码包含无粘通量、可选粘性项、物理边界、体积力、三阶 Runge–Kutta 时间推进和 NPZ 存盘（激波选择性滤波已于 2026-11-23 删除）。单块 CGNS/HDF5 结构网格在 `poiseuille` 与 `external_flow` 上接入；多块 CGNS 在 `external_flow` 上以无粘、单进程的方式接入（7.1.2）；`channel` 不再是命令行算例，只保留为内部壁面库。
 
 阅读时只需要先记住一条主线：
 
@@ -732,7 +732,7 @@ Q**    = 3/4 Qn + 1/4 [Q*  + dt L(Q*)]
 Q(n+1) = 1/3 Qn + 2/3 [Q** + dt L(Q**)]
 ```
 
-`rk3_step_stages()` 还会返回三个 `du`，供 `compare.py` 与原版逐子步对拍；正式运行使用的 `rk3_step()` 只保留推进后的状态。
+`rk3_step_stages()` 还会返回三个 `du`，供 `utils/compare.py` 与原版逐子步对拍；正式运行使用的 `rk3_step()` 只保留推进后的状态。
 
 ### 4.3 每个 RK 子步的右端项组装顺序
 
@@ -899,7 +899,7 @@ du = -(F_right - F_left) / h
 
 文件：`mesh_data.py`。
 
-`main.py`（`build_rhs` / `run`）和 `compare.py`（`cmd_jax_run`）在消费入口由
+`main.py`（`build_rhs` / `run`）和 `utils/compare.py`（`cmd_jax_run`）在消费入口由
 `from_case(case)` 即时构造只读快照 `BlockMesh`，而不是另外保存一份配置。描述包含：
 
 * `grid`、`dxs`、`axes`、`bcs`：直接复用算例字典里的对象/值；
@@ -910,7 +910,7 @@ du = -(F_right - F_left) / h
 * `metrics`、`coords`：只有算例真的提供时才引用；没有就保持 `None`，不伪造。
 
 描述现在由 `boundary.build_execution` 转成唯一一份 `BoundaryExecution`，`main.py`
-和 `compare.py` 都用它决定轴级 `bcs` 与 case 回调；描述不写回算例字典，避免出现
+和 `utils/compare.py` 都用它决定轴级 `bcs` 与 case 回调；描述不写回算例字典，避免出现
 两份可独立修改的状态。构造必须发生在创建 JIT 闭包之前；之后修改 `case` 不会回溯
 已经建立的闭包。
 
@@ -933,7 +933,7 @@ SIDS 字面是"全部外推"，与此不同；零梯度出流用 `outflow` 加 `
 `BCWallViscous*` 和其他 `BCInflow*` 类型不在执行子集内。CGNS 不解析 `BCDataSet`。
 配 CGNS 网格的 `external_flow`，入口、远场原始量和壁温由 JSON 的 `boundary` 提供；
 其他算例的默认来流按各自配置确定。真实平板网格的一步三阶段 RHS 与末态已与
-原码对拍签收，范围与待验项见 `experiment/step49_progress_2026-11-19.md`。
+原码对拍签收，范围与待验项见 `docs/archive/experiment/step49_progress_2026-11-19.md`。
 `validate=False` 保留所有原始 `BCType` 供诊断，但仍拒绝
 `CellCenter`、`Rind>0`、`PointList`、`Periodic_t` 和二维 zone。
 
@@ -1135,7 +1135,7 @@ case["bc_apply"] = special.apply
 
 （激波选择性滤波模块已于 2026-11-23 按 jisen 决定整体删除；历史行为见 git 与 OCFD_filtering.cu。）
 
-## 9. 四个命令行算例分别怎样进入主流程
+## 9. 五个命令行算例分别怎样进入主流程
 
 所有算例都由 `cases.py::build_case()` 统一返回 `case` 字典，后续主循环不再区分初值细节。
 `channel` 已从 CLI 算例列表移除；`channel.py` 只作为壁面/初值库保留给 `plate` 和内部测试。
@@ -1144,10 +1144,10 @@ case["bc_apply"] = special.apply
 
 | 算例           | 初值和输入                                 | 求解方向与边界                  | 额外处理               | 验证辅助                              |
 | ------------ | ------------------------------------- | ------------------------ | ------------------ | --------------------------------- |
-| `sod`        | `make_initial_sod()` 生成左右常数态激波管       | x；x 出流，y/z 周期            | 默认无粘                    | `exact_riemann.py` 提供 Riemann 精确解 |
+| `sod`        | `make_initial_sod()` 生成左右常数态激波管       | x；x 出流，y/z 周期            | 默认无粘                    | `utils/exact_riemann.py` 提供 Riemann 精确解 |
 | `tg`         | `make_initial_tg()` 生成周期正余弦速度场        | x/y；周期边界                 | 可叠加粘性              | `tests/test_taylor_green.py`      |
 | `poiseuille` | 内置 `make_initial_poiseuille()`，或 CGNS `Vertex` 坐标 | x/y；x/z 周期，y 双壁          | 始终计算粘性；x 向恒体积力；CGNS 带曲线度量 | 稳态层流剖面；Step 4 NPZ 对齐 |
-| `plate`      | 均匀来流，边界层从入口向下游发展                      | x/y；入口 / 出口、下壁 / 顶部、z 周期 | 使用平板专用边界和鬼层口径      | `blasius.py` 提供相似解和 Cf 基准         |
+| `plate`      | 均匀来流，边界层从入口向下游发展                      | x/y；入口 / 出口、下壁 / 顶部、z 周期 | 使用平板专用边界和鬼层口径      | 第 4.9 步与原码的逐步对拍（`docs/archive/experiment/`） |
 | `external_flow` | 读 CGNS 网格：初场是均匀的自由来流 | 由文件里的边条决定；单块和多块 | 壁面等温；自由来流、入口剖面和壁温由 JSON 给；多块要给参考尺度 | 第六步、第七步的验收；多块对整块 |
 
 ### 9.1 CGNS 单块网格路径
@@ -1216,17 +1216,7 @@ Ref_T=288.15 Pr=0.7`；`ref_t` 没给时取 288.15 K，并像单块一样给出�
 `mesh.read_ocfd_mesh/read_ocfd_field`、`channel.py` 只保留为内部库和旧测试依赖，
 不再有正式入口。
 
-### 9.2 平板与 Blasius 基准
-
-`blasius.py` 不参与主求解循环。它通过打靶、二分壁面二阶导数和定步长 RK4 求解 Blasius 方程，提供：
-
-
-
-* 任意相似变量 `eta` 上的插值；
-
-* 平板速度剖面 `u/v`；
-
-* 壁面摩擦系数 `Cf = 0.664/sqrt(Re_x)`。
+### 9.2 平板
 
 平板算例命令示例：
 
@@ -1254,7 +1244,7 @@ python -m opencfd_jax.src.main --case plate `
 | `library.py` | 库接口：`load`、`run`、`steps`，边界函数拿到的网格信息（1.5） |
 | `init.py`           | 初始化编排：解析配置、精度、网格、数组、初场和边界组装 |
 | `runtime_config.py`| `input.json` 读取 / 校验 / 合并 / 输出前缀（第 3 步） |
-| `cases.py`         | 四个命令行算例的网格、物性、初值、边界与通用体积力            |
+| `cases.py`         | 五个命令行算例的网格、物性、初值、边界与通用体积力            |
 | `fields.py`        | 守恒量数组布局、`Grid`、canonical 边界入口重新导出          |
 | `axes.py`          | 计算 i/j/k 词表、尺寸和六侧标签工具                  |
 | `boundary.py`      | 通用鬼胞填充、壁面镜像、Ev 与统一边界执行配置       |
@@ -1270,16 +1260,17 @@ python -m opencfd_jax.src.main --case plate `
 | `mesh_data.py`     | 单块网格与六侧边界的只读描述（第 1 步）             |
 | `infile.py`        | 原码 in 文件键值解析（内部库；无正式入口）              |
 | `ana.py`           | 平均总能量、NaN 检查和诊断行                  |
-| `io.py`            | NPZ 读写和通用原码 dat 读取                |
-| `compare.py`       | 原版 dump 转 NPZ、JAX 对照跑、逐场误差报告      |
-| `exact_riemann.py` | Sod 的 Riemann 精确解，仅用于验证           |
-| `blasius.py`       | 平板 Blasius 相似解，仅用于验证              |
+| `io.py`            | NPZ 检查点读写、续算核对、原始量与守恒量的换算 |
+| `utils/compare.py` | 原版 dump 转 NPZ、JAX 对照跑、逐场误差报告（第 11 节；只有 `tests/test_compare_chain.py` 在用） |
+| `utils/exact_riemann.py` | Sod 的 Riemann 精确解，仅用于验证           |
+| `errors.py`        | `SetupError`、`RuntimeExecutionError`：配置/初始化错误和运行期错误 |
 | `config.py`        | JAX FP64/FP32 开关                  |
-| `__init__.py`      | 包级说明和核心模块导出                       |
+| `__init__.py`      | 包级说明和核心模块导出；`utils/__init__.py` 只是包说明 |
 
 打包和库的入口在仓库根目录，不在 `src/` 里：`pyproject.toml`（发行名 `openjaxyum`）和 `oj.py`（只转出 `load`、`run`、`steps` 三个名字）。
 
-网格工具在 `Grid/` 下，不在 `src/` 里：
+网格工具在 `Grid/` 下，不在 `src/` 里：`split_cgns.py`（把单块切成多块）、`assemble_single.py`（拼回整块）、`override_cgns_bc.py`（改边条）、`make_cgns_fixture.py`（合成测试网格）、`download_cgns_samples.py`（下载 CGNS 官方样例）。
+`utils/` 里是不在求解链上的工具，求解器本体不依赖它。
 
 
 
@@ -1287,7 +1278,7 @@ python -m opencfd_jax.src.main --case plate `
 
 ## 11. 与原版 OpenCFD 逐点对拍
 
-文件：`compare.py`。对拍链与正式运行分开，便于定位误差出现在哪个 RK 子步、哪个守恒分量。
+文件：`utils/compare.py`。对拍链与正式运行分开，便于定位误差出现在哪个 RK 子步、哪个守恒分量。
 
 
 
@@ -1306,17 +1297,19 @@ JAX NPZ（逐子步 du、逐整步 cons）
 
 
 ```
-python -m opencfd_jax.src.compare dat2npz path/to/original-dump --out dump-npz
+python -m opencfd_jax.src.utils.compare dat2npz path/to/original-dump --out dump-npz
 
-python -m opencfd_jax.src.compare jax-run `
+python -m opencfd_jax.src.utils.compare jax-run `
   --case sod --ni 128 --nj 4 --nk 4 `
   --steps 3 --dt 0.001 --scheme UP7 `
   --ref-dir dump-npz --out dump-jax
 
-python -m opencfd_jax.src.compare diff dump-npz dump-jax
+python -m opencfd_jax.src.utils.compare diff dump-npz dump-jax
 ```
 
 对拍工具的 `jax-run` 始终计算无粘和粘性项，以对应原版 `du_comput`；其 `--viscous` 参数只为兼容旧命令保留。逐点验证使用 FP64，并以最大误差小于 `1e-12` 为通过标准。
+
+这条链是第 0 步七例基准时代的工具，七例基准已于 2026-11-23 下线，现在只有 `tests/test_compare_chain.py` 拿它自检。和原码的正式对拍记录在 `docs/archive/experiment/`（第 4.9 步，2026-11-22 收口）。
 
 
 
@@ -1332,7 +1325,7 @@ python -m opencfd_jax.src.compare diff dump-npz dump-jax
 
 3. **输出不含鬼胞**：内存数组每方向多 8 层，NPZ 只有物理内区。
 
-4. **空间数组的计算轴顺序是 `(k,j,i)`**：计算方向按 `(i,j,k)` 排列，代码通过 `spatial_array_axis()` 映射；命令行/接口的旧 `x/y/z` 标签依次对应计算 `i/j/k`。
+4. **空间数组的计算轴顺序是 `(k,j,i)`**：计算方向按 `(i,j,k)` 排列，代码通过 `fields.array_axis()` 映射；命令行/接口的旧 `x/y/z` 标签依次对应计算 `i/j/k`。
 
 5. **无粘和粘性是两条独立空间离散链**：前者走 “通量分裂 → 界面重构 → 通量差分”，后者走 “梯度 → 应力 / 热流通量 → 再求导”。
 
@@ -1340,6 +1333,6 @@ python -m opencfd_jax.src.compare diff dump-npz dump-jax
 
 7. **Poiseuille 的曲线度量是可选的**：内置网格走直角假设（`Ajac=1`）；给 `--mesh` 才读取 CGNS 并计算曲线度量。
 
-8. **验证模块不参与正式求解**：`exact_riemann.py`、`blasius.py`、`compare.py` 都是基准或对拍工具。
+8. **验证模块不参与正式求解**：`utils/exact_riemann.py`、`utils/compare.py` 是基准或对拍工具。
 
 9. **多块的参考尺度不是块的尺寸**：`flux_scale` 取等价单块的全局顶点数来算，多块文件自己不携带这个数，所以要显式给（7.1.2）。

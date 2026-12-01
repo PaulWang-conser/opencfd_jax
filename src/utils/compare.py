@@ -1,12 +1,12 @@
 """对拍工具：原版 dump 文本解析 + JAX 对照跑 + 逐场误差报告。
 
 子命令：
-  compare.py dat2npz <原版dump目录> [--out dump-npz]
+  python -m opencfd_jax.src.utils.compare dat2npz <原版dump目录> [--out dump-npz]
       原版 dump（patches/main_dump.c 的 %.17e 文本）→ npz（统一对拍格式）。
-  compare.py jax-run --case sod --ni 128 --steps 3 --dt 0.001 [--fp64] [--out dump-jax]
+  python -m opencfd_jax.src.utils.compare jax-run --case sod --ni 128 --steps 3 --dt 0.001 [--fp64] [--out dump-jax]
       JAX 侧对照跑：读原版 step0 守恒量作初值，跑同 dt 步数，逐 RK 子步存 du、
       每整步存 cons（npz）。
-  compare.py diff <原版npz目录> <jax npz目录>
+  python -m opencfd_jax.src.utils.compare diff <原版npz目录> <jax npz目录>
       逐场逐步误差报告（RMS/max + 最大误差位置）。
 
 判定标准（方案 9 节）：FP64 下 du/cons 逐点 < 1e-12（运算顺序不同的
@@ -37,8 +37,8 @@ from pathlib import Path
 
 import numpy as np
 
-from . import boundary
-from .mesh_data import from_case
+from .. import boundary
+from ..mesh_data import from_case
 
 # 原版 dump 的守恒量标签，顺序 = pf 的第 0..4 分量
 CONS_TAGS = ("rho", "rhou", "rhov", "rhow", "rhoE")
@@ -152,14 +152,14 @@ def cmd_dat2npz(args):
 
 def cmd_jax_run(args):
     """从原版 step0 初值出发执行 JAX 对拍，并逐 RK 子步保存 du、逐步保存守恒量。"""
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from . import config
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from .. import config
     config.enable_x64()
     import jax
     import jax.numpy as jnp
-    from .cases import apply_forcing, build_case
-    from .solver import inviscid_rhs, rk3_step_stages
-    from .viscous import viscous_rhs
+    from ..cases import apply_forcing, build_case
+    from ..solver import inviscid_rhs, rk3_step_stages
+    from ..viscous import viscous_rhs
 
     args_case = argparse.Namespace(case=args.case, ni=args.ni, nj=args.nj,
                                    Re=args.Re, Ama=args.Ama,
@@ -193,7 +193,7 @@ def cmd_jax_run(args):
         path = os.path.join(args.ref_dir, f"cons_{tag}_step000000.npz")
         if not os.path.exists(path):
             raise FileNotFoundError(
-                f"missing reference init: {path} (run compare.py dat2npz first)")
+                f"missing reference init: {path} (run python -m opencfd_jax.src.utils.compare dat2npz first)")
         arr = np.load(path)["field"]
         if arr.shape != (grid.nk, grid.nj, grid.ni):
             raise ValueError(

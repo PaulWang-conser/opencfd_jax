@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 import jax.numpy as jnp
 import numpy as np
 
-from . import config, init, io, main, mesh_cgns, multiblock, runtime_config
+from . import config, init, io, main, multiblock, runtime_config
 from .boundary import MeshInfo
 from .errors import SetupError
 

@@ -10,6 +10,10 @@ execution: code
 
 # Step 3.6 运行入口与初始化整理 - Plan
 
+> 归档记录（2026-12-01 搬到这里）：文中的相对路径按原来的位置写（仓库根、`experiment/` 或 `docs/plans/`），索引见 `../README.md`。
+
+> 归档记录（2026-12-01 搬到这里）：文中的相对路径按原来的位置写（仓库根、`experiment/` 或 `docs/plans/`），索引见 `../README.md`。
+
 ## Goal Capsule
 
 把一次运行的初始化集中到 `src/init.py`，把正式入口和主循环集中到 `src/main.py`，删除 `src/run.py`。在接入 CGNS 前完成一次职责整理，不改变网格维数来源、边界公式、初始场、时间推进、滤波节奏或 NPZ 输出内容。

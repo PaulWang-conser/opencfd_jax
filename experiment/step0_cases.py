@@ -69,7 +69,7 @@ CASES = [
                  "--kstep-show", "1", "--kstep-save", "1"],
         "config": "cases/plate_1step.json",
         "json_argv": ["--ni", "64", "--nj", "64", "--nk", "4"],
-        "note": "验收基准仍是 blasius.py；这里只钉住单步 RHS 的实现细节。",
+        "note": "这里只钉住单步 RHS 的实现细节。",
     },
 ]
 

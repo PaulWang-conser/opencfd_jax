@@ -25,8 +25,8 @@ from typing import Iterable, Mapping
 
 import numpy as np
 
-from .axes import AXIS_NAMES, SIDES, normalize_side, side_axis
-from .boundary import (FARFIELD, INFLOW, LAP, NONREFLECTING, OUTFLOW, PERIODIC,
+from .axes import AXIS_NAMES, SIDES, side_axis
+from .boundary import (FARFIELD, INFLOW, NONREFLECTING, OUTFLOW, PERIODIC,
                        WALL)
 from .fields import Grid
 from .mesh import METRIC_KEYS, compute_metrics_from_coords, pad_coords

@@ -193,7 +193,7 @@ GridConnectivity1to1_t:
   ```
 
   所以 `[1,-2,3]` 表示 j 方向翻转，`[1,2,-3]` 表示 k 方向翻转（`appendix_b` 的周期面就是 `[1,2,-3]`）。
-  读进 JAX 做鬼层交换时，这个矩阵就是**轴映射 + 翻转标志**，和 `多块网格GPU.md` 里
+  读进 JAX 做鬼层交换时，这个矩阵就是**轴映射 + 翻转标志**，和 `docs/archive/多块网格GPU.md` 里
   `FaceBC(kind="interface", neighbor, axes_swap, flip)` 需要的信息一一对应。
 - 节点 data 里的块名常带空格填充（`"Zone   1"`），**匹配前先 `strip()`**。
 

@@ -13,5 +13,5 @@ dependencies = ["jax", "numpy", "h5py"]
 # import opencfd_jax.src 照旧；oj 是一个很薄的入口模块，只有 load、run、steps 三个名字。
 [tool.setuptools]
 package-dir = {"opencfd_jax.src" = "src"}
-packages = ["opencfd_jax.src"]
+packages = ["opencfd_jax.src", "opencfd_jax.src.utils"]
 py-modules = ["oj"]
