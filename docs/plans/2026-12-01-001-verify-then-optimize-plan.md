@@ -37,9 +37,64 @@
 | 新调用一次 `oj.steps` 的第一步 | 18～20 秒（编译），之后 0.86 秒/步（192×180×144 上量的） |
 | 显存峰值 | 没量过。GPU 是 12 GB 的，一个这种规模的算例跑得下；用着 `XLA_PYTHON_CLIENT_PREALLOCATE=false`，不预占 |
 
-## 2. jisen 的想法
+## 2. jisen 的想法（2026-12-01 口述，Yami 记）
 
-（jisen 写。可以只是几句话、几个问题，Yami 来整理。）
+下面十条是 jisen 的原话，只做了排版；每条下面一段"现状"是 Yami 核实的代码事实。实现顺序和每条的步骤
+由 sol 整理（第 9 轮咨询），整理结果记在 2.1。
+
+1. **合并多块和单块计算模块，我不需要在 input.json 中设置多块还是单块**
+   <br>现状：`input.json` 里现在已经不用设——`multiblock.enter` 按 CGNS 文件里的 zone 数判定。但单块和多块
+   是两套实现：`main.start / advance / run` 和 `multiblock.start / advance / run`，各有自己的右端项组装和存盘
+   节奏（`main.py:425`、`multiblock.py:1684`，两处几乎相同的 `kstep_show` / `kstep_save`）。库的 `source=`、
+   `boundary=` 只在单块有。合并之后，下面 7、8、9 这些功能只用实现一次。
+
+2. **删除 weno-symbo，这个后边用不到**
+   <br>现状：SYMBO 不在 `SOLVE_SCHEMES` 里，走 `solver.py` 的另一条分支（带 `weno_tv` 限制器）；配 CGNS 跑不了、
+   多块不支持。散在 `schemes.py`（13 行）、`solver.py`（12）、`multiblock.py`（17）、`main.py`（7）、
+   `runtime_config.py`（2）和十来个测试里（`test_weno7.py`、`test_weno_tv.py` 最多）。
+
+3. **多块+多GPU，首先是要求块按照网格量与交不交换数据为考虑分配GPU，如果GPU可以实现自动分配更好（计算均衡）。
+   当前设备没有多GPU，验证还需要在我离线的Windows电脑上进行，还需要离线安装wsl等，比较麻烦，因此这个尽量放在最后搞。**
+   <br>现状：单进程单卡。移植阶段计划过多 GPU（路线图第 9 步），11-26 定了不做；当时踩的坑记在
+   `docs/archive/多块网格GPU.md` 第八节（`shard_map` 已弃用等）。
+
+4. **优化计算和显存占用，目标显存占用低+计算速度快**
+   <br>现状：没量过分项耗时和显存峰值（第 1 节）。
+
+5. **对FP32的计算进行特别优化，显卡对FP32有特殊的加速，后边计算要针对FP32优化，比如说无量纲方式等**
+   <br>现状：见 4.3。程序现在的参考量是 ρ∞、u∞、T∞ 和 δ*，p∞ = 1/(γM∞²)，M∞ 越大压力的数越小；WENO 的 ε
+   要按通量的尺度换算（第 4.9 步发现并修过）。FP32 下各变量的量级直接决定舍入误差。
+
+6. **V2版本后边支持eular-lagrange 算法，计算带颗粒的。现在程序可以做V0.2版本**
+   <br>版本：现在这一版是 V0.2；颗粒在 V2。
+
+7. **程序内置统计，就跟我上次实践中要求统计平均量与RMS，内置为程序的脚本，在input.json中设置多少步统计一次
+   istride，什么无量纲时间开始统计平均量time_mean，什么时候开始统计RMS，time_rms，平均量和统计量输出到
+   `<算例名称>_static.npz`**
+   <br>统计什么：只要一阶量——ρ、u、v、w、T 各自的平均和脉动的均方根。上次实践里那 28 个累加器
+   （二阶的雷诺应力、法夫相关）太多，不要（jisen 2026-12-01 定）。上次的做法（工作区
+   `计算验证/任务2_JAX统计运行方案_2026-11-16.md`：预热一段、统计一段、每隔几步采一次、留法向剖面）可以参照。
+   <br>现状：`examples/ETDNS/stats.py` 有一份（时间发展的盒子，两段：先取平均，再相对这个平均算 ⟨ρa″b″⟩，
+   也是二阶量居多）。`src/` 里没有统计。
+
+8. **滚动输出plt可视化文件，输出瞬时量，全网格（滚动输出之前说过，就是与保存同步，在保存npz同时输出一个可视化plt文件，
+   然后输出下个npz时，新的plt替换旧的plt）**
+   <br>现状：`outputest/snapshot_to_plt.py` 能把检查点 npz 写成 Tecplot 二进制 `.plt`（多块要先用 `io.assemble`
+   拼回整块），被 `test_step8_format.py` 测着。路线图第 8 步原计划有"滚动 PLT"，11-27 拿掉过。存盘节奏是
+   `output.kstep_save`。
+
+9. **切片保存，在input.json中设置：N_coll time_coll 分别表示多少切片与从什么时候开始切片；stridecoll iblk ib ie
+   jb je kb ke 分别表示多少步保存一次，iblk表示保存哪个块，剩下是i方向序号开始-结束，j方向开始-结束等等**
+   <br>现状：没有。
+
+10. **数字滤波的湍流入口，这个也做为内置模块，单独一个Digitalfilter.py针对inflow，在input.json中选择开关和设置参数，
+    如果关就是剖面入口，如果开就是df**
+    <br>现状：入口是 `boundary.inflow_profile` 指向的剖面文件（常数或 y 剖面），每个子步 Dirichlet 写入。
+    `src/` 里没有随机数。
+
+### 2.1 sol 整理的实现顺序和步骤
+
+（第 9 轮咨询，等 sol 的结论。）
 
 ## 3. 第一阶段：验证
 
