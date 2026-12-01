@@ -37,3 +37,16 @@ Grid/samples/
 /build/
 /dist/
 /*.egg-info/
+
+# examples/ETDNS（已归档）的数据：网格、脚本生成的剖面/强迫项/初始场、检查点、导出文件、日志
+# 都不入库（README 里写了怎么重新生成；wall_normal_A.txt 是画网格用的，入库）
+examples/ETDNS/*.cgns
+examples/ETDNS/*.pw
+examples/ETDNS/*.npz
+examples/ETDNS/*.dat
+examples/ETDNS/output/
+examples/ETDNS/tecplot/
+examples/ETDNS/logs/
+
+# 参考文献的 PDF 不入库
+refs/
