@@ -825,8 +825,14 @@ du = -(F_right - F_left) / h
 * `schemes.py::flux_band_faces()` 根据 `DIF_BOUND` 在指定边界带改用原码单侧 / 降阶面通量公式。
   各格式分别声明原码 P/M 内核的 `(ka1, kb1)` 模板范围；新增格式可使用
   `schemes.make_flux_rhs(face_P, face_M, p_template, m_template, m_boundary="m")`
-  包装并注册到 `SOLVE_SCHEMES`。模板偏移相对各自的 CUDA 内核节点，M 内核
-  若调用 P 边界宏则传 `m_boundary="p"`。超出当前原码边界宏定义的范围会报错。
+  包装并注册到 `SOLVE_SCHEMES`。模板偏移相对各自的 CUDA 内核节点。超出当前原码边界宏
+  定义的范围会报错。
+
+* WENO7 是唯一不跟原码的地方：原码 `OCFD_weno7_M_kernel` 在带内调的是 P 宏
+  `boundp1/boundp2`，负通量的面值偏到右边那个面，离壁第 4 格的负通量差分被抵消，
+  壁面附近通量有梯度时就多出一份汇。2026-12-01 起改用 M 宏（原码 WENO5、WENO7_SYMBO
+  内核的调法），带内 3 个面和原码不再一致；要复现原码这一行为时传 `m_boundary="p"`。
+  `experiment/test_band_faces.py` 用线性通量盯着各格式的带内差分。
 
 * 边界带公式的原码核对笔记已移到 `docs/boundary_scheme_notes.md`。
 

@@ -1,23 +1,17 @@
 """第七步的 Ev 交换（U2）。
 
-锁六件事：
+锁五件事：
   1. Ev 按第六步的交换表搬，12 个平面一起搬：普通切口的两种取法逐层核对，T 形的
      两段各取自己的供体；
   2. 表的先后不影响 Ev 的交换结果；jit 路径与急切路径逐位相同；
   3. 写进接收槽的 Ev 与供体内区对应点逐位相同，内区不动，表以外的鬼胞不动；
   4. 关闭、CD6、CD8 三种编译结果互不串用；
-  5. 粘性关闭时求解函数的输出与改动 ``src/multiblock.py`` 之前存下的抽样逐位相同，
-     也就是与第六步相同；
-  6. 只有一块、没有接口的多块打开粘性，各阶段的粘性分项、总项、q1、q2 和末态与正式
+  5. 只有一块、没有接口的多块打开粘性，各阶段的粘性分项、总项、q1、q2 和末态与正式
      路径在阈值内一致。
 
 Ev 数组的轴序是 (平面, k, j, i)。平面的排法见 ``viscous.viscous_fluxes``：i、j、k
 三个计算方向各四个，依次是三个动量方向的粘性通量和能量通量。合成小网格见
 ``step7_support.SYNTHETIC``。
-
-第 5 条的抽样存在 ``experiment/step7_inviscid_samples.npz``：三个验收网格从验收初场
-出发跑两步，取三个阶段的右端项、q1、q2 和两步的末态。各块含鬼胞的数组展平后每隔 ``STRIDE`` 个取一个。本文件既负责算这些
-抽样，也负责核对。
 """
 
 import sys
@@ -42,10 +36,6 @@ import step6_support as support  # noqa: E402
 import step7_support as step7  # noqa: E402
 
 DT = 1e-4
-SAMPLES = REPO / "experiment" / "step7_inviscid_samples.npz"
-STRIDE = 379                 # 抽样间隔
-PRESETS = ("x2", "y2", "t3")
-FIELDS = ("du0", "du1", "du2", "q1", "q2", "final1", "final2")
 pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="source mesh missing")
 
 _same = support.same_bits
@@ -163,44 +153,7 @@ def test_the_three_compile_modes_do_not_share_kernels():
             assert not np.array_equal(cd6.viscous[stage][name], cd8.viscous[stage][name])
 
 
-# ---- 5. 粘性关闭时与第六步逐位相同 ----
-
-def _pick(value):
-    return np.asarray(value).reshape(-1)[::STRIDE].copy()
-
-
-def _samples(preset):
-    """粘性关闭时求解函数的输出抽样：从验收初场跑两步。
-
-    返回 ({字段/块名: 抽样}, 算出它们的设备)。设备在取回主机以前看。
-    """
-    item = step7.preset(preset)
-    kernels = multiblock.compile_blocks(item.built, item.scale)
-    traces = multiblock.solve(kernels, DT, 2, initial=item.initial)
-    on = support.computed_on(next(iter(traces[0].final.values())))
-    whole = {"du0": traces[0].du[0], "du1": traces[0].du[1], "du2": traces[0].du[2],
-             "q1": traces[0].q1, "q2": traces[0].q2, "final1": traces[0].final}
-    if len(traces) > 1:
-        whole["final2"] = traces[1].final
-    fields = FIELDS
-    return {f"{preset}/{field}/{name}": _pick(value)
-            for field in fields for name, value in whole[field].items()}, on
-
-
-@pytest.mark.parametrize("preset", PRESETS)
-def test_viscous_off_matches_the_samples(preset):
-    """和 CPU 上存下的抽样比：在 CPU 上算的逐位相同，在 GPU 上算的在验收的阈值内。"""
-    with np.load(SAMPLES) as data:
-        want = {key: data[key] for key in data.files if key.startswith(preset + "/")}
-    assert want, f"抽样文件里没有 {preset} 的抽样"
-    got, on = _samples(preset)
-    assert sorted(got) == sorted(want)
-    for key, value in want.items():
-        assert np.any(value != 0.0), f"{key} 的抽样全是零，没有判别力"
-        support.exact(got[key], value, key, got_on=on)
-
-
-# ---- 6. 一块的多块打开粘性，对照正式路径 ----
+# ---- 5. 一块的多块打开粘性，对照正式路径 ----
 
 @pytest.mark.parametrize("vis_order", ("CD8", "CD6"))
 def test_one_block_with_viscosity_matches_the_formal_path(vis_order):

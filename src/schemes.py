@@ -541,8 +541,10 @@ def flux_band_faces(Fp, Fm, fp, fm, lo=True, hi=True,
     """按 OCFD 的模板范围和边界宏覆盖 P/M 面值。
 
     模板是 CUDA 内核传给边界宏的 (ka1, kb1)，相对该内核节点；
-    P 节点为面左侧，M 节点为面右侧。m_boundary="p" 对应 WENO7
-    的 M 内核调用 P 宏。新增格式应声明自己的两个模板和宏类型。
+    P 节点为面左侧，M 节点为面右侧。原码 OCFD_weno7_M_kernel 在带内调的是 P 宏
+    boundp1/boundp2，负通量的面值偏到右边那个面，离壁第 4 格的负通量差分被抵消；
+    这里不跟它，WENO7 和其余格式一样取 "m"（原码 WENO5、WENO7_SYMBO 内核的调法），
+    "p" 只留给要复现原码这一行为的场合。新增格式应声明自己的两个模板和宏类型。
     当前边界宏只定义到 P 的 coords=3、M 的 coords=3 及相应上界。
 
     band_eps: 通量单位下的 epsilon 底数（内部乘 12），None 时读模块
@@ -701,7 +703,7 @@ SOLVE_SCHEMES = {
     "NND2": make_flux_rhs(_nnd2_face_P_kw,
                           _nnd2_face_M, (-2, 2), (-2, 2)),
     "WENO5": make_flux_rhs(_weno5_face_P, _weno5_face_M, (-2, 2), (-2, 2)),
-    "WENO7": make_flux_rhs(_weno7_face_P, _weno7_face_M, (-3, 3), (-3, 3), "p"),
+    "WENO7": make_flux_rhs(_weno7_face_P, _weno7_face_M, (-3, 3), (-3, 3), "m"),
     "OMP6-1": make_flux_rhs(lambda g, thr=None, **_: _omp6_face_P(g, 1, thr), lambda g, thr=None, **_: _omp6_face_M(g, 1, thr), (-3, 4), (-4, 3)),
     "OMP6-2": make_flux_rhs(lambda g, thr=None, **_: _omp6_face_P(g, 2, thr), lambda g, thr=None, **_: _omp6_face_M(g, 2, thr), (-3, 4), (-4, 3)),
     "OMP6-3": make_flux_rhs(lambda g, thr=None, **_: _omp6_face_P(g, 3, thr), lambda g, thr=None, **_: _omp6_face_M(g, 3, thr), (-3, 4), (-4, 3)),

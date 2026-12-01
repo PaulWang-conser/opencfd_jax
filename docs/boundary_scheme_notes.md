@@ -89,3 +89,22 @@
   `channel.py` / `plate.py`，没有为了统一而改写。
 - 当前限制：通用 `WALL` 只支持 y 方向；滤波只支持周期/出流；`special_boundary`
   采用 case 显式对象 + `bc_apply`，不做动态注册，也不允许 I/O 进入 JIT。
+
+## 2026-12-01 更正：WENO7 的 M 内核在带内调的是 P 宏
+
+上面"开放问题 1"的答案，从 `OCFD_Schemes.cu` 的 `get_data_kernel`、`put_du_p_kernel`、
+`put_du_m_kernel`（159–381 行）读出来：
+
+- 线程 x 装载 `stencil[j] = f[x + j + ka1]`。P 内核线程 x 产面 x+1/2 的 F⁺，写 `du[x]`；
+  M 内核线程 x 产面 x−1/2 的 F⁻（主模板 `25f_x − 23f_{x+1} + 13f_{x+2} − 3f_{x+3}`），
+  写 `du[x−1]`。同一个面 x+1/2 由 P 线程 x 和 M 线程 x+1 各出一半。
+- `OCFD_weno7_M_kernel`（745–765 行）在带内调的是 `OCFD_bound_scheme_kernel_p`，
+  即上面的 boundp1/boundp2：P 型左偏模板的面落在 x+1/2，被当成线程 x 该出的面 x−1/2，
+  整体偏一格。`OCFD_weno7_SYMBO_M_kernel`（592–613 行）调的是 `OCFD_bound_scheme_kernel_m`。
+- 线性通量上手算：低端开带时第 3 格（离壁第 4 个节点）的 F⁻ 差分正好抵消，只剩 F⁺ 的
+  一半；高端开带时最后两格错。通量在该方向有梯度时就是一份汇（Maeder 算例的层流剖面
+  在这一格 ρu 多出 −5.9e-2，强迫项才 3.5e-8）。
+
+`schemes.py` 的 `flux_band_faces` 一直有 `m_boundary="p"` 这条路，就是照搬它。
+2026-12-01 起 WENO7 注册为 `"m"`，和其余格式一致；`"p"` 只留给要复现原码这一行为的场合。
+`experiment/test_band_faces.py` 用线性通量盯着各格式的带内差分。

@@ -5,7 +5,7 @@
      退出码 2，没有 traceback，没有输出文件；
   2. 直接调用 ``main.run`` 拿到的是 ``ConfigError``。
 
-正常值照常运行、存盘的文件名不变，由 ``test_step49_frozen.py`` 等走正式入口的测试守着。
+正常值照常运行、存盘的文件名不变，由走正式入口的测试守着。
 """
 
 import subprocess
