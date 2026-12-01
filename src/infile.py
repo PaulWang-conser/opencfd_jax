@@ -2,7 +2,7 @@
 
 原码用 `read_parameters`（src/parameters.c）逐行扫 `KEY = value`：整行注释 `#`，
 值可以是整数/浮点/字符串/空格分隔的列表。这里做同样的事，解析结果给
-`cases.build_channel_case` / `compare.py` 用，避免手抄参数抄错。
+`cases.build_channel_case` / `utils/compare.py` 用，避免手抄参数抄错。
 
 约定：**不做任何单位换算、不做缺省填充**——缺省值交给调用处显式决定，
 因为原码的缺省（如 T_REF=288.15）必须和 JAX 侧逐字对齐。
@@ -57,18 +57,18 @@ def as_str(val):
     return _words(val)[0]
 
 
-def grid_dims(inp):
-    """GRID_3D / PARALLEL_3D → (nx, ny, nz, (npx, npy, npz))，并校验整除。"""
+def grid_dims_ijk(inp):
+    """GRID_3D / PARALLEL_3D → (ni, nj, nk, (npi, npj, npk))，并校验整除。"""
     dims = as_ints(inp["GRID_3D"])
     if len(dims) != 3:
-        raise ValueError(f"GRID_3D 需要 3 个整数，得到 {dims}")
-    npx, npy, npz = (as_ints(inp["PARALLEL_3D"])
+        raise ValueError(f"GRID_3D needs 3 integers, got {dims}")
+    npi, npj, npk = (as_ints(inp["PARALLEL_3D"])
                      if "PARALLEL_3D" in inp else [1, 1, 1])
-    nx, ny, nz = dims
-    if nx % npx or ny % npy or nz % npz:
+    ni, nj, nk = dims
+    if ni % npi or nj % npj or nk % npk:
         raise ValueError(
-            f"GRID_3D={dims} 不能被 PARALLEL_3D={[npx, npy, npz]} 整除")
-    return nx, ny, nz, (npx, npy, npz)
+            f"GRID_3D={dims} is not divisible by PARALLEL_3D={[npi, npj, npk]}")
+    return ni, nj, nk, (npi, npj, npk)
 
 
 def summarize(inp):

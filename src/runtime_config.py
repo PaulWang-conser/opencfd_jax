@@ -1,0 +1,610 @@
+"""`input.json` 运行配置：读取、校验、合并与输出前缀推导。
+
+设计口径见 `docs/archive/plans/2026-11-17-step3-input-requirements.md`：
+
+- JSON 只承载运行参数，不设置网格维数、边界类型或 `DIF_BOUND/JAC_BOUND` 开关；
+- 优先级为 程序默认值 → JSON → 用户显式命令行；
+- 网格只支持程序内置网格或 CGNS 文件；CGNS 的维数由文件 `VertexSize` 决定，
+  多 zone 的文件由 `src/multiblock.py` 的路径读取；
+- JSON 内相对路径按配置文件所在目录解析，输出前缀取网格文件名主干。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Mapping
+
+
+SCHEMES = ("UP7", "WENO7-SYMBO", "NND2", "WENO5", "WENO7",
+           "OMP6-1", "OMP6-2", "OMP6-3", "OMP6_HR", "OMP6_LD", "OMP6_CD8")
+VIS_ORDERS = ("CD6", "CD8")
+# 出口状态鬼层：keep=保持原值（原码口径，缺省）；copy=零梯度延拓
+OUTLET_GHOSTS = ("keep", "copy")
+from .cases import CGNS_CASES, PUBLIC_CASE_NAMES
+
+CASE_NAMES = PUBLIC_CASE_NAMES
+MESH_FORMATS = ("builtin", "cgns")
+
+
+class ConfigError(ValueError):
+    """配置字段、类型或来源冲突错误；消息自带 JSON 字段路径。"""
+
+
+# section -> field -> (kind, argparse dest)
+_SCHEMA = {
+    "mesh": {
+        "format": ("str", "mesh_format"),
+        "file": ("path", "mesh"),
+    },
+    "physics": {
+        "Re": ("number", "Re"),
+        "Ama": ("number", "Ama"),
+        "ref_t": ("number", "ref_t"),
+        "pr": ("number", "pr"),
+        "tw": ("number", "tw"),
+    },
+    "boundary": {
+        "wall_temperature": ("number", "boundary_wall_temperature"),
+        "aoa": ("number", "boundary_aoa"),
+        "aoss": ("number", "boundary_aoss"),
+        "outlet_ghost": ("str", "boundary_outlet_ghost"),
+        "inflow_profile": ("path", "inflow_profile"),
+    },
+    "numerics": {
+        "scheme": ("str", "scheme"),
+        "vis_order": ("str", "vis_order"),
+        "viscous": ("bool", "viscous"),
+        "weno_tv": ("bool", "weno_tv"),
+        "flux_scale": ("triple", "flux_scale"),
+    },
+    "time": {
+        "dt": ("dt", "dt"),
+        "end_time": ("number", "end_time"),
+        "end_step": ("int", "end_step"),
+        "restart": ("restart", "restart"),
+    },
+    "case": {
+        "name": ("str", "case"),
+        "inflow_profile": ("path", "inflow_profile"),
+        "p_grad": ("number", "p_grad"),
+        "forcing_work": ("forcing", "forcing_work"),
+        "plate_x0": ("number", "plate_x0"),
+        "plate_x1": ("number", "plate_x1"),
+        "plate_h": ("number", "plate_h"),
+    },
+    "output": {
+        "dir": ("outpath", "out_dir"),
+        "kstep_show": ("int", "kstep_show"),
+        "kstep_save": ("int", "kstep_save"),
+    },
+}
+
+# 字段只在列出的算例中生效；其余算例出现即报错，避免静默忽略。
+# plate 是内置网格的平板。配 CGNS 网格的那条路（单块和多块）叫 external_flow，
+# 2026-11-27 改的名，以前也叫 plate。
+# 入口剖面 inflow_profile 有两个 JSON 键：内置的 plate 读 case.inflow_profile，external_flow
+# 读 boundary.inflow_profile；命令行两边都是 --inflow-profile。判断适用范围时按给出值的
+# 那个键算，见 _scope_ok。
+_CASE_SCOPE = {
+    "mesh.file": {"poiseuille", "external_flow"},
+    "boundary.wall_temperature": {"external_flow"},
+    "boundary.aoa": {"external_flow"},
+    "boundary.aoss": {"external_flow"},
+    "boundary.outlet_ghost": {"external_flow"},
+    "case.inflow_profile": {"plate"},
+    "boundary.inflow_profile": {"external_flow"},
+    "case.p_grad": {"poiseuille"},
+    "case.forcing_work": {"poiseuille"},
+    "case.plate_x0": {"plate"},
+    "case.plate_x1": {"plate"},
+    "case.plate_h": {"plate"},
+    "numerics.flux_scale": {"external_flow"},
+}
+
+# 每个参数的 JSON 键。只有 inflow_profile 有两个（见 _PROFILE_KEY）
+_DEST_KEYS: dict[str, list[str]] = {}
+for _section, _spec in _SCHEMA.items():
+    for _name, (_, _dest) in _spec.items():
+        _DEST_KEYS.setdefault(_dest, []).append(f"{_section}.{_name}")
+
+# 参数名 → JSON 键，只有一个键的参数才有。精度由 fp32、fp64 两个参数合用顶层的 precision
+_JSON_KEY = {_dest: _keys[0] for _dest, _keys in _DEST_KEYS.items() if len(_keys) == 1}
+_JSON_KEY.update({"specificboundary": "specificboundary", "fp32": "precision",
+                  "fp64": "precision"})
+
+
+# 有两个 JSON 键的参数只有 inflow_profile：内置的 plate 读 case.inflow_profile，external_flow
+# 读 boundary.inflow_profile；命令行两边都是 --inflow-profile。报错里写哪一个键按算例选
+_PROFILE_KEY = {"plate": "case.inflow_profile", "external_flow": "boundary.inflow_profile"}
+
+
+def _json_key(name: str, case: str | None) -> str | None:
+    """参数的 JSON 键。``inflow_profile`` 按 ``case`` 选；算例不是 plate、external_flow 时两个键都列。"""
+    keys = _DEST_KEYS.get(name)
+    if not keys:                         # 不按“节 → 字段”写的：specificboundary、precision
+        return _JSON_KEY.get(name)
+    if len(keys) == 1:
+        return keys[0]
+    return _PROFILE_KEY.get(case) or " / ".join(_PROFILE_KEY.values())
+
+
+def origins(name: str, case: str | None = None) -> list[str]:
+    """参数的各个入口：``"命令行 <选项>"``、``"JSON <键>"``，没有的那一边不列。
+
+    命令行选项从 ``main.build_parser`` 的选项表反查，JSON 键从 ``_SCHEMA`` 反查。
+    ``--no-viscous``、``--no-weno-tv`` 是把参数关掉的开关，和它关掉的参数算同一个。
+    """
+    from . import main                  # main 引用本模块，只能在用到时再导入
+    negatives = tuple(negative for negative, positive in main._NEGATIVE_FLAGS
+                      if positive == name)
+    options = [option for action in main.build_parser()._actions
+               if action.dest in (name, *negatives) for option in action.option_strings]
+    key = _json_key(name, case)
+    return [text for text in ("CLI " + ", ".join(options) if options else "",
+                              f"JSON {key}" if key else "") if text]
+
+
+def where(name: str, case: str | None = None) -> str:
+    """参数的出处：``<参数名>（命令行 <选项>，JSON <键>）``，只有一边有的只写那一边。"""
+    listed = origins(name, case)
+    return f"{name} ({', '.join(listed)})" if listed else name
+
+
+def given_by(sources, name: str) -> str:
+    """这个参数的值是哪一边给的：``"命令行给的"`` 或 ``"JSON 给的"``。
+
+    ``sources`` 是 ``args.config_sources`` 那样的“参数名 → 来源”表。取的是缺省值、
+    或者没有这张表时返回空串。
+    """
+    source = (sources or {}).get(name)
+    if source == "cli":
+        return "from CLI"
+    return "" if not source or source == "default" else "from JSON"
+
+
+def blame(sources, name: str, reason: str, case: str | None = None) -> str:
+    """配置错误的原因加上出处：``<出处>：<原因>``，值的来源查得到时在后面注明。"""
+    who = given_by(sources, name)
+    return f"{where(name, case)}: {reason}" + (f" ({who})" if who else "")
+
+
+@dataclass
+class Config:
+    """一份已校验的配置。从 JSON 文件读来的，``path`` 是那个文件；直接给出的字典没有路径。"""
+
+    path: Path | None
+    values: dict[str, Any] = field(default_factory=dict)
+    sources: dict[str, str] = field(default_factory=dict)
+
+
+def _check_string(value: Any, dotted: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"{dotted} needs a non-empty string, got {value!r}")
+    return value
+
+
+def _check_number(value: Any, dotted: str, *, minimum: float | None = None,
+                  maximum: float | None = None) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{dotted} needs a number, got {type(value).__name__}")
+    result = float(value)
+    if not math.isfinite(result):
+        raise ConfigError(f"{dotted} needs a finite number, got {value!r}")
+    if minimum is not None and result < minimum:
+        raise ConfigError(f"{dotted} cannot be less than {minimum:g}, got {result:g}")
+    if maximum is not None and result > maximum:
+        raise ConfigError(f"{dotted} cannot be greater than {maximum:g}, got {result:g}")
+    return result
+
+
+def _check_positive(value: Any, dotted: str) -> float:
+    """有限正数；0、负数和非数值都报错。"""
+    result = _check_number(value, dotted)
+    if result <= 0.0:
+        raise ConfigError(f"{dotted} must be a positive number, got {result:g}")
+    return result
+
+
+def _check_int(value: Any, dotted: str, *, minimum: int = 1) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(f"{dotted} needs an integer, got {type(value).__name__}")
+    if value < minimum:
+        raise ConfigError(f"{dotted} cannot be less than {minimum}, got {value}")
+    return value
+
+
+def _check_bool(value: Any, dotted: str) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigError(f"{dotted} needs a boolean true/false, got {value!r}")
+    return value
+
+
+def _check_dif_bound(raw: Any, sources: dict[str, str] | None) -> None:
+    """命令行显式给出的 DIF_BOUND 六开关：六个 0 或 1，用空格或逗号分开。
+
+    在配置阶段就校验，报的是带出处的配置错误；等到建算例时才报，就说不出是哪个参数。
+    """
+    tokens = str(raw).replace(",", " ").split()
+    if len(tokens) != 6 or any(token not in ("0", "1") for token in tokens):
+        reason = "only 0 or 1 is allowed" if len(tokens) == 6 else "must be six 0s or 1s"
+        raise ConfigError(blame(sources, "plate_dif_bound", f"{reason}, got {raw!r}"))
+
+
+def _resolve_path(value: str, directory: Path, dotted: str, *, check: bool = True) -> str:
+    """相对路径按配置文件目录解析，绝对路径原样返回。``check`` 为假时不核对文件在不在。"""
+    path = Path(value)
+    resolved = path if path.is_absolute() else (directory / path)
+    resolved = Path(os.path.normpath(str(resolved)))
+    if not check:
+        return str(resolved)
+    if not resolved.exists():
+        raise ConfigError(f"file pointed to by {dotted} does not exist: {resolved}")
+    if not resolved.is_file():
+        raise ConfigError(f"{dotted} is not a regular file: {resolved}")
+    return str(resolved)
+
+
+def _resolve_out_dir(value: str, directory: Path) -> str:
+    """输出目录允许尚不存在，启动时再创建。"""
+    path = Path(value)
+    resolved = path if path.is_absolute() else (directory / path)
+    return str(Path(os.path.normpath(str(resolved))))
+
+
+def _validate_value(kind: str, value: Any, dotted: str, directory: Path) -> Any:
+    if kind == "str":
+        return _check_string(value, dotted)
+    if kind == "path":
+        return _resolve_path(_check_string(value, dotted), directory, dotted)
+    if kind == "restart":
+        # 空字符串等于没给，和命令行的 --restart "" 一致。其余按 path 解析相对路径，但不在
+        # 这里核对存在：命令行给了 --restart 时 JSON 的这一个不生效，合并以后只核对生效的那个
+        return (None if value == "" else
+                _resolve_path(_check_string(value, dotted), directory, dotted, check=False))
+    if kind == "outpath":
+        return _resolve_out_dir(_check_string(value, dotted), directory)
+    if kind == "number":
+        return _check_number(value, dotted)
+    if kind == "int":
+        return _check_int(value, dotted)
+    if kind == "bool":
+        return _check_bool(value, dotted)
+    if kind == "dt":
+        if value is None:
+            return None
+        return _check_number(value, dotted, minimum=1.0e-15)
+    if kind == "forcing":
+        if isinstance(value, bool):
+            return "on" if value else "off"
+        if isinstance(value, str) and value.lower() in ("on", "off"):
+            return value.lower()
+        raise ConfigError(f"{dotted} needs true/false or \"on\"/\"off\", got {value!r}")
+    if kind == "triple":
+        if not isinstance(value, (list, tuple)) or len(value) != 3:
+            raise ConfigError(f"{dotted} needs three numbers [SX, SY, SZ], got {value!r}")
+        return tuple(_check_positive(value[k], f"{dotted}[{k}]") for k in range(3))
+    raise AssertionError(f"unimplemented field type {kind}")
+
+
+def _cgns_only(case: str) -> str:
+    """算例配不了 CGNS 网格时的原因。内置的 plate 是最容易撞上的，单独说清楚。"""
+    if case == "plate":
+        return ("case plate uses the built-in mesh; to run with a CGNS mesh use case external_flow"
+                " (this CGNS path was called plate before 2026-11-27)")
+    return (f"{case} does not support CGNS meshes; mesh.format=\"cgns\" only applies to "
+            f"{'/'.join(CGNS_CASES)}")
+
+
+def _scope_ok(dest: str, dotted: str, case: str, sources) -> bool:
+    """``dest`` 的值按它的来源看，在算例 ``case`` 里适不适用。
+
+    参数只有一个 JSON 键时只看这个键。有两个键的（``inflow_profile``）：JSON 的某一个键给的，
+    只看那个键；命令行给的，两个键的算例都行。
+    """
+    keys = _DEST_KEYS[dest]
+    if len(keys) == 1:
+        return case in _CASE_SCOPE[dotted]
+    given = (sources or {}).get(dest)
+    if given in keys:
+        return given != dotted or case in _CASE_SCOPE[dotted]
+    return any(case in _CASE_SCOPE[key] for key in keys)
+
+
+def _validate_applicability(values: dict[str, Any], case: str,
+                            sources: dict[str, str] | None = None) -> None:
+    """JSON 中已给出的字段是否适用于最终生效的算例。"""
+    fmt = values.get("mesh_format")
+    if fmt == "cgns" and case not in CGNS_CASES:
+        raise ConfigError(blame(
+            sources, "case",
+            _cgns_only(case), case))
+    for dotted, allowed in _CASE_SCOPE.items():
+        section, name = dotted.split(".")
+        dest = _SCHEMA[section][name][1]
+        if dest in values and not _scope_ok(dest, dotted, case, sources):
+            raise ConfigError(blame(
+                sources, dest,
+                f"{section}.{name} only applies to cases {sorted(allowed)}, currently "
+                f"{case!r}", case))
+
+
+def _semantic_checks(values: dict[str, Any], sources: dict[str, str],
+                     fallback_case: str = "sod") -> None:
+    """字段取值域与算例适用范围校验。"""
+    case = values.get("case", fallback_case)
+    if case not in CASE_NAMES:
+        raise ConfigError(blame(
+            sources, "case", f"case.name needs one of {CASE_NAMES}, got {case!r}"))
+    if "scheme" in values and values["scheme"] not in SCHEMES:
+        raise ConfigError(blame(
+            sources, "scheme",
+            f"numerics.scheme does not support {values['scheme']!r}; options: {SCHEMES}"))
+    if "boundary_outlet_ghost" in values and values["boundary_outlet_ghost"] not in OUTLET_GHOSTS:
+        raise ConfigError(blame(
+            sources, "boundary_outlet_ghost",
+            f"boundary.outlet_ghost does not support {values['boundary_outlet_ghost']!r}; "
+            f"options: {OUTLET_GHOSTS}"))
+    if "vis_order" in values and values["vis_order"] not in VIS_ORDERS:
+        raise ConfigError(blame(
+            sources, "vis_order",
+            f"numerics.vis_order does not support {values['vis_order']!r}; options: {VIS_ORDERS}"))
+
+    fmt = values.get("mesh_format")
+    if fmt is not None and fmt not in MESH_FORMATS:
+        raise ConfigError(blame(
+            sources, "mesh_format", f"mesh.format needs one of {MESH_FORMATS}, got {fmt!r}"))
+    if fmt is None:
+        fmt = "cgns" if "mesh" in values else "builtin"
+        values["mesh_format"] = fmt
+        sources["mesh_format"] = "mesh.format (inferred)"
+    if "mesh" in values and fmt != "cgns":
+        raise ConfigError(blame(sources, "mesh",
+                                "mesh.file is only available when mesh.format=\"cgns\""))
+    if fmt == "cgns" and "mesh" not in values:
+        raise ConfigError(blame(sources, "mesh", "mesh.format=\"cgns\" needs mesh.file"))
+    if fmt == "cgns" and case == "external_flow":
+        missing = [k for k in ("boundary_wall_temperature",) if k not in values]
+        if missing:
+            raise ConfigError(f"external_flow is missing boundary parameters: {missing}")
+    if fmt != "cgns" and case == "external_flow":
+        raise ConfigError(blame(
+            sources, "mesh", "external_flow requires a CGNS mesh: give mesh.file"))
+
+    _validate_applicability(values, case, sources)
+
+    if values.get("plate_x0") is not None and values.get("plate_x1") is not None:
+        if values["plate_x0"] >= values["plate_x1"]:
+            raise ConfigError(blame(
+                sources, "plate_x0",
+                f"case.plate_x0 must be less than plate_x1, got {values['plate_x0']:g} "
+                f"and {values['plate_x1']:g}"))
+    if "end_step" in values and values["end_step"] < 1:
+        raise ConfigError(blame(sources, "end_step", "time.end_step must be at least 1"))
+
+
+def load_config(path: str | os.PathLike[str],
+                case: str | None = None) -> Config:
+    """读取并校验 JSON；错误信息包含具体字段路径。
+
+    ``case`` 是显式命令行给出的算例名，用于 JSON 省略 ``case.name`` 的
+    部分配置：适用范围按“最终生效的算例”判断。
+    """
+    config_path = Path(path).expanduser()
+    if not config_path.is_file():
+        raise ConfigError(f"reading JSON config: {config_path}: config file not found")
+    try:
+        raw = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ConfigError(
+            f"reading JSON config: {config_path}: not valid UTF-8 JSON: {exc}") from exc
+    except OSError as exc:
+        raise ConfigError(f"reading JSON config: {config_path}: cannot read: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ConfigError(f"reading JSON config: {config_path}: top level must be an object")
+    return _checked_config(raw, config_path.resolve().parent, case, config_path)
+
+
+def config_from_dict(raw: Any) -> Config:
+    """校验一份直接给出的配置字典，结构和 ``input.json`` 相同，相对路径按当前目录解析。
+
+    库的 ``oj.load`` 收字典时走这里，配置可以直接写在脚本里，不用另存一个 JSON 文件。
+    校验和报错与读文件的是同一套。
+    """
+    if not isinstance(raw, dict):
+        raise ConfigError(f"top level of the config dict must be an object, got "
+                          f"{type(raw).__name__}")
+    return _checked_config(raw, Path.cwd().resolve(), None, None)
+
+
+def _checked_config(raw: dict[str, Any], directory: Path, case: str | None,
+                    path: Path | None) -> Config:
+    """校验 ``raw``（顶层已是对象）：逐字段查类型和取值域，路径按 ``directory`` 解析。"""
+    values: dict[str, Any] = {}
+    sources: dict[str, str] = {}
+    declared: dict[str, str] = {}          # 参数名 → 先读到的 JSON 键；一个参数两个键时用
+
+    allowed_top = set(_SCHEMA) | {"precision", "specificboundary"}
+    unknown = sorted(set(raw) - allowed_top)
+    if unknown:
+        raise ConfigError(f"unknown top-level fields: {unknown}")
+
+    # specificboundary 是顶层字符串（src/special_boundaries/ 下的脚本名，
+    # 4.n 规格）：不走节→字段机制，单独解析。
+    if "specificboundary" in raw:
+        value = raw["specificboundary"]
+        sources["specificboundary"] = "specificboundary"
+        if not isinstance(value, str) or not value.strip():
+            raise ConfigError(blame(
+                sources, "specificboundary",
+                "specificboundary must be a string naming a script under src/special_boundaries/"))
+        values["specificboundary"] = value.strip()
+
+    # 先把每个字段登记成 (section, name, kind, dest, dotted, value)，查重后再校验值：
+    # 一个参数有两个 JSON 键（inflow_profile），查重必须走在路径校验的前面，否则错键的
+    # 值会先在路径解析时报错，把"两个键同时给了"这件事盖住。
+    entries = []
+    for section, spec in _SCHEMA.items():
+        block = raw.get(section)
+        if block is None:
+            continue
+        if not isinstance(block, dict):
+            raise ConfigError(f"{section} needs an object, got {type(block).__name__}")
+        unknown_fields = sorted(set(block) - set(spec))
+        if unknown_fields:
+            text = f"unknown fields: {[f'{section}.{u}' for u in unknown_fields]}"
+            if section == "boundary" and {"inflow", "farfield"} & set(unknown_fields):
+                # 2026-11-27 起取消的两个字段：给出改法，免得照着旧 input.json 改半天
+                text += ("; these two fields were removed; use boundary.aoa, boundary.aoss and"
+                         " boundary.inflow_profile (README 1.3)")
+            raise ConfigError(text)
+        for name, value in block.items():
+            kind, dest = spec[name]
+            entries.append((section, name, kind, dest, f"{section}.{name}", value))
+
+    for _section, _name, _kind, dest, dotted, _value in entries:
+        if dest in declared:
+            raise ConfigError(
+                f"{where(dest)}: {declared[dest]} and {dotted} both give this parameter; give only "
+                f"one")
+        declared[dest] = dotted
+
+    for section, name, kind, dest, dotted, value in entries:
+        sources[dest] = dotted
+        try:
+            values[dest] = _validate_value(kind, value, dotted, directory)
+        except ConfigError as exc:
+            raise ConfigError(blame(sources, dest, str(exc))) from exc
+
+    if "precision" in raw:
+        precision = raw["precision"]
+        if precision not in ("fp64", "fp32"):
+            raise ConfigError(blame(
+                {"fp32": "precision"}, "fp32",
+                f"precision needs \"fp64\" or \"fp32\", got {precision!r}"))
+        values["fp32"] = precision == "fp32"
+        values["fp64"] = precision == "fp64"
+        sources["fp32"] = sources["fp64"] = "precision"
+
+    if "case" in values and values["case"] not in CASE_NAMES:
+        raise ConfigError(blame(
+            sources, "case",
+            f"case.name must be one of {', '.join(CASE_NAMES)}, got {values['case']!r}"))
+
+    _semantic_checks(values, sources, case or "sod")
+    return Config(path=path, values=values, sources=sources)
+
+
+def derive_prefix(mesh_file: str | None, case_name: str) -> str:
+    """输出前缀：网格文件名去最后一个扩展名，否则算例名。"""
+    if mesh_file:
+        name = os.path.basename(str(mesh_file))
+        prefix, _ = os.path.splitext(name)
+        prefix = prefix.strip()
+        if not prefix or prefix in (".", "..") or prefix.startswith(".") \
+                or "/" in prefix or "\\" in prefix:
+            raise ConfigError(f"cannot derive the output prefix from the mesh file name: "
+                              f"{mesh_file!r}")
+        return prefix
+    if not case_name:
+        raise ConfigError("a case name must be given as the output prefix when there is no mesh "
+                          "file")
+    return str(case_name)
+
+
+def resolve_args(explicit: Mapping[str, Any], config: Config | None,
+                 defaults: argparse.Namespace) -> argparse.Namespace:
+    """合并 默认值 → JSON → 显式 CLI，并记录每个参数的来源。"""
+    merged = dict(vars(defaults))
+    sources = {key: "default" for key in merged}
+    if config is not None:
+        merged.update(config.values)
+        sources.update({key: config.sources[key] for key in config.values})
+    merged.update(explicit)
+    sources.update({key: "cli" for key in explicit})
+
+    # precision 是互斥开关：显式 --fp32/--fp64 必须压掉另一侧。
+    if explicit.get("fp32"):
+        merged["fp32"], merged["fp64"] = True, False
+        sources["fp32"], sources["fp64"] = "cli", "cli"
+    elif explicit.get("fp64"):
+        merged["fp32"], merged["fp64"] = False, True
+        sources["fp32"], sources["fp64"] = "cli", "cli"
+
+    # 适用范围按"JSON 显式值 ∪ 命令行显式值"校验，纯 CLI 也执行：
+    # explicit 只含用户真给过的参数（缺省值不在内），合并缺省值会把
+    # p_grad=0.1 之类的缺省误判为越界。此前只在有 JSON 时校验且只查
+    # config.values——`--case sod --outlet-ghost copy` 能通过解析（Astra
+    # 第十轮）。
+    given = {**(config.values if config is not None else {}), **explicit}
+    _validate_applicability(given, merged.get("case", "sod"), sources)
+
+    fmt = merged.get("mesh_format")
+    if fmt is None:
+        fmt = "cgns" if merged.get("mesh") else "builtin"
+        merged["mesh_format"] = fmt
+        sources["mesh_format"] = "mesh.format (inferred)"
+    if fmt not in MESH_FORMATS:
+        raise ConfigError(blame(
+            sources, "mesh_format", f"mesh.format needs one of {MESH_FORMATS}, got {fmt!r}"))
+    if merged.get("mesh") and fmt != "cgns":
+        raise ConfigError(blame(sources, "mesh",
+                                "mesh.file is only available when mesh.format=\"cgns\""))
+    if fmt == "cgns" and not merged.get("mesh"):
+        raise ConfigError(blame(sources, "mesh", "mesh.format=\"cgns\" needs mesh.file"))
+    if fmt == "cgns" and merged.get("case", "sod") not in CGNS_CASES:
+        raise ConfigError(blame(
+            sources, "case",
+            _cgns_only(merged.get("case", "sod"))))
+    if fmt != "cgns" and merged.get("case") == "external_flow":
+        raise ConfigError(blame(
+            sources, "mesh", "external_flow requires a CGNS mesh: give mesh.file"))
+    # outlet_ghost 只有 CGNS 装配分支消费。内置网格的 plate 显式给出时此前
+    # 静默通过，用户会以为跑了零梯度出口（Astra 第十一轮）。
+    if fmt != "cgns" and "boundary_outlet_ghost" in given:
+        raise ConfigError(blame(
+            sources, "boundary_outlet_ghost",
+            "boundary.outlet_ghost only applies to external_flow with a CGNS mesh: the built-in "
+            "mesh does not use this switch"))
+
+    # 网格尺寸只保留 i/j/k 入口。JSON 不提供维数（Step 3 口径），
+    # 命令行与默认值必须给出正整数。
+    for canonical in ("ni", "nj", "nk"):
+        if merged[canonical] < 1:
+            raise ConfigError(blame(
+                sources, canonical,
+                f"mesh size {canonical} must be a positive integer, got {merged[canonical]!r}"))
+
+    if merged.get("case") == "plate":
+        if merged["plate_x0"] >= merged["plate_x1"]:
+            raise ConfigError(blame(
+                sources, "plate_x0",
+                f"plate_x0 must be less than plate_x1, got {merged['plate_x0']:g} "
+                f"and {merged['plate_x1']:g}"))
+        if merged["plate_h"] <= 0.0:
+            raise ConfigError(blame(
+                sources, "plate_h",
+                f"plate_h must be a positive number, got {merged['plate_h']:g}"))
+    if merged.get("plate_dif_bound") is not None:
+        _check_dif_bound(merged["plate_dif_bound"], sources)
+
+    case_name = merged.get("case", "sod")
+    merged["out_prefix"] = derive_prefix(merged.get("mesh"), case_name)
+    sources["out_prefix"] = "mesh.file" if merged.get("mesh") else "case.name"
+
+    ns = argparse.Namespace(**merged)
+    ns.config_path = str(config.path) if config is not None and config.path is not None else None
+    ns.config_dict = config is not None and config.path is None
+    ns.config_sources = sources
+    return ns
+
+
+def config_origin(args) -> str:
+    """启动信息里 ``config=`` 那一项：配置文件的路径；配置是字典给的写 ``dict``；都没有
+    （纯命令行）写 ``cli``。"""
+    path = getattr(args, "config_path", None)
+    return path or ("dict" if getattr(args, "config_dict", False) else "cli")
