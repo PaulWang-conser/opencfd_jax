@@ -7,7 +7,7 @@ WENO7 和 OMP6 系列格式。各格式先把格点分裂通量重构到单元�
 面通量约定：面 j 位于 cell j-1 与 cell j 之间（cell 为含鬼胞的全局索引，
 cell c 对应数组索引 c）。重构以面左邻 cell j-1 为基准，模板偏移 k=-3..3：
     F[j] = sum_k coeff[k] * f[(j-1)+k]
-UP7 正/负通量共用该约定，权重互为镜像（推导见 tests/test_up7.py）。
+UP7 正/负通量共用该约定，权重互为镜像（推导见 experiment/test_up7.py）。
 """
 
 import jax.numpy as jnp

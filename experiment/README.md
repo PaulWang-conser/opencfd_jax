@@ -117,7 +117,7 @@ python opencfd_jax\experiment\compare_ocfd_jax.py
 2. `channel_small_100step` 的 rho 恒为 1 是**一致性解**而不是冻结错误：封闭槽道 +
    沿流向均匀体积力 + 等温壁 ⇒ 压力近似均匀、ρT=1，所以密度不变；
    它在这里的作用是"多步稳定性 + 实现一致性"，不是物理验证。
-3. **Poiseuille 长跑仍会发散**（`tests/test_wall_poiseuille.py::test_poiseuille_steady`
+3. **Poiseuille 长跑仍会发散**（`experiment/test_wall_poiseuille.py::test_poiseuille_steady`
    目前是 skip：主格式模板在壁面邻格产生质量通量泄漏）。第 0 步只冻结前 5 步的有限演化。
    等 `viscous.py` / `schemes.py` 的边界带单侧壁面公式落地、这条测试转绿时，
    **必须显式重新生成 baseline** 并在提交说明里写明"基准因修复 x 而更新"，而不是
@@ -275,7 +275,9 @@ CGNS `BCFarfield` 的 `BCDataSet` 来流参数、多块连接与翻转/轴交换
 ```text
 experiment/
   run_related.py          按主题分组跑测试：reader / config / library / multiblock / single / all
-  test_*.py               验收测试，每个恰好属于一组（test_run_related.py 盯着）
+  test_*.py               测试，每个恰好属于一组（test_run_related.py 盯着）：按步的验收测试，加上格式和物理的
+                          单元测试（格式的精度阶、Sod 和 Taylor–Green 的解析解、守恒、粘性的收敛阶等，2026-12-01 从本地
+                          tests/ 搬进来入库）
   step6_support.py        测试辅助：验收网格、等价单块参考、阈值与比较（第 6 步起，各组共用）
   step7_support.py        测试辅助：粘性通量的装配与分项
   step0_cases.py          第 0 步的用例清单（历史；check_step0、run_step0、test_step3_config 还在用）

@@ -16,7 +16,9 @@
   library     import oj 的 load、run、steps，边界函数、源项函数和特殊边界脚本（library.py、oj.py），
               examples/ETDNS 的流程（平均模块、初始场、推进脚本）。含 jisen 的五块网格。
   multiblock  多块求解：装配、交换、粘性、存盘续算、其他格式和精度（multiblock.py）。
-  single      单块路径：网格、边界、格式、粘性、内置算例，含 tests/ 下的早期测试。
+  single      单块路径：网格、边界、格式、粘性、内置算例，和格式、物理的单元测试（格式的精度阶、
+              Sod 和 Taylor–Green 的解析解、守恒、粘性的收敛阶、边界带的模板等）；本地 tests/ 下
+              读仓库外数据的几条也收在这里（不入库）。
 
 改了谁都用的模块（config.py、errors.py、boundary.py、main.py 的推进部分），或者拿不准
 属于哪一组时，跑 all。新加测试文件要归到一组里，有测试盯着（test_run_related.py）。
@@ -50,7 +52,13 @@ GROUPS = {
     "single": _experiment("step1_mesh step2_boundary band_faces external_flow metrics_goldstandard "
                           "nonreflecting_outlet step4_cgns_run step4n_farfield step4p_halo_contract "
                           "step49_plate check_step0 step6_baseline step7_baseline "
-                          "step7_split tails_e")
+                          "step7_split tails_e "
+                          # 格式和物理的单元测试：格式的精度阶、Sod 和 TG 的解析解、守恒、粘性的收敛阶、
+                          # 边界带的模板、体积力口径、ε 换算。原先在本地 tests/，2026-12-01 入库
+                          "compare_chain conservation flux_template_boundaries forcing io_mesh "
+                          "nz_grid periodic_axes plate_boundaries ref_t scheme_family scheme_names "
+                          "sod taylor_green up7 viscous wall_poiseuille weno7 weno_eps_scale weno_tv")
+              # 本地 tests/ 只剩读仓库外 channel_case_iiA 数据的几条，不入库，有就一起跑
               + sorted(f"tests/{path.name}" for path in (REPO / "tests").glob("test_*.py")),
 }
 GROUPS["all"] = [name for topic in TOPICS for name in GROUPS[topic]]

@@ -54,7 +54,7 @@ CASES = [
                  "--kstep-show", "5", "--kstep-save", "5"],
         "config": "cases/poiseuille_5step.json",
         "json_argv": ["--ni", "32", "--nj", "64", "--nk", "4"],
-        "note": ("tests/test_wall_poiseuille.py::test_poiseuille_steady 目前是 skip（壁面"
+        "note": ("experiment/test_wall_poiseuille.py::test_poiseuille_steady 目前是 skip（壁面"
                  "邻格质量通量泄漏 → 长跑发散）。第 0 步只冻结前 5 步的**有限**演化；"
                  "等 boundary.py 的单侧壁面公式落地后，这条用例应当由 NaN/发散转为"
                  "与解析抛物线一致——届时需要显式更新基准并记录原因。"),

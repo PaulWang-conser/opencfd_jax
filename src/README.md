@@ -1145,7 +1145,7 @@ case["bc_apply"] = special.apply
 | 算例           | 初值和输入                                 | 求解方向与边界                  | 额外处理               | 验证辅助                              |
 | ------------ | ------------------------------------- | ------------------------ | ------------------ | --------------------------------- |
 | `sod`        | `make_initial_sod()` 生成左右常数态激波管       | x；x 出流，y/z 周期            | 默认无粘                    | `utils/exact_riemann.py` 提供 Riemann 精确解 |
-| `tg`         | `make_initial_tg()` 生成周期正余弦速度场        | x/y；周期边界                 | 可叠加粘性              | `tests/test_taylor_green.py`      |
+| `tg`         | `make_initial_tg()` 生成周期正余弦速度场        | x/y；周期边界                 | 可叠加粘性              | `experiment/test_taylor_green.py`      |
 | `poiseuille` | 内置 `make_initial_poiseuille()`，或 CGNS `Vertex` 坐标 | x/y；x/z 周期，y 双壁          | 始终计算粘性；x 向恒体积力；CGNS 带曲线度量 | 稳态层流剖面；Step 4 NPZ 对齐 |
 | `plate`      | 均匀来流，边界层从入口向下游发展                      | x/y；入口 / 出口、下壁 / 顶部、z 周期 | 使用平板专用边界和鬼层口径      | 第 4.9 步与原码的逐步对拍（`docs/archive/experiment/`） |
 | `external_flow` | 读 CGNS 网格：初场是均匀的自由来流 | 由文件里的边条决定；单块和多块 | 壁面等温；自由来流、入口剖面和壁温由 JSON 给；多块要给参考尺度 | 第六步、第七步的验收；多块对整块 |
@@ -1261,7 +1261,7 @@ python -m opencfd_jax.src.main --case plate `
 | `infile.py`        | 原码 in 文件键值解析（内部库；无正式入口）              |
 | `ana.py`           | 平均总能量、NaN 检查和诊断行                  |
 | `io.py`            | NPZ 检查点读写、续算核对、原始量与守恒量的换算 |
-| `utils/compare.py` | 原版 dump 转 NPZ、JAX 对照跑、逐场误差报告（第 11 节；只有 `tests/test_compare_chain.py` 在用） |
+| `utils/compare.py` | 原版 dump 转 NPZ、JAX 对照跑、逐场误差报告（第 11 节；只有 `experiment/test_compare_chain.py` 在用） |
 | `utils/exact_riemann.py` | Sod 的 Riemann 精确解，仅用于验证           |
 | `errors.py`        | `SetupError`、`RuntimeExecutionError`：配置/初始化错误和运行期错误 |
 | `config.py`        | JAX FP64/FP32 开关                  |
@@ -1309,7 +1309,7 @@ python -m opencfd_jax.src.utils.compare diff dump-npz dump-jax
 
 对拍工具的 `jax-run` 始终计算无粘和粘性项，以对应原版 `du_comput`；其 `--viscous` 参数只为兼容旧命令保留。逐点验证使用 FP64，并以最大误差小于 `1e-12` 为通过标准。
 
-这条链是第 0 步七例基准时代的工具，七例基准已于 2026-11-23 下线，现在只有 `tests/test_compare_chain.py` 拿它自检。和原码的正式对拍记录在 `docs/archive/experiment/`（第 4.9 步，2026-11-22 收口）。
+这条链是第 0 步七例基准时代的工具，七例基准已于 2026-11-23 下线，现在只有 `experiment/test_compare_chain.py` 拿它自检。和原码的正式对拍记录在 `docs/archive/experiment/`（第 4.9 步，2026-11-22 收口）。
 
 
 
