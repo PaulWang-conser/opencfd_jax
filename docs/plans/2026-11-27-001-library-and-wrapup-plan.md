@@ -457,7 +457,7 @@ for step, t, field in oj.steps(case, boundary=my_boundary):
 - Requirements: NN1。
 - Approach: 按 KTD16。先确认原码能构建、能跑这张整块，再定对比的工况、跑多长时间、怎么取定常。
 - 这一步的做法等 W、L 做完再细化，届时请 jisen 定。
-- 2026-12-01 起 N 组归下一阶段的计划接手：`12-1 V1.0版本计划.md` 的 Step 1。
+- 2026-12-01：jisen 定了以后不再和原码对拍，N1 不做；数值验证改用层流激波-边界层干扰算例，见 `12-1 V1.0版本计划.md` 的 Step 0。
 
 ---
 
