@@ -51,7 +51,7 @@
 | 多块和等价整块 | 三个合成验收网格和 jisen 的五块网格，同一检查点起步各走两步，末态分四层比（全域、接口邻域、物理边界带、其余） | `experiment/test_step6_acceptance.py`、`test_step7_acceptance.py`、`test_multiblock_real.py` |
 | 库接口 | `load`、`run`、`steps`、边界函数、源项函数 | `experiment/test_library.py`，sol 第 5、6、7 轮审查 |
 | 一个物理算例 | Maeder M3 时间发展边界层：层流场在盒子里站住了，湍流没做 | `examples/ETDNS/README.md` |
-| 回归 | 72 个文件 959 条测试，GPU 上全量最近一次（12-01 上午）956 passed、3 skipped、1 xfailed | `experiment/run_related.py all` |
+| 回归 | 72 个文件 959 条测试；提交 `0021412` 之后在 GPU 上全量：955 passed、3 skipped、1 xfailed，57 分钟 | `experiment/run_related.py all` |
 
 ### 3.2 还缺的
 

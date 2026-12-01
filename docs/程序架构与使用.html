@@ -797,7 +797,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <section id="status">
 <h2>16 现状、限制与遗留</h2>
 <h3>现状</h3>
-<p>分支 <code>feat/step2-boundary</code> 上最近几次提交：<code>ed70285</code>（跨块周期接缝全局拒绝、<code>oj.load</code> 接受配置字典、五块网格上的两条边界函数验收；sol 第 5 轮审查后修复），其后的一次（程序输出改英文，sol 复审的三条文档建议也在里面），再后的一次（库的 <code>source=</code>：脚本可以给源项，单块；sol 第 6 轮咨询、第 7 轮审查后修复），再后的一次 <code>879c421</code>（WENO7 的负通量在边界带改用 M 宏，连带删了拿改前 JAX 快照当参考的 4 个护栏；那一批 GPU 全量 956 passed，挂的只有删掉的 4 个）。没有推送。每批改动的全量结果记在 <code>docs/plans/2026-11-28-001-multiblock-openup-plan.md</code> 的文末：最近一批（库的 <code>source=</code>）GPU 926 passed、3 skipped、1 xfailed。</p>
+<p>分支 <code>feat/step2-boundary</code> 上最近几次提交：<code>ed70285</code>（跨块周期接缝全局拒绝、<code>oj.load</code> 接受配置字典、五块网格上的两条边界函数验收；sol 第 5 轮审查后修复），其后的一次（程序输出改英文，sol 复审的三条文档建议也在里面），再后的一次（库的 <code>source=</code>：脚本可以给源项，单块；sol 第 6 轮咨询、第 7 轮审查后修复），再后的一次 <code>879c421</code>（WENO7 的负通量在边界带改用 M 宏，连带删了拿改前 JAX 快照当参考的 4 个护栏；那一批 GPU 全量 956 passed，挂的只有删掉的 4 个）。再后的两次是整理和归档（删没人用的代码、工具进 <code>utils/</code>、过时文档归档、归档 <code>examples/ETDNS</code>），提交后 GPU 全量 955 passed、3 skipped、1 xfailed。没有推送。每批改动的全量结果记在 <code>docs/plans/2026-11-28-001-multiblock-openup-plan.md</code> 的文末：最近一批（库的 <code>source=</code>）GPU 926 passed、3 skipped、1 xfailed。</p>
 
 <h3>多块的验收覆盖到哪</h3>
 <table>
