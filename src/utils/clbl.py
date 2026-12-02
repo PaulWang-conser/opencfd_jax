@@ -22,19 +22,20 @@ S=Suth/T∞；等温壁；零压强梯度（Ue=1，dUe/dx=0）。长度一律用
 
 入口剖面文件 ``flow1d-inlet.dat`` 的格式和原码的一样：第一行表头，其后每行
 ``y rho u v T``，点数等于网格沿 j 的点数，逐点对应，程序不插值。所以 y 取网格自己的
-布点：从 CGNS 文件里读（``--mesh``，缺省是本目录的 MaederM3.cgns；取 i、k 都是第一个点的
-那条 j 线，一般每条都一样），或者按 ``--y-file`` 读一列数。读网格用的是安装好的程序包
-``opencfd_jax.src.mesh_cgns``，不要在本目录另放一份拷贝：那份带着相对导入，单独导入会失败。
+布点：从 CGNS 文件里读（``--mesh``；取 i、k 都是第一个点的那条 j 线，一般每条都一样），或者按
+``--y-file`` 读一列数。读网格用的是 ``src/mesh_cgns.py`` 里的读取器。
 
-用法（在本目录下；缺省值就是算例 A：M∞=3，壁温 2.5T∞，Re=1e4，Re_δ1=1e4，Pr=0.7，S=110.4K）：
+用法（仓库根目录下；``--mesh`` 和 ``--y-file`` 要给一个，定出剖面的 y 在哪些点上。缺省的物性是 Maeder
+算例 A：M∞=3，壁温 2.5T∞，Re=1e4，Re_δ1=1e4，Pr=0.7，S=110.4K）：
 
-    python clbl.py                                   # 读 MaederM3.cgns，写 flow1d-inlet.dat
-    python clbl.py --mesh box.cgns --out flow1d-inlet.dat --re-d1 1e4
-    python clbl.py --y-file y.dat --out flow1d-inlet.dat
-    python clbl.py --mach 2 --tw 1 --re 1 --pr 0.72 --suth 110.33 --xf 10000 --dx 1 --dy 1 \
+    python -m opencfd_jax.src.utils.clbl --mesh examples/ETDNS/MaederM3.cgns --out flow1d-inlet.dat
+    python -m opencfd_jax.src.utils.clbl --y-file y.dat --out flow1d-inlet.dat
+    python -m opencfd_jax.src.utils.clbl --mach 2 --tw 1 --re 1 --pr 0.72 --suth 110.33 --xf 10000 --dx 1 --dy 1 \
         --re-d1 0 --profile-out uprofile.dat --cf-out CF_BL.dat
         # 复现 CLBL 当时的工况（Ma=2、Re=1e6/m、板长 0.01 m），长度单位取 1 µm，所以每个
         # 单位的 Re 是 1
+
+两个算例都用它：examples/ETDNS 的入口和强迫项，examples/LaminarSWBLI 的入口。
 """
 
 from __future__ import annotations
@@ -226,7 +227,7 @@ def mesh_ys(mesh: str, zone: str | None) -> np.ndarray:
     用安装好的程序包里的读取器。本目录那份 ``mesh_cgns.py`` 是 ``src/mesh_cgns.py`` 的原样
     拷贝，里面有相对导入，``import mesh_cgns`` 当顶层模块导入会失败，所以不用它。
     """
-    from opencfd_jax.src import mesh_cgns
+    from .. import mesh_cgns
     return np.asarray(mesh_cgns.read_cgns_zone(mesh, zone=zone).coords["Ayy"])[0, :, 0]
 
 
@@ -242,15 +243,14 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="compressible laminar flat-plate boundary layer "
                                             "marched station by station (CLBL in Python); writes "
                                             "the inlet profile file flow1d-inlet.dat")
-    here = Path(__file__).resolve().parent
-    p.add_argument("--mesh", default=str(here / "MaederM3.cgns"),
+    p.add_argument("--mesh", default=None,
                    help="CGNS mesh whose j line gives the y stations of the profile (all length "
                         "units below are this mesh's units)")
     p.add_argument("--zone", default=None, help="zone of the CGNS mesh to read (default: the only "
                                                 "or first zone)")
     p.add_argument("--y-file", default=None,
                    help="text file with one y per line; used instead of --mesh")
-    p.add_argument("--out", default=str(here / "flow1d-inlet.dat"),
+    p.add_argument("--out", default="flow1d-inlet.dat",
                    help="inlet profile file to write (y stations of the mesh, one row per j point)")
     p.add_argument("--mach", type=float, default=3.0, help="free-stream Mach number")
     p.add_argument("--tw", type=float, default=2.5,
@@ -280,7 +280,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.y_file and not args.mesh:
+        parser.error("give --mesh or --y-file: the profile is written on those y stations")
     if args.dx is not None:
         args.nx = int(round(args.xf / args.dx)) + 1
     state, x = march(args)
@@ -311,5 +314,4 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))     # 仓库根目录，没安装时也能 import oj
     sys.exit(main())

@@ -32,7 +32,7 @@ def _only_npz(directory):
 def test_cgns_and_builtin_poiseuille_one_step_match(tmp_path):
     common = [
         "--case", "poiseuille", "--ni", "16", "--nj", "16", "--nk", "8",
-        "--dt", "1e-3", "--end-step", "1", "--end-time", "0.5",
+        "--dt", "1e-3", "--end-time", "1e-3",
         "--viscous", "--Re", "100", "--Ama", "0.05", "--p-grad", "0.1",
     ]
     _run([*common, "--mesh", str(CGNS)], tmp_path / "cgns")

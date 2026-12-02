@@ -43,7 +43,7 @@ def _config(mesh, case=NEW, viscous=False, order="CD8", flux_scale=None, out="ou
             "boundary": {"wall_temperature": 1.0,
                          "inflow_profile": str(REPO / "Grid" / "testcgnstest-inlet-const.dat")},
             "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
-            "numerics": numerics, "time": {"dt": 1e-4, "end_step": 1},
+            "numerics": numerics, "time": {"dt": 1e-4, "end_time": 1e-4},
             "output": {"dir": out, "kstep_show": 1, "kstep_save": 1}}
 
 
@@ -132,7 +132,7 @@ def test_an_old_checkpoint_that_records_plate_restarts_as_external_flow(tmp_path
                        dict(meta, case=OLD))                 # 冒充改名以前写的
     second = tmp_path / "second"
     cfg = _config(SOURCE, out=str(second), order="CD8")
-    cfg["time"] = {"dt": 1e-4, "end_step": 2, "restart": str(old)}
+    cfg["time"] = {"dt": 1e-4, "end_time": 2e-4, "restart": str(old)}
     main.main(["--config", str(_write(tmp_path, cfg, "second.json"))])
     lines = capsys.readouterr().out.splitlines()
     assert any(line.startswith("restart:") for line in lines)
@@ -152,7 +152,7 @@ def test_a_builtin_plate_checkpoint_is_not_mistaken_for_external_flow(tmp_path):
 def test_builtin_plate_and_external_flow_have_separate_jobs(tmp_path, capsys):
     """内置 plate 不给网格能跑；external_flow 不给网格报错。"""
     main.main(["--case", OLD, "--dt", "1e-4", "--ni", "20", "--nj", "16", "--nk", "4",
-               "--end-step", "1", "--kstep-save", "1", "--out-dir", str(tmp_path / "builtin")])
+               "--end-time", "1e-4", "--kstep-save", "1", "--out-dir", str(tmp_path / "builtin")])
     capsys.readouterr()
     assert (tmp_path / "builtin" / io.checkpoint_name(OLD, 1)).exists()
     lines = _startup(capsys, "--case", NEW, "--dt", "1e-4", "--out-dir", str(tmp_path / "none"))

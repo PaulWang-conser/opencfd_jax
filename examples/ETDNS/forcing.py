@@ -33,7 +33,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import clbl  # noqa: E402
+from opencfd_jax.src.utils import clbl  # noqa: E402
 
 GAMMA = 1.4
 

@@ -50,7 +50,7 @@ def _inner(grid):
 def _one_step(base, out):
     """按 base 的配置走正式入口跑一步，输出到 out（pytest 已经建好）。返回 args。"""
     args = argparse.Namespace(**{**vars(base), "out_dir": str(out),
-                                 "end_step": 1, "kstep_save": 1, "kstep_show": 1})
+                                 "end_time": 1e-4, "kstep_save": 1, "kstep_show": 1})
     main.run(args)
     return args
 
@@ -117,7 +117,7 @@ def test_meta_of_builtin_and_forced_viscous_cases(tmp_path):
         out = tmp_path / case
         out.mkdir()
         args = main.build_parser().parse_args(
-            ["--case", case, "--dt", "1e-4", "--end-step", "1", "--kstep-save", "1",
+            ["--case", case, "--dt", "1e-4", "--end-time", "1e-4", "--kstep-save", "1",
              "--kstep-show", "1", "--out-dir", str(out), "--ni", "32",
              "--nj", "16", "--nk", "4", *extra])
         main.run(args)
@@ -178,10 +178,10 @@ def test_each_block_array_is_that_block_s_interior(tmp_path, name):
         args = argparse.Namespace(**{
             **vars(support.external_flow_args(support.MESH_DIR / f"step7-{name}.cgns")),
             "flux_scale": SYNTHETIC[name], "out_dir": str(out),
-            "end_step": 1, "kstep_save": 1, "kstep_show": 1})
+            "end_time": 1e-4, "kstep_save": 1, "kstep_show": 1})
         built, scale = step7.synthetic(name), SYNTHETIC[name]
     else:
-        args = support.run_args(name, out_dir=str(out), end_step=1, kstep_save=1)
+        args = support.run_args(name, out_dir=str(out), end_time=1e-4, kstep_save=1)
         built, scale = support.blocks(name), support.FLUX_SCALE
     main.run(args)
     kernels = multiblock.compile_blocks(built, scale)
@@ -204,7 +204,7 @@ def test_block_list_has_no_positions_without_a_sidecar(tmp_path):
     args = argparse.Namespace(**{
         **vars(support.external_flow_args(support.MESH_DIR / "step7-stair.cgns")),
         "flux_scale": (144.0, 144.0, 144.0),      # 13×13×13 的等价单块，各轴 (N-1)²
-        "out_dir": str(out), "end_step": 1, "kstep_save": 1, "kstep_show": 1})
+        "out_dir": str(out), "end_time": 1e-4, "kstep_save": 1, "kstep_show": 1})
     main.run(args)
     built = step7.synthetic("stair").blocks
     inner = [_inner(block.grid) for block in built]

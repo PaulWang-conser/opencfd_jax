@@ -106,7 +106,7 @@ def main():
     ns = SimpleNamespace(
         case="channel", ni=96, nj=97, nk=64, Re=190.7, Ama=0.0955,
         ref_t=300.0, pr=0.7, p_grad=0.1, scheme=args.scheme,
-        vis_order=args.vis_order, weno_tv=False, viscous=True,
+        vis_order=args.vis_order, viscous=True,
         forcing_work="off", infile=str(run_dir / "opencfd-scu.in"),
         field=str(run_dir / "opencfd.dat"),
         mesh=str(run_dir / "OCFD3d-Mesh.dat"))

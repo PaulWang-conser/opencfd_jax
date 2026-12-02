@@ -45,19 +45,19 @@ GROUPS = {
                           "step6_meshes assemble_single freestream_inlet"),
     "config": _experiment("step3_config step3_5_axes step8_config tails_a case_spec cfl_report "
                           "run_related"),
-    "library": _experiment("library specificboundary multiblock_real etdns"),
+    "library": _experiment("library specificboundary multiblock_real wall_jet etdns"),
     "multiblock": _experiment("step6_blocks step6_config step6_exchange step6_run step6_acceptance "
                               "step7_config step7_exchange step7_linear step7_step step7_acceptance "
                               "step8_format step8_restart outlet_ghost multiblock_schemes"),
     "single": _experiment("step1_mesh step2_boundary band_faces external_flow metrics_goldstandard "
                           "nonreflecting_outlet step4_cgns_run step4n_farfield step4p_halo_contract "
                           "step49_plate check_step0 step6_baseline step7_baseline "
-                          "step7_split tails_e "
+                          "step7_split tails_e single_block_regression "
                           # 格式和物理的单元测试：格式的精度阶、Sod 和 TG 的解析解、守恒、粘性的收敛阶、
                           # 边界带的模板、体积力口径、ε 换算。原先在本地 tests/，2026-12-01 入库
                           "compare_chain conservation flux_template_boundaries forcing io_mesh "
                           "nz_grid periodic_axes plate_boundaries ref_t scheme_family scheme_names "
-                          "sod taylor_green up7 viscous wall_poiseuille weno7 weno_eps_scale weno_tv")
+                          "sod taylor_green up7 viscous wall_poiseuille weno_eps_scale")
               # 本地 tests/ 只剩读仓库外 channel_case_iiA 数据的几条，不入库，有就一起跑
               + sorted(f"tests/{path.name}" for path in (REPO / "tests").glob("test_*.py")),
 }

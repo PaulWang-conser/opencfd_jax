@@ -173,14 +173,6 @@ def test_inviscid_rhs_drops_one_split_only_at_boundary_cell(side, axis, arr_axis
                                rtol=1e-9, atol=1e-12 * scale)
 
 
-def test_symbo_rejects_nonreflecting_on_solved_axis():
-    grid = Grid(12, 8, 6)
-    cons = _state(grid, 6)
-    with pytest.raises(ValueError, match="SYMBO"):
-        solver.inviscid_rhs(cons, grid, bcs=("outflow", "outflow", "periodic"),
-                            axes=(0,), dx=(DX, DX, DX), scheme="WENO7-SYMBO",
-                            faces=_faces_with("i+", NR), fill_state_halos=True)
-
 
 def _cgns_with_bc(src, dst, bc_name, bc_type):
     import h5py
@@ -244,7 +236,7 @@ def test_plate_with_nonreflecting_outlet_runs_one_step(tmp_path):
     text = (REPO / "experiment" / "cases" / "plate_cgns_step49.json").read_text(encoding="utf-8")
     cfg = json.loads(text)
     cfg["mesh"]["file"] = path.as_posix()
-    cfg["time"] = {"dt": 1e-4, "end_time": 1e-4, "end_step": 1}
+    cfg["time"] = {"dt": 1e-4, "end_time": 1e-4}
     tmp_json = REPO / "experiment" / "cases" / "_tmp_nonreflecting_test.json"
     try:
         tmp_json.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")

@@ -178,7 +178,7 @@ def test_flux_scale_reaches_the_rhs_in_i_j_k_order(tmp_path, monkeypatch):
 
 def test_saving_follows_the_single_block_rule(tmp_path, capsys):
     short = tmp_path / "short"
-    _run("t3", short, end_time=0.00045, end_step=5, kstep_save=2, kstep_show=5)
+    _run("t3", short, end_time=0.00045, kstep_save=2, kstep_show=5)
 
     def name(step):
         return io.checkpoint_name("t3", step)
@@ -199,8 +199,8 @@ def test_saving_follows_the_single_block_rule(tmp_path, capsys):
     assert all("avg(rho*E)" in line for line in lines)
 
     long = tmp_path / "long"
-    _run("t3", long, end_time=0.001, end_step=5, kstep_save=2, kstep_show=5)
-    assert sorted(p.name for p in long.iterdir()) == sorted(map(name, (2, 4)))
+    _run("t3", long, end_time=7 * DT, kstep_save=2, kstep_show=5)
+    assert sorted(p.name for p in long.iterdir()) == sorted(map(name, (2, 4, 6, 7)))
 
 
 def test_sidecar_that_cannot_be_read_is_an_error(tmp_path):
@@ -263,11 +263,11 @@ def test_center_block_skips_prepare_and_matches_a_farfield_single_block():
 
 
 def test_main_run_chooses_the_path_by_zone_count(tmp_path):
-    _run("x2", tmp_path / "many", end_time=DT, end_step=1)
+    _run("x2", tmp_path / "many", end_time=DT)
     assert [p.name for p in (tmp_path / "many").iterdir()] == [
         io.checkpoint_name("x2", 1)]
     # 显式选了 zone 就走原路径；这一块带着跨块的连接，原路径照旧拒绝它
-    args = _args("x2", out_dir=str(tmp_path / "one"), end_time=DT, end_step=1,
+    args = _args("x2", out_dir=str(tmp_path / "one"), end_time=DT,
                  cgns_zone="blk-i0j0k0", flux_scale=None)
     with pytest.raises(SetupError, match="only same-block self-connection periodicity is supported"):
         main.run(args)

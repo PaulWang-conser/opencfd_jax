@@ -9,7 +9,7 @@
 ``--vmode``。密度和温度不加扰动。文章没有给扰动的幅值，这几个数是可调的。
 
 用法（在本目录下）：
-    python clbl.py                    # 先出层流剖面
+    python -m opencfd_jax.src.utils.clbl --mesh MaederM3.cgns --out flow1d-inlet.dat   # 先出层流剖面
     python make_initial_field.py      # 读 input.json 和 flow1d-inlet.dat，写 initial.npz
 """
 

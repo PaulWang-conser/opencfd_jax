@@ -558,7 +558,7 @@ class BlockSet:
     """装配好的全部块和它们的交换表。
 
     ``gamma`` 是物性参数里的比热比；``kernels`` 缓存编好的求解函数，按（参考尺度、
-    粘性导数的阶数、格式、``weno_tv``）分开。``sync_tables`` 是普通切口层的同步表
+    粘性导数的阶数、格式）分开。``sync_tables`` 是普通切口层的同步表
     （:func:`build_sync_tables`），只在挂了边界函数或特殊边界脚本时有
     （:func:`attach_boundaries`），否则是空元组。
     """
@@ -1219,7 +1219,6 @@ class BlockKernels:
     axes             desc.axes                        (0, 1, 2)
     dx               desc.dxs                         (1.0, 1.0, 1.0)
     scheme           args.scheme                      "WENO7"
-    weno_tv          WENO7-SYMBO 且开关打开时给出      None
     metrics          desc.metrics                     block.metrics
     dif_bound        execution.band                   block.execution.band
     dif_axis_map     desc.dif_axis_map                (0, 1, 2)
@@ -1263,13 +1262,13 @@ class BlockKernels:
     """
 
     def __init__(self, built: BlockSet, flux_scale, vis_order=None, plain=None,
-                 scheme="WENO7", weno_tv=None):
+                 scheme="WENO7"):
         self.blocks = built.blocks
         self.names = [block.name for block in built.blocks]
         self.tables = built.tables
         self.vis_order = vis_order
         if plain is None:
-            plain = _plain_kernels(built, flux_scale, scheme, weno_tv)
+            plain = _plain_kernels(built, flux_scale, scheme)
         # 与粘性阶数无关的函数用同一批：compile_blocks 在同一组参考尺度、同一种格式下
         # 已经编过时就传进来
         self.prepare, self.rhs = plain.prepare, plain.rhs
@@ -1305,14 +1304,14 @@ def divergence_kernel(block, order):
         metrics=block.metrics, dif_bound=execution.band, dif_axis_map=(0, 1, 2)))
 
 
-def _plain_kernels(built: BlockSet, flux_scale, scheme="WENO7", weno_tv=None):
+def _plain_kernels(built: BlockSet, flux_scale, scheme="WENO7"):
     """与粘性无关的那部分求解函数：各块的物理准备、无粘 RHS、RK 组合和整轮的守恒量交换。"""
     gamma = built.gamma
 
     def rhs_of(block):
         return jax.jit(lambda q: inviscid_rhs(
             q, block.grid, gamma=gamma, bcs=block.execution.bcs,
-            axes=block.axes, dx=block.dxs, scheme=scheme, weno_tv=weno_tv,
+            axes=block.axes, dx=block.dxs, scheme=scheme,
             metrics=block.metrics, dif_bound=block.execution.band,
             zero_state_ghosts=False, dif_axis_map=(0, 1, 2),
             farfield=block.execution.farfield, faces=block.faces,
@@ -1350,20 +1349,20 @@ def _plain_kernels(built: BlockSet, flux_scale, scheme="WENO7", weno_tv=None):
 
 
 def compile_blocks(built: BlockSet, flux_scale, vis_order=None,
-                   scheme="WENO7", weno_tv=None) -> BlockKernels:
+                   scheme="WENO7") -> BlockKernels:
     """给一套块编求解函数；同一套块、同一组参考尺度、同一个粘性导数的阶数、同一种格式
     只编一次。
 
     ``vis_order`` 是粘性导数的阶数，CD6 是 6、CD8 是 8（表见 ``CD_ORDER``）；
     ``None`` 关闭粘性，编出来的求解函数与无粘时相同。与粘性无关的函数（物理准备、无粘
-    RHS、RK 组合、守恒量交换）在同组参考尺度、同格式（含 ``weno_tv`` 开关）下只编一次，
+    RHS、RK 组合、守恒量交换）在同组参考尺度、同格式下只编一次，
     几种粘性阶数共用同一批。
     """
-    key = (tuple(float(value) for value in flux_scale), vis_order, scheme, weno_tv)
+    key = (tuple(float(value) for value in flux_scale), vis_order, scheme)
     if key not in built.kernels:
-        plain = next((kernels for (scale, _, sch, tv), kernels in built.kernels.items()
-                      if scale == key[0] and sch == scheme and tv == weno_tv), None)
-        built.kernels[key] = BlockKernels(built, key[0], key[1], plain, scheme, weno_tv)
+        plain = next((kernels for (scale, _, sch), kernels in built.kernels.items()
+                      if scale == key[0] and sch == scheme), None)
+        built.kernels[key] = BlockKernels(built, key[0], key[1], plain, scheme)
     return built.kernels[key]
 
 
@@ -1610,10 +1609,6 @@ def start(args, setup: MultiSetup, boundary=None) -> SimpleNamespace:
     ``t``、``step``，还有 ``prefix`` 和检查点的块清单 ``listing``。
     """
     init.configure_precision(args)
-    weno_tv = None
-    if args.scheme == "WENO7-SYMBO" and getattr(args, "weno_tv", False):
-        from .schemes import WENO7_TV_LIMITER_DEFAULT, WENO7_TV_MAX_DEFAULT
-        weno_tv = (WENO7_TV_LIMITER_DEFAULT, WENO7_TV_MAX_DEFAULT)
     whole = _global_sizes(args.mesh)
     try:
         built = build_blocks(setup.topology, args, whole)
@@ -1628,7 +1623,7 @@ def start(args, setup: MultiSetup, boundary=None) -> SimpleNamespace:
             built = attach_boundaries(built, setup.topology, boundary)
         # external_flow 不强制粘性，生效的粘性就是 args.viscous；导数的阶数与单块同一张表
         vis_order = CD_ORDER[args.vis_order] if args.viscous else None
-        kernels = compile_blocks(built, setup.flux_scale, vis_order, args.scheme, weno_tv)
+        kernels = compile_blocks(built, setup.flux_scale, vis_order, args.scheme)
     except mesh_cgns.CgnsError as exc:       # 交换表建完后的自检
         raise SetupError(f"the multi-block mesh failed validation: {exc}") from exc
     except runtime_config.ConfigError:
@@ -1678,7 +1673,8 @@ def start(args, setup: MultiSetup, boundary=None) -> SimpleNamespace:
             f"blocks={len(built.blocks)} "
             f"original exception={type(exc).__name__}: {exc}") from exc
     return SimpleNamespace(args=args, built=built, kernels=kernels, params=params,
-                           cons=cons, t=t, step=step, prefix=prefix, listing=listing)
+                           cons=cons, t=t, step=step, prefix=prefix, listing=listing,
+                           total_steps=step + io.steps_to_end(t, args.end_time, args.dt))
 
 
 def advance(started):
@@ -1696,7 +1692,7 @@ def advance(started):
     params, prefix, listing = started.params, started.prefix, started.listing
     cons, t, step = started.cons, started.t, started.step
     t0 = time.time()
-    while t < args.end_time and step < args.end_step:
+    while step < started.total_steps:
         dt = min(args.dt, args.end_time - t)
         try:
             cons = solve_step(kernels, cons, dt).final
@@ -1712,7 +1708,7 @@ def advance(started):
             for block in built.blocks:
                 print(f"{block.name}: " + diagnostic_line(
                     cons[block.name], block.grid, t, step, time.time() - t0))
-        if io.time_to_save(step, args.kstep_save, t >= args.end_time):
+        if io.time_to_save(step, args.kstep_save, step >= started.total_steps):
             path = f"{args.out_dir}/{io.checkpoint_name(prefix, step)}"
             try:
                 io.save_checkpoint(
@@ -1742,8 +1738,7 @@ def run(args, setup: MultiSetup) -> None:
 # ---- 入口判定与放行校验 ----
 
 # 多块模式只放行缺省值、显式给出就报错的参数；出处由 runtime_config.where 反查。
-# 出口的 boundary_outlet_ghost 从 2026-11-28 起放开（MO1），weno_tv 从 MO5 起放开
-# （WENO7-SYMBO 的开关），都不在清单里。
+# 出口的 boundary_outlet_ghost 从 2026-11-28 起放开（MO1），不在清单里。
 _NOT_GIVEN = (
     "ni", "nj", "nk",
     "tw",
@@ -1780,6 +1775,9 @@ def _check_release(args) -> None:
     dt = getattr(args, "dt", None)
     if dt is None or not np.isfinite(dt) or dt <= 0:
         stop("dt", f"dt={dt!r}, a fixed positive finite step size is needed")
+    end_time = getattr(args, "end_time", None)
+    if end_time is None or not np.isfinite(end_time) or end_time <= 0:
+        stop("end_time", f"end_time={end_time!r}, a positive finite end time is needed")
     for name in _NOT_GIVEN:
         if _given(args, name):
             stop(name, "this option was given explicitly; the multi-block path only allows its "

@@ -13,6 +13,7 @@ Akz, Aix, Aiy, Aiz, Asx, Asy, Asz, Ajac（末尾字段以基准文件实测为�
 """
 
 import json
+import math
 import os
 import re
 import zipfile
@@ -40,8 +41,23 @@ def checkpoint_name(prefix: str, step: int) -> str:
 
 
 def time_to_save(step: int, kstep_save: int, finished: bool) -> bool:
-    """保存条件：步号是保存间隔的整数倍，或者到达了终止时间。单独到达步数上限不保存。"""
+    """保存条件：步号是保存间隔的整数倍，或者到达了终止时间。"""
     return step % kstep_save == 0 or finished
+
+
+def steps_to_end(t: float, end_time: float, dt: float) -> int:
+    """从时刻 ``t`` 走到 ``end_time`` 还要走的整步数：向上取整，最后一步可以截短。
+
+    ``t`` 离 ``end_time`` 不到 1e-9（相对 ``end_time``）时返回 0，算已经到了：``t`` 是一步步加出来的，
+    长算例的末尾会比 ``end_time`` 小一点（25 万步差 2e-11），不然从末步的检查点再续，会多走一个
+    零长度的步。剩下的时间是 dt 的整数倍时，商会因为舍入差一位（2.9999999999999996 或
+    3.0000000000000004），减去一个相对 1e-9 的容差再取整，两种情况都得到 3。推进只按步数判停。
+    """
+    left = end_time - t
+    if left <= 1e-9 * max(1.0, abs(end_time)):
+        return 0
+    ratio = left / dt
+    return math.ceil(ratio - 1e-9 * max(1.0, ratio))
 
 
 def primitive_of(cons, phys):

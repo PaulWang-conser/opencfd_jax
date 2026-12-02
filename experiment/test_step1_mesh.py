@@ -139,7 +139,7 @@ def test_build_rhs_reads_description_after_case_update(built, monkeypatch):
 
     monkeypatch.setattr(main, "from_case", record)
     args = argparse.Namespace(case="sod", scheme="WENO7", vis_order="CD8",
-                              viscous=False, weno_tv=False)
+                              viscous=False)
     main.build_rhs(case, args)
     assert seen and seen[-1].dxs == (0.04, 0.04, 0.04)
 

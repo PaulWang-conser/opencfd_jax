@@ -3,7 +3,7 @@
 锁六件事：
   1. 放行的多块配置返回拓扑并打印接口报告；
   2. 没验收过的开关都在读坐标之前被拦住：生效值（精度、格式、步长、算例、特殊边界脚本）
-     和显式给出的参数（``--weno-tv``、网格尺寸、内置 plate 专用的
+     和显式给出的参数（网格尺寸、内置 plate 专用的
      几个参数）各查各的；粘性从第七步起放行，粘性导数的阶数 CD6、CD8 都放行；
   3. 参考尺度必须给出、是有限正数、不小于任何一块按自身尺寸算出的分量；没有走
      多块路径时给出了也报错；
@@ -67,7 +67,7 @@ def _config(mesh, overrides=None):
         "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
         "numerics": {"scheme": "WENO7", "vis_order": "CD8", "viscous": False,
                      "flux_scale": [1521, 3861, 3861]},
-        "time": {"dt": 0.0001, "end_time": 0.0002, "end_step": 2},
+        "time": {"dt": 0.0001, "end_time": 0.0002},
         "output": {"dir": "out", "kstep_show": 1, "kstep_save": 1},
     }
     for dotted, value in (overrides or {}).items():
@@ -131,7 +131,7 @@ def test_command_line_can_switch_off_a_viscous_json(tmp_path):
 UNRELEASED = [
     # (JSON 的改动, 命令行, 报错里应当出现的字样)
     # 粘性从第七步起放行，粘性导数的阶数 CD6、CD8 都放行（CD6 是补尾巴 C1 加的，见
-    # test_step7_config），所以阶数不在这张表里；精度 FP32、格式和 weno_tv 从 MO5 起
+    # test_step7_config），所以阶数不在这张表里；精度 FP32 和格式从 MO5 起
     # 放行，也不在这张表里
     ({}, ("--ni", "100"), "--ni"),            # 与网格相同的尺寸，显式给了也算
     ({}, ("--nj", "40"), "--nj"),

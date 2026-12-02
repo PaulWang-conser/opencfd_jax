@@ -81,7 +81,6 @@ def test_argparse_still_reports_its_own_errors_with_usage(capsys):
 
 @pytest.mark.parametrize("name, options, key", [
     ("viscous", "--viscous, --no-viscous", "numerics.viscous"),
-    ("weno_tv", "--weno-tv, --no-weno-tv", "numerics.weno_tv"),
 ])
 def test_conflicting_flags_report_one_line(capsys, name, options, key):
     """Covers AE9。"""
@@ -374,7 +373,7 @@ def _boom(*args, **kwargs):
 
 def _single_args(out):
     return main.build_parser().parse_args(
-        ["--ni", "16", "--nj", "8", "--nk", "4", "--dt", "1e-4", "--end-step", "1",
+        ["--ni", "16", "--nj", "8", "--nk", "4", "--dt", "1e-4", "--end-time", "1e-4",
          "--kstep-show", "1", "--kstep-save", "1", "--out-dir", str(out)])
 
 
@@ -421,7 +420,7 @@ def _multi_args(tmp_path):
     """x2 跑一步的参数；输出目录平时由 main.main 建，这里直接建好。"""
     out = tmp_path / "out"
     out.mkdir()
-    return support.run_args("x2", out_dir=str(out), end_time=DT, end_step=1), out
+    return support.run_args("x2", out_dir=str(out), end_time=DT), out
 
 
 def _step_that_changes_nothing(kernels, cons, dt, **kwargs):
@@ -490,7 +489,7 @@ def test_save_failure_from_the_command_line_keeps_the_traceback(tmp_path):
     (out / name).mkdir()
     done = subprocess.run(
         [sys.executable, "-m", "opencfd_jax.src.main", "--ni", "16", "--nj", "8", "--nk", "4",
-         "--dt", "1e-4", "--end-step", "1", "--kstep-save", "1", "--out-dir", str(out)],
+         "--dt", "1e-4", "--end-time", "1e-4", "--kstep-save", "1", "--out-dir", str(out)],
         cwd=PROJECT, capture_output=True, text=True)
     assert done.returncode == 1, done.stderr
     # 原始异常的类型随系统变（Windows 是 PermissionError，Linux 是 IsADirectoryError），
@@ -525,7 +524,7 @@ STANDARD_CONTENT = {
     },
     "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
     "numerics": {"scheme": "WENO7", "viscous": True, "vis_order": "CD8"},
-    "time": {"dt": 0.0001, "end_time": 0.0001, "end_step": 1},
+    "time": {"dt": 0.0001, "end_time": 0.0001},
     "output": {"dir": "../../output", "kstep_show": 1, "kstep_save": 1},
 }
 
@@ -593,7 +592,7 @@ def test_a_well_formed_plate_dif_bound_is_passed_through(tmp_path, capsys):
     """合规的写法照旧能跑：六个 0 或 1，空格或逗号分开。"""
     for value in ("0 0 0 0 1 0", "0,0,0,0,1,0"):
         main.main(["--case", "plate", "--plate-dif-bound", value, "--dt", "1e-4",
-                   "--ni", "20", "--nj", "32", "--nk", "6", "--end-step", "1",
+                   "--ni", "20", "--nj", "32", "--nk", "6", "--end-time", "1e-4",
                    "--kstep-save", "1", "--out-dir", str(tmp_path / "out")])
         capsys.readouterr()
 

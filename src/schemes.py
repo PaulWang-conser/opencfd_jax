@@ -1,7 +1,6 @@
 """对流通量分裂与界面重构格式。
 
-包含 Steger–Warming 正/负通量分裂，以及 UP7、WENO7-SYMBO、NND2、WENO5、
-WENO7 和 OMP6 系列格式。各格式先把格点分裂通量重构到单元界面，再由
+包含 Steger–Warming 正/负通量分裂，以及 UP7、NND2、WENO5、WENO7 和 OMP6 系列格式。各格式先把格点分裂通量重构到单元界面，再由
 ``solver.py`` 对相邻界面通量作差，形成守恒形式的无粘右端项。
 
 面通量约定：面 j 位于 cell j-1 与 cell j 之间（cell 为含鬼胞的全局索引，
@@ -187,115 +186,9 @@ def steger_warming(cons, gamma, epsl_sw=0.0, axis=0, metric=None):
     return fp, fm
 
 
-# ============================ WENO7-SYMBO ==================================
-# Martin et al, JCP 220 (2006) 带宽优化对称 WENO（照搬 OCFD_Schemes.cu:387-592）。
-# P：8 点模板 f[i-3..i+4]（off -3..4 相对面左邻 cell i，面位置 i+0.5）；
-# M 为镜像（模板 off -4..3），通过对称翻转复用同一实现。
-# TV 快速路径（WENO_LMT_FLAG=1）：光滑区（TVmax < Limiter*TVmin 且 TVmax < TV_MAX）
-# 直接用线性权 dr；否则完整 WENO 权。eps = 2.592e-6（原码值）。
-
-WENO7_DR = (0.0401954833730, 0.2493800006710, 0.4802686256260,
-            0.2009775476730, 0.0291783426580)
-WENO7_EPS = 2.592e-6
-WENO7_TV_LIMITER_DEFAULT = 5.0
-WENO7_TV_MAX_DEFAULT = 0.2
-
-
-def _weno7_symbo_face_P(g, tv_limiter=None, tv_max_cap=None):
-    """WENO7-SYMBO P 面重构（沿末轴）。g: (..., nx+2*LAP)。
-
-    返回 (..., nx+1) 紧凑面数组（索引 j = 物理面 j，模板 cell j-1+k, k=-3..4）。
-    tv_limiter/tv_max_cap 为 None 时不启用快速路径（等价原码 LMT_FLAG=0）。
-    """
-    nx = g.shape[-1] - 2 * LAP
-    lo, hi = 0, nx + 1
-    off_lo = -3
-    s = [g[..., lo - 1 + off_lo + i + LAP: hi - 1 + off_lo + i + LAP]
-         for i in range(8)]
-    s0, s1, s2, s3, s4, s5, s6, s7 = s
-
-    # 光滑度指标（原码 425-443 行：1st/2nd/3rd 差分平方 × 720/780/781）
-    S0 = (720.0 * (-2.0 * s0 + 9.0 * s1 - 18.0 * s2 + 11.0 * s3) ** 2
-          + 780.0 * (-6.0 * s0 + 24.0 * s1 - 30.0 * s2 + 12.0 * s3) ** 2
-          + 781.0 * (-6.0 * s0 + 18.0 * (s1 - s2) + 6.0 * s3) ** 2)
-    S1 = (720.0 * (s1 - 6.0 * s2 + 3.0 * s3 + 2.0 * s4) ** 2
-          + 780.0 * (6.0 * s2 - 12.0 * s3 + 6.0 * s4) ** 2
-          + 781.0 * (-6.0 * s1 + 18.0 * (s2 - s3) + 6.0 * s4) ** 2)
-    S2 = (720.0 * (-2.0 * s2 - 3.0 * s3 + 6.0 * s4 - s5) ** 2
-          + 780.0 * (6.0 * s3 - 12.0 * s4 + 6.0 * s5) ** 2
-          + 781.0 * (-6.0 * s2 + 18.0 * (s3 - s4) + 6.0 * s5) ** 2)
-    S3 = (720.0 * (-11.0 * s3 + 18.0 * s4 - 9.0 * s5 + 2.0 * s6) ** 2
-          + 780.0 * (12.0 * s3 - 30.0 * s4 + 24.0 * s5 - 6.0 * s6) ** 2
-          + 781.0 * (-6.0 * s3 + 18.0 * (s4 - s5) + 6.0 * s6) ** 2)
-    S4 = (720.0 * (-26.0 * s4 + 57.0 * s5 - 42.0 * s6 + 11.0 * s7) ** 2
-          + 780.0 * (18.0 * s4 - 48.0 * s5 + 42.0 * s6 - 12.0 * s7) ** 2
-          + 781.0 * (-6.0 * s4 + 18.0 * (s5 - s6) + 6.0 * s7) ** 2)
-
-    # TV 快速路径开关（原码 396-414 行）
-    if tv_limiter is not None:
-        tv_a = jnp.abs(s1 - s0) + jnp.abs(s2 - s1) + jnp.abs(s3 - s2)
-        tv_b = jnp.abs(s2 - s1) + jnp.abs(s3 - s2) + jnp.abs(s4 - s3)
-        tv_c = jnp.abs(s3 - s2) + jnp.abs(s4 - s3) + jnp.abs(s5 - s4)
-        tv_d = jnp.abs(s4 - s3) + jnp.abs(s5 - s4) + jnp.abs(s6 - s5)
-        tv_e = jnp.abs(s5 - s4) + jnp.abs(s6 - s5) + jnp.abs(s7 - s6)
-        tv_min = jnp.minimum(jnp.minimum(jnp.minimum(tv_a, tv_b),
-                                         jnp.minimum(tv_c, tv_d)), tv_e)
-        tv_max = jnp.maximum(jnp.maximum(jnp.maximum(tv_a, tv_b),
-                                         jnp.maximum(tv_c, tv_d)), tv_e)
-        use_linear = (tv_max < tv_limiter * tv_min) & (tv_max < tv_max_cap)
-    else:
-        use_linear = jnp.zeros_like(S0, dtype=bool)
-
-    # 完整 WENO 权（原码 452-463 行）
-    e = WENO7_EPS
-    d0, d1, d2, d3, d4 = WENO7_DR
-    a0 = d0 * (e + S1) * (e + S2) * (e + S3) * (e + S4)
-    a1 = d1 * (e + S0) * (e + S2) * (e + S3) * (e + S4)
-    a2 = d2 * (e + S0) * (e + S1) * (e + S3) * (e + S4)
-    a3 = d3 * (e + S0) * (e + S1) * (e + S2) * (e + S4)
-    a4 = d4 * (e + S0) * (e + S1) * (e + S2) * (e + S3)
-    am = a0 + a1 + a2 + a3 + a4
-
-    # 候选多项式 ×4（原码 469-473 行，最后统一 /12）
-    p = ((-3.0 * s0 + 13.0 * s1 - 23.0 * s2 + 25.0 * s3) * a0
-         + (s1 - 5.0 * s2 + 13.0 * s3 + 3.0 * s4) * a1
-         + (-s2 + 7.0 * s3 + 7.0 * s4 - s5) * a2
-         + (3.0 * s3 + 13.0 * s4 - 5.0 * s5 + s6) * a3
-         + (25.0 * s4 - 23.0 * s5 + 13.0 * s6 - 3.0 * s7) * a4)
-    face_weno = p / (12.0 * am)
-
-    # 线性权面值（光滑区快速路径）
-    face_linear = ((-3.0 * s0 + 13.0 * s1 - 23.0 * s2 + 25.0 * s3) * d0
-                   + (s1 - 5.0 * s2 + 13.0 * s3 + 3.0 * s4) * d1
-                   + (-s2 + 7.0 * s3 + 7.0 * s4 - s5) * d2
-                   + (3.0 * s3 + 13.0 * s4 - 5.0 * s5 + s6) * d3
-                   + (25.0 * s4 - 23.0 * s5 + 13.0 * s6 - 3.0 * s7) * d4) \
-        / (12.0 * (d0 + d1 + d2 + d3 + d4))
-
-    return jnp.where(use_linear, face_linear, face_weno)
-
-
-def weno7_symbo_face_M(g, tv_limiter=None, tv_max_cap=None):
-    """WENO7-SYMBO M 面重构：对称翻转复用 P 实现（镜像关系 M_k = P_{1-k}）。"""
-    flipped = jnp.flip(g, axis=-1)
-    face = _weno7_symbo_face_P(flipped, tv_limiter, tv_max_cap)
-    return jnp.flip(face, axis=-1)
-
-
-def weno7_symbo_rhs_along_last_axis(fp, fm, h=1.0,
-                                    tv_limiter=None, tv_max_cap=None, bound=None):
-    """单方向 WENO7-SYMBO 通量差分（fp 走 P、fm 走 M，M 为镜像实现）。"""
-    p = _weno7_symbo_face_P(fp, tv_limiter, tv_max_cap)
-    m = weno7_symbo_face_M(fm, tv_limiter, tv_max_cap)
-    if bound is not None and (bound[0] or bound[1]):
-        p, m = flux_band_faces(p, m, fp, fm, lo=bool(bound[0]), hi=bool(bound[1]))
-    return _du_from_faces(p + m) / h
-
-
 # ============================ 格式族扩展（P2） ==============================
 # NND2 / WENO5 / WENO7 / OMP6，系数逐条照搬 OCFD_Schemes.cu。
-# 统一模式：每个格式实现 face_P（沿末轴，紧凑面数组），face_M 用轴翻转复用
-# （镜像关系已在 WENO7-SYMBO 数值验证）。minmod 系列 jnp 向量化。
+# 统一模式：每个格式实现 face_P（沿末轴，紧凑面数组），face_M 用轴翻转复用。minmod 系列 jnp 向量化。
 
 def minmod2(x1, x2):
     """OCFD_Schemes.cu:777：0.5(sign(x1)+sign(x2))*min(|x1|,|x2|)。"""

@@ -110,3 +110,15 @@ def test_metrics_cache(tmp_path):
     m2 = make_or_load_metrics(p, grid, cartesian=False)   # 走缓存，忽略 cartesian
     assert np.allclose(np.asarray(m2["Ajac"]), 1.0)
     assert (tmp_path / "metrics.npz").exists()
+
+
+def test_steps_to_end_rounds_up_with_a_tolerance():
+    """从 t 走到 end_time 的整步数：剩下的时间是 dt 的整数倍时，舍入差一位也得整数；不是整数倍时向上
+    取整，最后一步截短；t 离 end_time 只差累加出来的舍入时算到了，不再多走一步。"""
+    assert io.steps_to_end(0.0, 3e-4, 1e-4) == 3                 # 商是 2.9999999999999996
+    assert io.steps_to_end(0.0, 0.1 + 0.2, 0.1) == 3              # 商是 3.0000000000000004
+    assert io.steps_to_end(0.0, 4.5e-4, 1e-4) == 5                # 4.5 步 → 走 5 步，末步半个 dt
+    assert io.steps_to_end(0.0, 5e-5, 1e-4) == 1
+    assert io.steps_to_end(4.5e-4, 7e-4, 1e-4) == 3               # 从截短的末步续算，按剩余时间算
+    assert io.steps_to_end(12.499999999977538, 12.5, 5e-5) == 0   # 25 万步累加的 t 差 2e-11：算到了
+    assert io.steps_to_end(3.0, 3.0, 1e-4) == 0                   # 续算时已经到了终点

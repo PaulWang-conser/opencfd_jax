@@ -106,7 +106,7 @@ def test_plate_rhs_preserves_uniform_inlet_flux():
     args = SimpleNamespace(case="plate", ni=20, nj=32, nk=6, Re=10000.0,
                            Ama=0.0955, ref_t=1.0, pr=0.7,
                            scheme="OMP6_CD8", vis_order="CD8", viscous=False,
-                           weno_tv=False, plate_x0=0.05, plate_x1=0.25,
+                           plate_x0=0.05, plate_x1=0.25,
                            plate_h=0.12, plate_dif_bound="0 0 0 0 1 0")
     case = cases.build_case(args)
     q = case["bc_apply"](case["cons0"])

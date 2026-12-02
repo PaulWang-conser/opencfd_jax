@@ -136,7 +136,7 @@ def test_farfield_zeroes_ghosts_and_outflow_keeps_existing_state():
 
 def _ns(**kw):
     base = dict(case="plate", ni=5, nj=NJ, nk=NK, dt=1e-3, end_time=1e-3,
-                end_step=1, Re=1000.0, Ama=0.1, ref_t=288.15, pr=0.7,
+                Re=1000.0, Ama=0.1, ref_t=288.15, pr=0.7,
                 p_grad=None, forcing_work=False, plate_x0=0.1, plate_x1=1.1,
                 plate_h=0.12, plate_dif_bound="0 0 0 0 1 0",
                 config_sources={}, mesh=None, mesh_format="builtin",

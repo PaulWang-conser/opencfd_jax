@@ -72,7 +72,7 @@ JSON 里那一个不看；合并以后只核对最终生效的那一个，不存
 命令行给的还是 JSON 给的。别的路径字段（`mesh.file`）不是这样，读 JSON 时就核对。
 
 阈值内一致有前提：两边是同一套数值配置（格式、步长、粘性、物性、边界），并且走过的步长
-序列相同。末步会按剩余时间截短，所以要用终止步数在保存步切开，不要靠终止时间。比如
+序列相同。末步会按剩余时间截短，所以每一站的 `end_time` 取 dt 的整数倍（末步才不截短），并在保存步切开。比如
 一口气跑 100 步、每 50 步存一次，与先跑 50 步、再从第 50 步的检查点续到第 100 步，
 两边的结果在阈值内，阈值与 7.1.2 的验收相同。带特殊边界脚本的运行不保证，启动时提示
 一句。float32 不在验收范围内。
@@ -92,8 +92,7 @@ JSON 里那一个不看；合并以后只核对最终生效的那一个，不存
 | `--scheme`                | 无粘重构格式，默认 `UP7`                                         |
 | `--dt` | 固定时间步长，**必填且必须为正的有限数**；CFL 自适应已删除。启动时报告对流 CFL 数，只报告，不改步长 |
 | `--inflow-profile` | 入口剖面文件（OCFD 1D 格式）。`external_flow` 的网格有入口面（`BCInflow`）时必须给，没有入口面时不能给；内置的 `plate` 可以不给。对应 JSON 的 `boundary.inflow_profile`（内置 `plate` 是 `case.inflow_profile`） |
-| `--end-time`              | 终止物理时间                                                  |
-| `--end-step`              | 最大整步数；与终止时间谁先满足就停止                                      |
+| `--end-time`              | 终止物理时间，缺省 0.2，要是正的有限数；到达即停，那一步存盘      |
 | `--viscous`               | 对 Sod、Taylor–Green、平板启用粘性项；Poiseuille 始终计算粘性项；多块（`external_flow`）也可以，导数取 `CD6` 或 `CD8`（7.1.2） |
 | `--vis-order`             | 粘性导数格式：`CD6` 或 `CD8`；多块下粘性打开时两种都放行                 |
 | `--Re --Ama --ref-t --pr` | Reynolds 数、参考 Mach 数、有量纲参考温度和 Prandtl 数                 |
@@ -139,16 +138,16 @@ JSON 分七组，另有顶层的两个单值字段：
 | `mesh` | `format`（`builtin`/`cgns`）、`file` |
 | `boundary` | `aoa`、`aoss`（自由来流的攻角、侧滑角，单位是度，缺省 0）；`wall_temperature`（壁面的无量纲温度，`external_flow` 必须给）；`inflow_profile`（入口剖面文件，网格有 `BCInflow` 面时必须给，见 1.3）；`outlet_ghost`（出口状态鬼层，`keep` 是缺省，`copy` 是零梯度）。这几项只有 JSON 能给，命令行没有对应的选项（入口剖面另可以用 `--inflow-profile`） |
 | `physics` | `Re`、`Ama`、`ref_t`、`pr`、`tw`（内置网格的 plate 用的壁温，缺省与来流同温） |
-| `numerics` | `scheme`、`vis_order`、`viscous`、`weno_tv`（只有 WENO7-SYMBO 用）、`flux_scale`（多块的三轴参考尺度，见 7.1.2） |
-| `time` | `dt`（必填）、`end_time`、`end_step`、`restart` |
+| `numerics` | `scheme`、`vis_order`、`viscous`、`flux_scale`（多块的三轴参考尺度，见 7.1.2） |
+| `time` | `dt`（必填）、`end_time`、`restart` |
 | `output` | `dir`、`kstep_show`、`kstep_save` |
 
 顶层的两个单值字段是 `precision`（`fp64` 或 `fp32`）和 `specificboundary`
 （`src/special_boundaries/` 下的脚本名，与 plate、channel 互斥；单块和多块都能配）。
 
 优先级：程序默认值 → JSON → 显式命令行。显式与否由“参数是否出现在命令行”判断，
-不靠与默认值比较。需要显式关闭 JSON 里的布尔项时用 `--no-viscous`、
-`--no-weno-tv`。`time.cfl`、`--cfl`、`--adaptive-dt` 均已删除；运行必须给出固定 `dt`。
+不靠与默认值比较。需要显式关闭 JSON 里的布尔项时用 `--no-viscous`。
+`time.cfl`、`--cfl`、`--adaptive-dt` 均已删除；运行必须给出固定 `dt`。
 
 网格文件名决定输出前缀：给了 `--mesh`/`mesh.file` 就用文件名去最后一个扩展名
 （`OCFD3d-Mesh.dat` → `OCFD3d-Mesh-istep-00000001.npz`），否则用算例名。JSON 内相对
@@ -254,7 +253,7 @@ j 方向的点数，程序不插值；`w` 取 0。入口面只认 i 方向法向
   },
   "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
   "numerics": {"scheme": "WENO7", "viscous": true, "vis_order": "CD8"},
-  "time": {"dt": 0.0001, "end_time": 0.0001, "end_step": 1},
+  "time": {"dt": 0.0001, "end_time": 0.0001},
   "output": {"dir": "../../output", "kstep_show": 1, "kstep_save": 1}
 }
 ```
@@ -269,7 +268,6 @@ JSON 能给，命令行没有对应的选项；出口的开关另有命令行 `-
 
 **无反射出口。** 把那一面的边条写成 `BCOutflowSupersonic`。它按原码 `NON_REFLETION` 的做法：
 紧贴这个面的内点，沿这个方向只累加一半的分裂通量差。它不是特征形式的无反射边界。
-WENO7-SYMBO 不支持它。
 
 #### 特殊边界脚本
 
@@ -362,7 +360,7 @@ python Grid/assemble_single.py --mesh Grid/Multi/Multiblock.cgns --out-dir D:/wo
   "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
   "numerics": {"scheme": "WENO7", "viscous": true, "vis_order": "CD8",
                "flux_scale": [2401, 14651, 14651]},
-  "time": {"dt": 0.00001, "end_step": 2},
+  "time": {"dt": 0.00001, "end_time": 0.00002},
   "output": {"dir": "output", "kstep_show": 1, "kstep_save": 1}
 }
 ```
@@ -479,7 +477,7 @@ case = oj.load({
                  "inflow_profile": "opencfd_jax/Grid/testcgnstest-inlet-const.dat"},
     "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
     "numerics": {"scheme": "WENO7", "viscous": True, "vis_order": "CD8"},
-    "time": {"dt": 0.0001, "end_time": 0.0001, "end_step": 1},
+    "time": {"dt": 0.0001, "end_time": 0.0001},
     "output": {"dir": "output", "kstep_show": 1, "kstep_save": 1},
 })
 plain = oj.run(case)                                   # 不改边界
@@ -552,7 +550,29 @@ print(np.abs(forced[1] - plain[1]).max())           # 1.0e-04，就是 G·dt
   （GPU、FP64、WENO7、CD8，192×180×144 约 500 万个点）新调用的第一步 18 到 20 秒，之后每步
   0.86 秒。逐站换剖面就是每站重新调用一次；取步开始后改脚本里的变量不生效。
 - 源项不进检查点。复现同一站，重新提供等价的 `source` 和相同的剖面；开新站，传新的，并自己
-  保存每站用过的剖面和对应的检查点。只到步数上限、不逢存盘步时程序不存盘，切站要在存盘步。
+  保存每站用过的剖面和对应的检查点。到达 `end_time` 的那一步一定存盘，每一站的末尾就是现成的切站点。
+
+在壁面（j- 面）上吹气，用 `src/utils/wall_jets.py` 里现成的边界函数，单块、多块通用：
+
+```python
+import math
+
+from opencfd_jax.src.utils import wall_jets
+
+boundary = wall_jets.jets(
+    # 压力入口：圆心 (3.5, 1.5)、直径 0.8 的圆孔，状态由射流总压比、马赫数、方向决定
+    wall_jets.pressure_jet(case, wall_jets.circle(3.5, 1.5, 0.8),
+                           p0_ratio=0.3, mach=1.0, direction=(0, 1, 0)),
+    # 速度入口：矩形区里的法向速度 a·u∞·sin(kx·(x−xb)/(xe−xb))·sin(kz·(z−zb)/(ze−zb))
+    wall_jets.sine_jet(case, a=0.05, xb=6.0, xe=7.0, zb=1.0, ze=2.0, kx=math.pi, kz=math.pi))
+field = oj.run(case, boundary=boundary)
+```
+
+区域按物理坐标给（x 流向、z 展向）。压力入口的区域用函数规定位置：`circle`、`rectangle`，或者自己写一个
+`region(x, z)`，返回和 `x`、`z` 同形状的布尔数组；`t0_ratio` 是总温比，缺省 1。要几个射流就写几个，
+`jets(...)` 合成一个交给库，区域重叠时后面的盖前面的。只认 j- 面的平壁，射流速度沿全局 y。多块上，普通切口
+两侧共有的那一层由低侧的块写；射流区别压到块内的周期缝上（周期那边的鬼胞在回调之前就复制好了）。样例在
+`examples/WallJet/`。
 
 只依赖壁法向坐标的剖面（Maeder 算例的强迫项就是这样，`(5, nj)` 的数组）这样铺到整块：
 
@@ -674,7 +694,7 @@ heated = oj.run(case, source=profile_source(profile))   # 中心点的 ρE 比�
 | 6  | 执行一个 SSP-RK3 整步 | `solver.py::rk3_step_stages`       | 三次计算右端项，三次组合状态；每个子步的 `rhs` 先 `execution.prepare`，再算 RHS |
 | 8  | 打印诊断            | `ana.py::diagnostic_line`          | 输出时间、步数、耗时、内区平均 `rho*E` 和全场 NaN 标志              |
 | 9  | 保存结果            | `io.py::save_checkpoint`          | 每块一个数组的原始变量 ρ、u、v、w、T（只有内区）加 `_meta`（时间、步号、步长、算例、格式、物性、粘性开关、阶数、精度、网格）写入 NPZ |
-| 10 | 重复推进            | `main.py::run`                     | 回到步骤 5，直到达到终止时间或最大步数                            |
+| 10 | 重复推进            | `main.py::run`                     | 回到步骤 5，直到达到终止时间                                      |
 
 报错分三种。
 
@@ -714,7 +734,7 @@ heated = oj.run(case, source=profile_source(profile))   # 中心点的 ρE 比�
 文件：`main.py::run`；`solver.py` 只保留 `rk3_step()` / `rk3_step_stages()`。
 
 * `--dt` / JSON `time.dt` 必须显式给出，且为正的有限数；缺失或非正会在启动前报错。
-* 最后一步按 `end_time` 缩短以准确到达终止时间。
+* `end_time` / JSON `time.end_time`（缺省 0.2）要是正的有限数，不然启动前报错。总步数由它和 dt 定（`io.steps_to_end`），循环里只比步号；最后一步的 dt 按 `end_time` 截短，正好到达。
 * `compute_dt()`、`--cfl`、`--adaptive-dt` 和 JSON `time.cfl` 已删除；没有 CFL 自适应路径。
 * 启动时报告对流 CFL 数（1.4）：`cfl_convective: i=… j=… k=… max=…`，和右端项用同一套度量，算的是初场或检查点内区的状态；只报告，不改步长。
 
@@ -798,7 +818,6 @@ RK 的两个函数不收边界回调。
 | `--scheme`       | 处理方式                                   |
 | ---------------- | -------------------------------------- |
 | `UP7`            | 七阶迎风模板，分别重构正、负分裂通量                     |
-| `WENO7-SYMBO`    | 带宽优化对称 WENO；`--weno-tv` 可在光滑区使用线性权快速路径 |
 | `NND2`           | 三点 NND/minmod 限制重构                     |
 | `WENO5`          | 五点 WENO-Z 非线性加权重构                      |
 | `WENO7`          | 七点、四候选模板 WENO-Z 重构                     |
@@ -960,12 +979,10 @@ SIDS 字面是"全部外推"，与此不同；零梯度出流用 `outflow` 加 `
    带着原始异常的类型和文字。
    - 生效值：算例 `external_flow`、固定的正步长。格式、精度、粘性、特殊边界脚本都放行，
      范围和单块一样。验收过的组合：`WENO7` + FP64 配无粘、CD6、CD8（出口 `keep` 和
-     `copy` 都验了）；其余格式（`UP7`、`NND2`、`WENO5`、`OMP6` 系列）和 FP32 各验了
-     无粘两步。一处例外：`WENO7-SYMBO` 在 CGNS 度量加参考尺度的组合上有既有的未完成项
-     （ε 等未按尺度换算），单块和多块都会在预热期报同一个运行期错误。
+     `copy` 都验了）；其余六种格式（`UP7`、`NND2`、`WENO5`、`OMP6` 系列）各验了无粘两步、粘性 CD8 两步和
+\1粘性续算；FP32 验了 `WENO7` 的无粘、粘性 CD8 各两步。
    - 粘性项可以打开（第 7 步）。打开时粘性导数的阶数取 `CD6` 或 `CD8` 都放行（CD6 是
-     补尾巴 C1 加的）；粘性关闭时阶数不参与计算。`--weno-tv` 是 `WENO7-SYMBO` 的开关，
-     只在那个格式下起作用。
+     补尾巴 C1 加的）；粘性关闭时阶数不参与计算。
    - 不能显式给出，取值与缺省相同也不行：`--ni`、`--nj`、`--nk`、`--tw`、`--plate-x0`、
      `--plate-x1`、`--plate-h`、`--plate-dif-bound`（单块的内置 plate 用它显式给 DIF_BOUND
      的六个开关，写法是六个 0 或 1，用空格或逗号分开）。这几项多块用不着：尺寸由各 zone
@@ -1157,7 +1174,7 @@ case["bc_apply"] = special.apply
 ```powershell
 python -m opencfd_jax.src.main --case poiseuille `
   --mesh opencfd_jax/Grid/fixtures/poiseuille_box.cgns `
-  --dt 1e-3 --end-step 1 --end-time 0.5 --kstep-save 1
+  --dt 1e-3 --end-time 1e-3 --kstep-save 1
 ```
 
 只给 `--mesh` 时运行配置自动把 `mesh_format` 推断为 `cgns`。CGNS 的 `VertexSize`
@@ -1187,7 +1204,7 @@ python -m opencfd_jax.src.main --case poiseuille `
     "inflow_profile": "testcgnstest-inlet-const.dat"
   },
   "numerics": {"scheme": "WENO7", "viscous": false, "vis_order": "CD8", "flux_scale": [1521, 3861, 3861]},
-  "time": {"dt": 0.0001, "end_time": 0.0001, "end_step": 1},
+  "time": {"dt": 0.0001, "end_time": 0.0001},
   "output": {"dir": "output", "kstep_show": 1, "kstep_save": 1}
 }
 ```
@@ -1227,7 +1244,7 @@ python -m opencfd_jax.src.main --case plate `
   --ni 200 --nj 256 --nk 6 `
   --scheme OMP6_CD8 --viscous --vis-order CD8 `
   --Re 10000 --Ama 0.0955 --ref-t 1 `
-  --dt 0.000009051060300912213 --end-step 1
+  --dt 0.000009051060300912213 --end-time 0.000009051060300912213
 ```
 
 
@@ -1263,6 +1280,8 @@ python -m opencfd_jax.src.main --case plate `
 | `io.py`            | NPZ 检查点读写、续算核对、原始量与守恒量的换算 |
 | `utils/compare.py` | 原版 dump 转 NPZ、JAX 对照跑、逐场误差报告（第 11 节；只有 `experiment/test_compare_chain.py` 在用） |
 | `utils/exact_riemann.py` | Sod 的 Riemann 精确解，仅用于验证           |
+| `utils/clbl.py` | 可压层流边界层的逐站推进（CLBL 的转写），给算例算入口剖面 |
+| `utils/wall_jets.py` | 壁面射流的边界函数：速度入口 `sine_jet`、压力入口 `pressure_jet`（圆孔、矩形区），运行脚本里交给库的 `boundary=` |
 | `errors.py`        | `SetupError`、`RuntimeExecutionError`：配置/初始化错误和运行期错误 |
 | `config.py`        | JAX FP64/FP32 开关                  |
 | `__init__.py`      | 包级说明和核心模块导出；`utils/__init__.py` 只是包说明 |

@@ -156,11 +156,10 @@ def test_cgns_mesh_rejects_non_poiseuille(tmp_path):
 def test_negative_switch_overrides_json(tmp_path):
     cfg = write_json(tmp_path, {
         "case": {"name": "sod"},
-        "numerics": {"viscous": True, "weno_tv": True},
+        "numerics": {"viscous": True},
     })
-    args = parse(["--config", cfg, "--no-viscous", "--no-weno-tv"])
+    args = parse(["--config", cfg, "--no-viscous"])
     assert args.viscous is False
-    assert args.weno_tv is False
 
 
 def test_positive_and_negative_switch_conflict(tmp_path):
@@ -177,6 +176,31 @@ def test_cfl_config_field_rejected(tmp_path):
     })
     with pytest.raises(runtime_config.ConfigError, match="time.cfl"):
         runtime_config.load_config(cfg)
+
+
+def test_end_step_in_json_says_how_to_replace_it(tmp_path):
+    """time.end_step 在 2026-12-02 删了，只看 end_time：老配置报错点名它，并给出换成 end_time
+    的值（步数 × dt）。"""
+    cfg = write_json(tmp_path, {"case": {"name": "sod"},
+                                "time": {"dt": 1e-3, "end_step": 5}})
+    with pytest.raises(runtime_config.ConfigError,
+                       match="time.end_step was removed.*end_time = 0.005"):
+        runtime_config.load_config(cfg)
+    # 原来时间先到（第 2 步就停）的，提示停的还是那个时间
+    cfg = write_json(tmp_path, {"case": {"name": "sod"},
+                                "time": {"dt": 1e-3, "end_step": 5, "end_time": 0.002}}, name="earlier.json")
+    with pytest.raises(runtime_config.ConfigError, match="end_step = 5 by end_time = 0.002"):
+        runtime_config.load_config(cfg)
+
+
+def test_end_time_must_be_a_positive_number():
+    """只看 end_time 以后，它得是正的有限数：命令行给 0，报错点名它，一步都不算。"""
+    proc = subprocess.run(
+        [sys.executable, "-m", "opencfd_jax.src.main", "--case", "sod", "--ni", "16",
+         "--nj", "4", "--nk", "4", "--dt", "1e-3", "--end-time", "0"],
+        cwd=str(PROJECT), capture_output=True, text=True)
+    assert proc.returncode != 0
+    assert "end_time" in (proc.stderr + proc.stdout)
 
 
 def test_adaptive_dt_flag_is_gone():
@@ -226,7 +250,7 @@ def test_cgns_json_paths_are_relative_to_config(tmp_path):
 COMPARE_ATTRS = (
     "case", "ni", "nj", "nk", "scheme", "vis_order", "viscous", "Re", "Ama",
     "ref_t", "pr", "forcing_work", "p_grad", "dt", "end_time",
-    "end_step", "kstep_show", "kstep_save", "plate_x0", "plate_x1", "plate_h",
+    "kstep_show", "kstep_save", "plate_x0", "plate_x1", "plate_h",
     "mesh", "mesh_format", "cgns_zone", "out_prefix",
 )
 
@@ -242,7 +266,7 @@ def test_json_matches_cli_arguments(case):
 def test_channel_case_is_gone():
     proc = subprocess.run(
         [sys.executable, "-m", "opencfd_jax.src.main", "--case", "channel",
-         "--end-step", "0", "--dt", "1e-3"],
+         "--end-time", "1e-3", "--dt", "1e-3"],
         cwd=str(PROJECT), capture_output=True, text=True)
     assert proc.returncode != 0
     assert "invalid choice" in (proc.stderr + proc.stdout)
@@ -252,7 +276,7 @@ def test_missing_cgns_file_fails():
     proc = subprocess.run(
         [sys.executable, "-m", "opencfd_jax.src.main", "--case", "poiseuille",
          "--mesh", "Z:/definitely-missing.cgns", "--dt", "1e-3",
-         "--end-step", "0"],
+         "--end-time", "1e-3"],
         cwd=str(PROJECT), capture_output=True, text=True)
     assert proc.returncode != 0
     assert "does not exist" in (proc.stderr + proc.stdout)
@@ -262,8 +286,8 @@ def test_cli_and_json_bitwise(tmp_path):
     """同一条 Sod 用例：新 CLI 与 input.json 的 npz 必须逐位一致。"""
     cli_out, json_out = tmp_path / "cli", tmp_path / "json"
     base = ["--case", "sod", "--ni", "16", "--nj", "4", "--nk", "4",
-            "--scheme", "UP7", "--dt", "5e-4", "--end-step", "3",
-            "--end-time", "0.01", "--kstep-show", "1", "--kstep-save", "1"]
+            "--scheme", "UP7", "--dt", "5e-4", "--end-time", "1.5e-3",
+            "--kstep-show", "1", "--kstep-save", "1"]
     subprocess.run(
         [sys.executable, "-m", "opencfd_jax.src.main", *base,
          "--out-dir", str(cli_out)],
@@ -271,7 +295,7 @@ def test_cli_and_json_bitwise(tmp_path):
     cfg = write_json(tmp_path, {
         "case": {"name": "sod"},
         "numerics": {"scheme": "UP7"},
-        "time": {"dt": 5e-4, "end_step": 3, "end_time": 0.01},
+        "time": {"dt": 5e-4, "end_time": 1.5e-3},
         "output": {"dir": str(json_out), "kstep_show": 1, "kstep_save": 1},
     })
     subprocess.run(

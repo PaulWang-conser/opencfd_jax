@@ -140,7 +140,7 @@ def test_startup_line_lists_the_physics_only_when_viscosity_is_on(tmp_path, caps
         out = tmp_path / f"on-{viscous_on}"
         out.mkdir()
         main.run(support.run_args("x2", out_dir=str(out), viscous=viscous_on,
-                                  end_time=DT, end_step=1))
+                                  end_time=DT))
         lines = capsys.readouterr().out.splitlines()
         listed = [line for line in lines if line.startswith("vis-order=")]
         assert listed == (["vis-order=CD8 Re=1000.0 Ama=0.1 Ref_T=288.15 Pr=0.7"]
@@ -157,7 +157,7 @@ def test_default_reference_temperature_warns_like_the_single_block(tmp_path, cap
             "physics.ref_t": None, "numerics.viscous": viscous_on,
             "numerics.flux_scale": None if mesh.stem.startswith("step7-") else [1521, 3861, 3861],
             "boundary.inflow_profile": str(support.const_profile(mesh)),   # 行数随网格
-            "time.end_time": DT, "time.end_step": 1, "output.dir": str(out)}, mesh=mesh)
+            "time.end_time": DT, "output.dir": str(out)}, mesh=mesh)
         capsys.readouterr()
         main.run(args)
         notes = [line for line in capsys.readouterr().out.splitlines()

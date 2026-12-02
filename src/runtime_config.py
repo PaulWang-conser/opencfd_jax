@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 
-SCHEMES = ("UP7", "WENO7-SYMBO", "NND2", "WENO5", "WENO7",
+SCHEMES = ("UP7", "NND2", "WENO5", "WENO7",
            "OMP6-1", "OMP6-2", "OMP6-3", "OMP6_HR", "OMP6_LD", "OMP6_CD8")
 VIS_ORDERS = ("CD6", "CD8")
 # 出口状态鬼层：keep=保持原值（原码口径，缺省）；copy=零梯度延拓
@@ -59,13 +59,11 @@ _SCHEMA = {
         "scheme": ("str", "scheme"),
         "vis_order": ("str", "vis_order"),
         "viscous": ("bool", "viscous"),
-        "weno_tv": ("bool", "weno_tv"),
         "flux_scale": ("triple", "flux_scale"),
     },
     "time": {
         "dt": ("dt", "dt"),
         "end_time": ("number", "end_time"),
-        "end_step": ("int", "end_step"),
         "restart": ("restart", "restart"),
     },
     "case": {
@@ -137,7 +135,7 @@ def origins(name: str, case: str | None = None) -> list[str]:
     """参数的各个入口：``"命令行 <选项>"``、``"JSON <键>"``，没有的那一边不列。
 
     命令行选项从 ``main.build_parser`` 的选项表反查，JSON 键从 ``_SCHEMA`` 反查。
-    ``--no-viscous``、``--no-weno-tv`` 是把参数关掉的开关，和它关掉的参数算同一个。
+    ``--no-viscous`` 是把参数关掉的开关，和它关掉的参数算同一个。
     """
     from . import main                  # main 引用本模块，只能在用到时再导入
     negatives = tuple(negative for negative, positive in main._NEGATIVE_FLAGS
@@ -383,8 +381,6 @@ def _semantic_checks(values: dict[str, Any], sources: dict[str, str],
                 sources, "plate_x0",
                 f"case.plate_x0 must be less than plate_x1, got {values['plate_x0']:g} "
                 f"and {values['plate_x1']:g}"))
-    if "end_step" in values and values["end_step"] < 1:
-        raise ConfigError(blame(sources, "end_step", "time.end_step must be at least 1"))
 
 
 def load_config(path: str | os.PathLike[str],
@@ -461,6 +457,19 @@ def _checked_config(raw: dict[str, Any], directory: Path, case: str | None,
                 # 2026-11-27 起取消的两个字段：给出改法，免得照着旧 input.json 改半天
                 text += ("; these two fields were removed; use boundary.aoa, boundary.aoss and"
                          " boundary.inflow_profile (README 1.3)")
+            if section == "time" and "end_step" in unknown_fields:
+                # 2026-12-02 起只看 end_time：老配置里的 end_step = N 换成 end_time = N·dt
+                steps, dt, end_time = block.get("end_step"), block.get("dt"), block.get("end_time")
+                numbers = all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                              for v in (steps, dt)) and dt > 0
+                if numbers:                # 原来时间先到的，停的还是那个时间
+                    earlier = isinstance(end_time, (int, float)) and not isinstance(end_time, bool)
+                    target = min(steps * dt, end_time) if earlier else steps * dt
+                    how = f"replace end_step = {steps} by end_time = {target:.12g}"
+                else:
+                    how = "replace end_step = N by end_time = N * dt"
+                text += ("; time.end_step was removed, the run stops at end_time only: "
+                         + how)
             raise ConfigError(text)
         for name, value in block.items():
             kind, dest = spec[name]

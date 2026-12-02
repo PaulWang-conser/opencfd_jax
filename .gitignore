@@ -48,5 +48,21 @@ examples/ETDNS/output/
 examples/ETDNS/tecplot/
 examples/ETDNS/logs/
 
+# examples/LaminarSWBLI（Step 0 的验证算例）：网格、生成的剖面、检查点、结果、文章的 PDF 都不入库
+examples/LaminarSWBLI/*.cgns
+examples/LaminarSWBLI/*.pw
+examples/LaminarSWBLI/output/
+examples/LaminarSWBLI/wall.csv
+examples/LaminarSWBLI/*.npz
+examples/LaminarSWBLI/*.plt
+examples/LaminarSWBLI/run.log
+examples/LaminarSWBLI/wall.png
+examples/LaminarSWBLI/wall_compare.png
+examples/LaminarSWBLI/*.pdf
+
+# examples/WallJet（Step 2 的两个壁面射流样例）：切出来的多块网格、检查点不入库
+examples/WallJet/mesh/
+examples/WallJet/output*/
+
 # 参考文献的 PDF 不入库
 refs/

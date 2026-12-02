@@ -296,7 +296,7 @@ def test_saved_files_reassemble_to_the_single_block_state(tmp_path):
     out = tmp_path / "out"
     out.mkdir()
     main.run(support.run_args("x2", out_dir=str(out), end_time=STEPS * DT,
-                              end_step=STEPS, kstep_save=STEPS))
+                              kstep_save=STEPS))
     [path] = out.iterdir()
     meta, blocks, fields = io.load_checkpoint(str(path))
     assert meta["step"] == STEPS and meta["t"] == pytest.approx(STEPS * DT)

@@ -246,17 +246,6 @@ def test_up7_band_eps_rescaled_by_flux_scale():
     np.testing.assert_array_equal(with_scale[:, 4:], no_scale[:, 4:])
 
 
-def test_symbo_rejected_with_flux_scale():
-    """WENO7-SYMBO 未接入换算：s≠1 时必须明确拒绝（不静默跑错口径）。"""
-    grid = Grid(12, 13, 14)
-    cons = jnp.ones(grid.shape)
-    kw = dict(gamma=1.4, epsl_sw=0.0, bcs=("outflow",) * 3,
-              dxs=(1.0, 1.0, 1.0), scheme="WENO7-SYMBO")
-    import pytest as _pytest
-    with _pytest.raises(ValueError, match="SYMBO"):
-        _rhs_along_axis(cons, 2, grid, flux_scale=99.0, **kw)
-
-
 def test_omp6_thr_value_reaches_face():
     """flux_scale 路径给 OMP6 的阈值必须是 1e-10/s²（错的指数也能让
     "有差异"断言通过——直接捕获 face 收到的值，Astra 复审）。"""

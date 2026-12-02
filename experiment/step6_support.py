@@ -134,7 +134,7 @@ def external_flow_args(mesh) -> argparse.Namespace:
                      **({"inflow_profile": str(const_profile(mesh))} if has_inlet(mesh) else {})},
         "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
         "numerics": {"scheme": "WENO7", "vis_order": "CD8", "viscous": False},
-        "time": {"dt": 0.0001, "end_time": 0.0002, "end_step": 2},
+        "time": {"dt": 0.0001, "end_time": 0.0002},
         "output": {"dir": str(MESH_DIR / "out"), "kstep_show": 1,
                    "kstep_save": 2},
     }

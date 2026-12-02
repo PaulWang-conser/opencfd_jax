@@ -4,7 +4,7 @@
 
 ## 历史记录：第 0 步回归护栏
 
-对应 `11-16 我建议先对齐的.md` 第六节「第 0 步：固定当前基准」。这一步**不改任何功能**，
+对应移植阶段路线图（`11-16 我建议先对齐的.md`，2026-12-02 已删）第六节「第 0 步：固定当前基准」。这一步**不改任何功能**，
 只把当前程序的行为钉死：Sod / TG / Poiseuille / plate 各跑一小段，
 连同逐文件 sha256 一起存档。之后做第 1~9 步（MeshData、boundary.py、input.json、
 Gridgen 读取、case 插件化、多块串行、多块粘性、I/O、多 GPU）时，
@@ -185,8 +185,9 @@ cd D:\Desktop\ocfd2jax
 python -m pytest opencfd_jax/experiment/test_step3_config.py -q
 ```
 
-七例 JSON 配置仍放在 `experiment/cases/*.json`，但当前 `step0_cases.py` 只保留 4 条 CLI 用例；
-`channel_1step.json` / `channel_small_100step.json` / `sod_cfl_5step.json` 是历史遗留配置，不再被清单引用。
+`step0_cases.py` 的 4 条 CLI 用例各有一份 JSON 配置，放在 `experiment/cases/`（`sod_1step`、`tg_10step`、
+`poiseuille_5step`、`plate_1step`），同目录还有其他算例的配置。`channel` 算例和 CFL 自适应早删了，它们的
+三份旧配置（`channel_1step.json`、`channel_small_100step.json`、`sod_cfl_5step.json`）2026-12-02 删除。
 网格维数仍由命令行提供（JSON 明确不承载维数/边界开关）。用 JSON 重跑候选并比对：
 
 ```powershell
@@ -225,7 +226,7 @@ python -m pytest experiment/test_step3_5_axes.py -q
 ```powershell
 cd D:\Desktop\ocfd2jax
 python -m opencfd_jax.src.main --case sod --ni 16 --nj 4 --nk 4 --scheme UP7 `
-  --dt 5e-4 --end-step 3 --end-time 0.01 --kstep-show 1 --kstep-save 1 --out-dir tmp_new
+  --dt 5e-4 --end-time 1.5e-3 --kstep-show 1 --kstep-save 1 --out-dir tmp_new
 ```
 
 `Ak/Ai/As`、`Axx/Ayy/Azz` 仍是原码/物理度量键，不随计算轴改名；`dif_axis_map`

@@ -313,7 +313,7 @@ def test_callback_order_through_build_rhs_and_rk3():
 
     case["bc_apply"] = wrapper
     args = argparse.Namespace(case="plate", scheme="UP7", vis_order="CD6",
-                              viscous=False, weno_tv=False)
+                              viscous=False)
     rhs = main.build_rhs(case, args)
     rhs(case["cons0"])
     assert calls == ["bc"]
@@ -433,7 +433,7 @@ def test_build_rhs_reads_unified_boundary_execution(monkeypatch):
 
     monkeypatch.setattr(bnd, "build_execution", record)
     args = argparse.Namespace(case="plate", scheme="UP7", vis_order="CD6",
-                              viscous=False, weno_tv=False)
+                              viscous=False)
     main.build_rhs(plate_case, args)
     assert len(seen) == 1
     assert seen[0].mode == "plate"
@@ -496,7 +496,7 @@ def test_case_side_special_boundary_is_explicit_and_stage_connected():
         np.asarray(filled[..., case["grid"].nj:case["grid"].nj + LAP, :]))
 
     args = argparse.Namespace(case="sod", scheme="UP7", vis_order="CD6",
-                              viscous=False, weno_tv=False)
+                              viscous=False)
     rhs = main.build_rhs(case, args)
     rhs(case["cons0"])
     assert special.calls >= 1
@@ -535,7 +535,7 @@ def test_special_inlet_and_outflow_share_axis():
         np.asarray(actual[..., LAP + case["grid"].ni:]),
         np.asarray(q[..., LAP + case["grid"].ni:]))
     args = argparse.Namespace(case="sod", scheme="UP7", vis_order="CD6",
-                              viscous=False, weno_tv=False)
+                              viscous=False)
     got = main.build_rhs(case, args)(case["cons0"])
     assert np.all(np.isfinite(np.asarray(got)))
     ev = jnp.arange(4 * np.prod(case["grid"].shape[1:]), dtype=jnp.float64).reshape(

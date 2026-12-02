@@ -31,7 +31,7 @@ def test_non_positive_output_interval_is_rejected_at_startup(tmp_path, option, n
     """Covers AE5。"""
     out = tmp_path / "out"
     done = subprocess.run(
-        [sys.executable, "-m", "opencfd_jax.src.main", "--dt", "1e-4", "--end-step", "1",
+        [sys.executable, "-m", "opencfd_jax.src.main", "--dt", "1e-4", "--end-time", "1e-4",
          option, value, "--out-dir", str(out)],
         cwd=PROJECT, capture_output=True, text=True)
     assert done.returncode == 2, done.stderr
@@ -44,6 +44,6 @@ def test_non_positive_output_interval_is_rejected_at_startup(tmp_path, option, n
 @pytest.mark.parametrize("option, name, value", BAD, ids=IDS)
 def test_main_run_raises_config_error(option, name, value):
     args = main.build_parser().parse_args(
-        ["--dt", "1e-4", "--end-step", "1", option, value])
+        ["--dt", "1e-4", "--end-time", "1e-4", option, value])
     with pytest.raises(runtime_config.ConfigError, match=name):
         main.run(args)

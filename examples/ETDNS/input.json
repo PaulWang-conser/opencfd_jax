@@ -4,6 +4,6 @@
   "boundary": {"wall_temperature": 2.5},
   "physics": {"Re": 10000.0, "Ama": 3.0, "ref_t": 288.15, "pr": 0.7},
   "numerics": {"scheme": "WENO7", "viscous": true, "vis_order": "CD8"},
-  "time": {"dt": 0.00084, "end_time": 1000.0, "end_step": 200000, "restart": "initial.npz"},
+  "time": {"dt": 0.00084, "end_time": 1000.0, "restart": "initial.npz"},
   "output": {"dir": "output", "kstep_show": 100, "kstep_save": 10000}
 }

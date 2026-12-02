@@ -64,7 +64,7 @@ def _config(mesh, dt, out, **changes):
            "boundary": {"aoa": 0.0, "aoss": 0.0, "wall_temperature": 1.0},
            "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
            "numerics": {"scheme": "WENO7", "viscous": False, "vis_order": "CD8"},
-           "time": {"dt": dt, "end_step": 1},
+           "time": {"dt": dt, "end_time": dt},
            "output": {"dir": str(out), "kstep_show": 1, "kstep_save": 1}}
     for dotted, value in changes.items():
         section, key = dotted.split(".")
@@ -148,5 +148,5 @@ def test_multiblock_takes_the_largest_over_blocks(tmp_path, capsys):
                  **{"boundary.inflow_profile": str(support.CONST_PROFILE)})
     out = tmp_path / "x2"
     out.mkdir()
-    main.run(support.run_args("x2", out_dir=str(out), end_step=1, kstep_show=1, kstep_save=1))
+    main.run(support.run_args("x2", out_dir=str(out), end_time=1e-4, kstep_show=1, kstep_save=1))
     assert _reported(capsys.readouterr().out) == pytest.approx(whole, rel=1e-9)

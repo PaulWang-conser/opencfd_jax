@@ -79,8 +79,7 @@ def test_registry_drives_both_entries(tmp_path, monkeypatch, capsys):
 
     # CLI 入口
     args = main_mod.build_parser().parse_args(
-        ["--case", "minimal", "--end-step", "1", "--dt", "1e-4",
-         "--end-time", "1e-4"])
+        ["--case", "minimal", "--dt", "1e-4", "--end-time", "1e-4"])
     resolved = runtime_config.resolve_args({}, None, args)
     state = init.prepare(resolved)
     case = main_mod.build_rhs(state.case, resolved, execution=state.execution)
@@ -90,7 +89,7 @@ def test_registry_drives_both_entries(tmp_path, monkeypatch, capsys):
     # JSON 入口
     cfg = tmp_path / "m.json"
     cfg.write_text('{"case": {"name": "minimal"},'
-                   ' "time": {"dt": 1e-4, "end_step": 1}}', encoding="utf-8")
+                   ' "time": {"dt": 1e-4, "end_time": 1e-4}}', encoding="utf-8")
     loaded = runtime_config.load_config(str(cfg))
     assert loaded.values["case"] == "minimal"
 

@@ -48,11 +48,6 @@ def build_rhs(case, args, execution=None):
     dxs = desc.dxs
     axes = desc.axes
 
-    weno_tv = None
-    if args.scheme == "WENO7-SYMBO" and args.weno_tv:
-        from .schemes import WENO7_TV_LIMITER_DEFAULT, WENO7_TV_MAX_DEFAULT
-        weno_tv = (WENO7_TV_LIMITER_DEFAULT, WENO7_TV_MAX_DEFAULT)
-
     vis_order = {"CD6": 6, "CD8": 8}[args.vis_order]
     src = case.get("source")
     metrics = desc.metrics
@@ -70,7 +65,7 @@ def build_rhs(case, args, execution=None):
         # 边界点赋值 → 周期/鬼层处理 → 特殊回调。
         q = execution.prepare(q)
         du = inviscid_rhs(q, grid, gamma=gamma, bcs=bcs, axes=axes, dx=dxs,
-                          scheme=args.scheme, weno_tv=weno_tv, metrics=metrics,
+                          scheme=args.scheme, metrics=metrics,
                           dif_bound=dif_bound, zero_state_ghosts=False,
                           dif_axis_map=dif_axis_map, farfield=farfield,
                           faces=faces, fill_state_halos=False,
@@ -161,12 +156,8 @@ def build_parser(explicit_only=False):
              " required for multi-block meshes, JSON key numerics.flux_scale")
     add("--dt", type=float, default=None,
         help="fixed time step (required; CFL adaptation is no longer offered)")
-    add("--weno-tv", action="store_true",
-        help="enable the TV fast path of WENO7-SYMBO (linear weights in smooth regions)")
-    add("--no-weno-tv", action="store_true",
-        help="explicitly turn off the TV fast path of WENO7-SYMBO (overrides true from JSON)")
-    add("--end-time", type=float, default=0.2)
-    add("--end-step", type=int, default=10 ** 9)
+    add("--end-time", type=float, default=0.2,
+        help="the run stops when the accumulated time reaches this (JSON key time.end_time)")
     add("--Re", type=float, default=1.0e3)
     add("--Ama", type=float, default=0.1)
     add("--ref-t", type=float, default=None,
@@ -200,8 +191,7 @@ def build_parser(explicit_only=False):
     return p
 
 
-_NEGATIVE_FLAGS = (("no_viscous", "viscous"),
-                   ("no_weno_tv", "weno_tv"))
+_NEGATIVE_FLAGS = (("no_viscous", "viscous"),)
 
 
 def resolve_cli(parsed):
@@ -299,8 +289,8 @@ def _restart(args, state):
 def run(args):
     """执行一次完整计算：初始化状态、装配 RHS，然后推进、滤波、诊断并存盘。
 
-    ``args`` 通常由 :func:`main` 的命令行解析器生成；计算到 ``end_time`` 或
-    ``end_step`` 中任一条件满足时停止。输出只写物理内区，不包含鬼胞。
+    ``args`` 通常由 :func:`main` 的命令行解析器生成；从起点走完到 ``end_time`` 的
+    整步数（:func:`io.steps_to_end`）时停止。输出只写物理内区，不包含鬼胞。
 
     单块路径分两段：:func:`start` 做准备，:func:`advance` 推进。库接口（``library.py``）
     走的也是这两段。
@@ -368,6 +358,7 @@ def start(args, state=None) -> SimpleNamespace:
         raise runtime_config.ConfigError(runtime_config.blame(
             getattr(args, "config_sources", None), "dt",
             "a fixed dt must be given explicitly and be a positive finite number"))
+    _check_end_time(args)
     dt_mode = f"fixed({args.dt})"
     try:
         rhs(cons)
@@ -419,7 +410,8 @@ def start(args, state=None) -> SimpleNamespace:
 
     return SimpleNamespace(args=args, state=state, rhs=rhs, cons=cons, t=t, step=step,
                            grid=grid, params=params, prefix=prefix,
-                           effective_viscous=effective_viscous)
+                           effective_viscous=effective_viscous,
+                           total_steps=step + io.steps_to_end(t, args.end_time, args.dt))
 
 
 def advance(started):
@@ -439,7 +431,7 @@ def advance(started):
     step_jit = jax.jit(
         lambda q, dt_: execution.prepare(rk3_step(q, dt_, rhs)),
         donate_argnums=(0,))
-    while t < args.end_time and step < args.end_step:
+    while step < started.total_steps:
         dt = min(args.dt, args.end_time - t)
         try:
             cons = step_jit(cons, dt)
@@ -453,7 +445,7 @@ def advance(started):
         step += 1
         if step % args.kstep_show == 0:
             print(diagnostic_line(cons, grid, t, step, time.time() - t0))
-        if io.time_to_save(step, args.kstep_save, t >= args.end_time):
+        if io.time_to_save(step, args.kstep_save, step >= started.total_steps):
             path = f"{args.out_dir}/{io.checkpoint_name(prefix, step)}"
             try:
                 io.save_checkpoint(
@@ -472,12 +464,21 @@ def advance(started):
     print(f"done: t={t:.4f}, steps={step}, wall={time.time() - t0:.2f}s")
 
 
+def _check_end_time(args):
+    """end_time 和 dt 一样是运行必需的：有限、正。"""
+    if args.end_time is None or not (np.isfinite(args.end_time) and args.end_time > 0.0):
+        raise runtime_config.ConfigError(runtime_config.blame(
+            getattr(args, "config_sources", None), "end_time",
+            "end_time must be a positive finite number (time.end_time)"))
+
+
 def _validate_input_paths(args):
     """启动前检查输入文件；避免进入 JIT 后才因缺文件报错。"""
     sources = getattr(args, "config_sources", None)
     if args.dt is None or not (np.isfinite(args.dt) and args.dt > 0.0):
         raise runtime_config.ConfigError(runtime_config.blame(
             sources, "dt", "a fixed dt must be given explicitly and be a positive finite number"))
+    _check_end_time(args)
     if getattr(args, "mesh_format", None) == "cgns" \
             and not getattr(args, "mesh", None):
         raise runtime_config.ConfigError(runtime_config.blame(

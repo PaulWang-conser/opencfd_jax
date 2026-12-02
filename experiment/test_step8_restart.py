@@ -72,7 +72,7 @@ def build_special_boundary(case):
 
 
 def _builtin(case, out, *extra):
-    """内置网格的小算例（16×8×4）的参数；终止步数、输出间隔由 extra 给。"""
+    """内置网格的小算例（16×8×4）的参数；终止时间、输出间隔由 extra 给。"""
     return main.build_parser().parse_args(
         ["--case", case, "--dt", "1e-4", "--ni", "16", "--nj", "8", "--nk", "4",
          "--kstep-show", "1", "--kstep-save", "1", "--out-dir", str(out), *extra])
@@ -220,7 +220,7 @@ def test_runs_with_a_special_boundary_script_can_restart(tmp_path, monkeypatch, 
     """两种脚本都能从检查点续完；不依赖历史的在阈值内一致，把历史留在鬼胞里的超出阈值。
     启动信息里有一句不保证阈值内一致的提示。"""
     case = "sod"
-    args = _builtin(case, tmp_path, "--end-step", "2")
+    args = _builtin(case, tmp_path, "--end-time", "2e-4")
     args.specificboundary = _mount(monkeypatch, tmp_path, text, name)
     state = init.prepare(args)
     plain, again = _second_step(state, args, tmp_path / "c.npz")
@@ -238,26 +238,52 @@ def test_runs_with_a_special_boundary_script_can_restart(tmp_path, monkeypatch, 
 # ---- 3. 累计的终止条件和保存时机 ----
 
 def test_restart_counts_steps_and_saves_by_the_accumulated_step(tmp_path, capsys):
-    """从第 2 步的检查点续、终止步数 3：只跑一步。单独到达步数上限不存盘；到达终止
-    时间的那一步存盘。显示和保存都按累计的步号触发。"""
+    """从第 2 步的检查点续、终止时间 3 步：只跑一步，这一步到达终止时间就存盘（3 不是保存
+    间隔 5 的倍数也存）。显示和保存都按累计的步号触发。"""
     args = _builtin("sod", tmp_path)
     state = init.prepare(args)
     _save(tmp_path / "c2.npz", state.cons0, args, state, 2, 2 * args.dt)
     out = tmp_path / "out"
     out.mkdir()
-    capped = _restarting(args, out_dir=str(out), restart=str(tmp_path / "c2.npz"),
-                         end_step=3, end_time=1.0, kstep_save=5, kstep_show=3)
-    main.run(capped)
-    assert not list(out.iterdir())                       # 单独到达步数上限不存
-    first = capsys.readouterr().out
-    assert "( step 3 )" in first
-    main.run(_restarting(capped, end_time=3 * args.dt))  # 这一步到达终止时间
+    main.run(_restarting(args, out_dir=str(out), restart=str(tmp_path / "c2.npz"),
+                         end_time=3 * args.dt, kstep_save=5, kstep_show=3))
     assert [p.name for p in out.iterdir()] == [io.checkpoint_name("sod", 3)]
+    text = capsys.readouterr().out
+    assert "( step 3 )" in text
     meta = io.load_checkpoint(str(out / io.checkpoint_name("sod", 3)))[0]
     assert meta["step"] == 3 and meta["dt"] == pytest.approx(args.dt)
-    for text in (first, capsys.readouterr().out):
-        started = [line for line in text.splitlines() if line.startswith("restart")]
-        assert len(started) == 1 and "step=2" in started[0] and "t=" in started[0]
+    started = [line for line in text.splitlines() if line.startswith("restart")]
+    assert len(started) == 1 and "step=2" in started[0] and "t=" in started[0]
+
+
+def test_restart_from_a_shortened_last_step_still_ends_at_end_time(tmp_path):
+    """上一段在截短的步上停（end_time 是 4.5 步，第 5 步只走了半个 dt），从它的检查点续到
+    更晚的 end_time：步数按剩余时间算，最后一步还是正好落在 end_time 上。"""
+    first = tmp_path / "first"
+    first.mkdir()
+    args = _builtin("sod", first, "--end-time", "4.5e-4")
+    main.run(args)
+    out = tmp_path / "out"
+    out.mkdir()
+    main.run(_restarting(args, out_dir=str(out), restart=str(first / io.checkpoint_name("sod", 5)),
+                         end_time=7e-4))
+    assert sorted(p.name for p in out.iterdir()) == [
+        io.checkpoint_name("sod", step) for step in (6, 7, 8)]
+    meta = io.load_checkpoint(str(out / io.checkpoint_name("sod", 8)))[0]
+    assert meta["t"] == pytest.approx(7e-4) and meta["dt"] == pytest.approx(0.5e-4)
+
+
+def test_restarting_at_the_end_time_takes_no_step(tmp_path, capsys):
+    """到了 end_time 的检查点、同一个 end_time 再启动：一步都不走、不存盘，只报 done。"""
+    first = tmp_path / "first"
+    first.mkdir()
+    args = _builtin("sod", first, "--end-time", "3e-4")
+    main.run(args)
+    out = tmp_path / "out"
+    out.mkdir()
+    main.run(_restarting(args, out_dir=str(out), restart=str(first / io.checkpoint_name("sod", 3))))
+    assert not list(out.iterdir())
+    assert "steps=3" in capsys.readouterr().out
 
 
 # ---- 4. 只核对网格 ----
@@ -283,7 +309,7 @@ def test_restart_rejects_a_checkpoint_of_another_mesh(tmp_path, how, words):
     out.mkdir()
     with pytest.raises(runtime_config.ConfigError, match=words):
         main.run(_restarting(args, out_dir=str(out), restart=str(other),
-                             end_step=2, kstep_save=1, kstep_show=1))
+                             end_time=2 * DT, kstep_save=1, kstep_show=1))
     assert not list(out.iterdir())
 
 
@@ -307,7 +333,7 @@ def test_mesh_mismatch_is_one_line_from_the_command_line(tmp_path):
 def test_restart_from_a_checkpoint_written_before_this_step(tmp_path, capsys):
     """这一步之前写的检查点（cons_0..4，_meta 只记了算例名和 N）能续，在阈值内一致；
     启动信息里提示 zone 的名字和另外两维的尺寸没有核对。"""
-    args = _builtin("sod", tmp_path, "--end-step", "2", "--kstep-save", "5")
+    args = _builtin("sod", tmp_path, "--end-time", "2e-4", "--kstep-save", "5")
     state = init.prepare(args)
     one = support.formal_step(state, state.cons0, args.dt)
     old = tmp_path / "old.npz"
@@ -329,7 +355,7 @@ def test_default_is_not_to_restart():
 # ---- 5. 给反了、坏了、放不进去 ----
 
 def test_restart_rejects_a_multiblock_checkpoint(tmp_path):
-    args = _builtin("sod", tmp_path, "--end-step", "2")
+    args = _builtin("sod", tmp_path, "--end-time", "2e-4")
     state = init.prepare(args)
     grid, params = state.desc.grid, state.case["params"]
     field = io.primitive_field(state.cons0, grid, params)
@@ -348,7 +374,7 @@ def test_restart_rejects_a_multiblock_checkpoint(tmp_path):
 def test_restart_rejects_damaged_checkpoints(tmp_path, damage):
     """读不了、写到一半中断、不是检查点、缺 _meta、_meta 不是 JSON、_meta 不是对象、缺步号或
     时间：初始化错误。"""
-    args = _builtin("sod", tmp_path, "--end-step", "2")
+    args = _builtin("sod", tmp_path, "--end-time", "2e-4")
     state = init.prepare(args)
     path = tmp_path / "c.npz"
     _save(path, state.cons0, args, state, 1, args.dt)
@@ -389,7 +415,7 @@ def test_damaged_checkpoint_is_one_line_from_the_command_line(tmp_path):
 
 def test_restart_rejects_a_field_that_does_not_fit_this_interior(tmp_path):
     """旧检查点的场放不进这一次的内区（ni 相同、nj 不同）：初始化错误，不做广播。"""
-    args = _builtin("sod", tmp_path, "--end-step", "2")
+    args = _builtin("sod", tmp_path, "--end-time", "2e-4")
     state = init.prepare(args)
     old = tmp_path / "old.npz"
     _old_save(old, state.cons0, args, state, 1, args.dt, shape=(4, 6, 16))
@@ -400,7 +426,7 @@ def test_restart_rejects_a_field_that_does_not_fit_this_interior(tmp_path):
 # ---- 6. 路径 ----
 
 def test_json_restart_path_is_resolved_against_the_json_directory(tmp_path):
-    args = _builtin("sod", tmp_path, "--end-step", "2")
+    args = _builtin("sod", tmp_path, "--end-time", "2e-4")
     state = init.prepare(args)
     _save(tmp_path / "c.npz", state.cons0, args, state, 1, args.dt)
     path = tmp_path / "case.json"
@@ -537,7 +563,7 @@ def test_multiblock_restart_through_the_entry_matches_an_uninterrupted_run(tmp_p
 def test_multiblock_restart_rejects_a_checkpoint_of_another_mesh(tmp_path, how, words):
     """拦住的是块数、名字、尺寸的改变；坐标不同而结构相同的网格拦不住（方案 Assumptions
     第 2 条）。报配置错误，消息里点出对不上的项。"""
-    args = support.run_args("x2", out_dir=str(tmp_path), end_step=1, kstep_save=1, kstep_show=1)
+    args = support.run_args("x2", out_dir=str(tmp_path), end_time=DT, kstep_save=1, kstep_show=1)
     built = support.blocks("x2")
     listing = {"blocks": [{"name": block.name,
                            "size": [block.grid.ni, block.grid.nj, block.grid.nk]}
@@ -564,17 +590,17 @@ def test_multiblock_restart_works_without_positions_in_the_block_list(tmp_path):
     args = argparse.Namespace(**{
         **vars(support.external_flow_args(support.MESH_DIR / "step7-stair.cgns")),
         "flux_scale": (144.0, 144.0, 144.0), "out_dir": str(out),
-        "end_step": 1, "kstep_save": 1, "kstep_show": 1})
+        "end_time": DT, "kstep_save": 1, "kstep_show": 1})
     main.run(args)
     [first] = out.iterdir()
     assert "start" not in io.load_checkpoint(str(first))[1]["blocks"][0]
     main.run(_restarting(args, out_dir=str(again), restart=str(first),
-                         end_step=2, kstep_save=2, kstep_show=2))
+                         end_time=2 * DT, kstep_save=2, kstep_show=2))
     assert [p.name for p in again.iterdir()] == [io.checkpoint_name(args.out_prefix, 2)]
 
 
 def test_multiblock_restart_rejects_a_single_block_checkpoint(tmp_path):
-    args = support.run_args("x2", out_dir=str(tmp_path), end_step=1, kstep_save=1, kstep_show=1)
+    args = support.run_args("x2", out_dir=str(tmp_path), end_time=DT, kstep_save=1, kstep_show=1)
     built = support.blocks("x2")
     single = tmp_path / "single.npz"
     field = io.primitive_field(built.blocks[0].cons0, built.blocks[0].grid,
@@ -589,7 +615,7 @@ def test_multiblock_restart_rejects_a_single_block_checkpoint(tmp_path):
 @pytest.mark.parametrize("damage", ["not-npz", "no-step", "blocks-list"])
 def test_multiblock_restart_rejects_damaged_checkpoints(tmp_path, damage):
     """坏文件、缺步号：与单块的报法相同。块清单是合法的 JSON、但不是对象：也是初始化错误。"""
-    args = support.run_args("x2", out_dir=str(tmp_path), end_step=1, kstep_save=1, kstep_show=1)
+    args = support.run_args("x2", out_dir=str(tmp_path), end_time=DT, kstep_save=1, kstep_show=1)
     built = support.blocks("x2")
     params = step7.reference().case["params"]
     path = tmp_path / "c.npz"
@@ -617,7 +643,7 @@ def test_multiblock_restart_rejects_damaged_checkpoints(tmp_path, damage):
 def test_restart_refuses_to_overwrite_its_own_checkpoint(tmp_path):
     """检查点的文件名里步号比它记的步号大（比如改过名），又在输出目录里：续算写到那一步
     会把输入覆盖。启动时就报配置错误，输入文件原样保留。"""
-    args = _builtin("sod", tmp_path, "--end-step", "3", "--kstep-save", "1")
+    args = _builtin("sod", tmp_path, "--end-time", "3e-4", "--kstep-save", "1")
     state = init.prepare(args)
     renamed = tmp_path / io.checkpoint_name("sod", 2)
     _save(renamed, state.cons0, args, state, 1, args.dt)     # 文件名是第 2 步，记的步号是 1
@@ -629,7 +655,7 @@ def test_restart_refuses_to_overwrite_its_own_checkpoint(tmp_path):
 
 
 def test_multiblock_restart_refuses_to_overwrite_its_own_checkpoint(tmp_path):
-    args = support.run_args("x2", out_dir=str(tmp_path), end_step=3, kstep_save=1, kstep_show=1)
+    args = support.run_args("x2", out_dir=str(tmp_path), end_time=3 * DT, kstep_save=1, kstep_show=1)
     built = support.blocks("x2")
     renamed = tmp_path / io.checkpoint_name("x2", 2)
     _multi_checkpoint(renamed, built, {block.name: block.cons0 for block in built.blocks},
@@ -645,7 +671,7 @@ def test_an_empty_restart_path_means_no_restart(tmp_path, capsys):
     out = tmp_path / "out"
     done = subprocess.run(
         [sys.executable, "-m", "opencfd_jax.src.main", "--case", "sod", "--dt", "1e-4",
-         "--ni", "16", "--nj", "8", "--nk", "4", "--restart", "", "--end-step", "1",
+         "--ni", "16", "--nj", "8", "--nk", "4", "--restart", "", "--end-time", "1e-4",
          "--kstep-save", "1", "--out-dir", str(out)], cwd=PROJECT, capture_output=True,
         text=True)
     assert done.returncode == 0, done.stderr
@@ -654,7 +680,7 @@ def test_an_empty_restart_path_means_no_restart(tmp_path, capsys):
     multi = tmp_path / "multi"
     multi.mkdir()
     main.run(support.run_args("x2", out_dir=str(multi), restart="",
-                              end_step=1, kstep_save=1, kstep_show=1))
+                              end_time=DT, kstep_save=1, kstep_show=1))
     assert [p.name for p in multi.iterdir()] == [io.checkpoint_name("x2", 1)]
     assert not [line for line in capsys.readouterr().out.splitlines()
                 if line.startswith("restart")]
@@ -662,11 +688,11 @@ def test_an_empty_restart_path_means_no_restart(tmp_path, capsys):
 
 def test_a_checkpoint_of_another_grid_size_is_a_config_error(tmp_path):
     """正式入口写出的 16×8×4 的检查点，拿到 20×8×4 上续算：先核对网格，报配置错误。"""
-    main.run(_builtin("sod", tmp_path, "--end-step", "1"))
+    main.run(_builtin("sod", tmp_path, "--end-time", "1e-4"))
     [checkpoint] = tmp_path.glob("*.npz")
     out = tmp_path / "out"
     out.mkdir()
-    wider = _builtin("sod", out, "--ni", "20", "--end-step", "2")
+    wider = _builtin("sod", out, "--ni", "20", "--end-time", "2e-4")
     with pytest.raises(runtime_config.ConfigError, match="size"):
         main.run(_restarting(wider, restart=str(checkpoint)))
     assert not list(out.iterdir())
@@ -677,12 +703,12 @@ def test_meta_records_the_actual_zone_name(tmp_path):
     """--cgns-zone 前后带空白时选中的还是同一个 zone，_meta 里记它的原名；自动选区的运行
     能从它续算。"""
     args = _restarting(step7.viscous_args(step7.SOURCE), cgns_zone="  blk-1  ",
-                       out_dir=str(tmp_path), end_step=1, kstep_save=1, kstep_show=1)
+                       out_dir=str(tmp_path), end_time=DT, kstep_save=1, kstep_show=1)
     main.run(args)
     [checkpoint] = tmp_path.glob("*.npz")
     meta, _, _ = io.load_checkpoint(str(checkpoint))
     assert meta["mesh"]["zone"] == "blk-1"
-    main.run(_restarting(args, cgns_zone=None, restart=str(checkpoint), end_step=2,
+    main.run(_restarting(args, cgns_zone=None, restart=str(checkpoint), end_time=2 * DT,
                          kstep_save=2, kstep_show=2))
 
 
@@ -692,7 +718,7 @@ def test_meta_records_the_actual_zone_name(tmp_path):
 # 读 JSON 时只解析它的相对路径、不核对存在：命令行给了 ``--restart`` 时 JSON 的这一个不生效，
 # 合并以后只核对最终生效的那一个。其余路径字段（``mesh.file``）照旧在读 JSON 时就核对。
 
-SMALL = ("--ni", "16", "--nj", "8", "--nk", "4", "--end-step", "1", "--kstep-save", "1")
+SMALL = ("--ni", "16", "--nj", "8", "--nk", "4", "--end-time", "1e-4", "--kstep-save", "1")
 
 
 def _case_json(tmp_path, restart):
@@ -742,12 +768,12 @@ def test_stale_restart_in_json_does_not_block_a_command_line_restart(tmp_path, c
     按命令行的续算。"""
     first = tmp_path / "first"
     first.mkdir()
-    main.run(_builtin("sod", first, "--end-step", "1"))
+    main.run(_builtin("sod", first, "--end-time", "1e-4"))
     [good] = first.glob("*.npz")
     path = _case_json(tmp_path, "moved-away.npz")
     out = tmp_path / "out"
     main.main(["--config", str(path), "--restart", str(good), "--ni", "16", "--nj", "8",
-               "--nk", "4", "--end-step", "2", "--kstep-save", "1", "--out-dir", str(out)])
+               "--nk", "4", "--end-time", "2e-4", "--kstep-save", "1", "--out-dir", str(out)])
     lines = capsys.readouterr().out.splitlines()
     assert any(line.startswith(f"restart: file={good} step=1 ") for line in lines)
     assert [p.name for p in out.iterdir()] == [io.checkpoint_name("sod", 2)]

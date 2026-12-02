@@ -99,7 +99,7 @@ def test_load_config_parses_top_level_string(tmp_path):
     cfg_file = tmp_path / "run.json"
     cfg_file.write_text(
         '{"case": {"name": "sod"}, "specificboundary": "demo.py",'
-        ' "time": {"dt": 1e-4, "end_step": 1}}', encoding="utf-8")
+        ' "time": {"dt": 1e-4, "end_time": 1e-4}}', encoding="utf-8")
     cfg = runtime_config.load_config(str(cfg_file))
     assert cfg.values["specificboundary"] == "demo.py"
     bad = tmp_path / "bad.json"
@@ -172,7 +172,7 @@ def test_single_block_cgns_with_plain_inflow_mounts_and_runs(tmp_path, monkeypat
                             "inflow_profile": str(support.CONST_PROFILE)},
                "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
                "numerics": {"scheme": "WENO7", "viscous": False, "vis_order": "CD8"},
-               "time": {"dt": 1e-4, "end_step": 1},
+               "time": {"dt": 1e-4, "end_time": 1e-4},
                "output": {"dir": str(tmp_path / name), "kstep_show": 1, "kstep_save": 1}}
         if script is not None:
             cfg["specificboundary"] = script

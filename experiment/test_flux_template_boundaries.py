@@ -89,12 +89,3 @@ def test_omp6_upper_wall_uses_ocfd_weno_faces():
     assert float(m[n - 3]) == pytest.approx(float(schemes._weno5_face_M(fm)[n - 3]))
     assert float(p[n]) == pytest.approx(float(1.5 * fp[LAP + n - 1] - 0.5 * fp[LAP + n - 2]))
     assert float(m[n]) == pytest.approx(float(fm[LAP + n - 1]))
-
-
-def test_symbo_rhs_applies_boundary_flags():
-    n = 16
-    f = jnp.asarray(np.random.default_rng(35).normal(size=n + 2 * LAP))
-    p, m = schemes._weno7_symbo_face_P(f), schemes.weno7_symbo_face_M(f)
-    p, m = schemes.flux_band_faces(p, m, f, f, lo=True, hi=False)
-    expected = -(p[1:] + m[1:] - p[:-1] - m[:-1])
-    np.testing.assert_allclose(schemes.weno7_symbo_rhs_along_last_axis(f, f, bound=(1, 0)), expected)

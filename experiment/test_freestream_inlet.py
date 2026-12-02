@@ -60,7 +60,7 @@ def _config(mesh, profile=None, aoa=0.0, aoss=0.0, flux_scale=None, out="out"):
     return {"case": {"name": "external_flow"}, "mesh": {"format": "cgns", "file": str(mesh)},
             "boundary": boundary,
             "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
-            "numerics": numerics, "time": {"dt": 1e-4, "end_step": 1},
+            "numerics": numerics, "time": {"dt": 1e-4, "end_time": 1e-4},
             "output": {"dir": out, "kstep_show": 1, "kstep_save": 1}}
 
 

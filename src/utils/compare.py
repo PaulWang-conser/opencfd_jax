@@ -427,7 +427,7 @@ def main():
                               f"against the original code must give it explicitly")
     sp2.add_argument("--p-grad", type=float, default=0.1)
     sp2.add_argument("--scheme", default="UP7",
-                     help="inviscid scheme: UP7/WENO5/WENO7/WENO7-SYMBO/NND2/"
+                     help="inviscid scheme: UP7/WENO5/WENO7/NND2/"
                           "OMP6-1/2/3, or OMP6_HR/OMP6_LD/OMP6_CD8 from the original code's in "
                           "file")
     sp2.add_argument("--viscous", action="store_true",

@@ -65,7 +65,7 @@ def _args(tmp_path, mesh, name, **changes):
            "boundary": {"aoa": 0.0, "aoss": 0.0, "wall_temperature": 1.0},
            "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
            "numerics": {"scheme": "WENO7", "viscous": False, "vis_order": "CD8"},
-           "time": {"dt": DT, "end_step": 1},
+           "time": {"dt": DT, "end_time": DT},
            "output": {"dir": str(tmp_path / name), "kstep_show": 1, "kstep_save": 1}}
     for dotted, value in changes.items():
         section, key = dotted.split(".")
@@ -156,7 +156,7 @@ def _start(tmp_path, single, multi, sidecar, viscous):
 
 @pytest.mark.parametrize("viscous, order", RUNS, ids=RUN_NAMES)
 def test_multiblock_matches_the_single_block(tmp_path, assembled, viscous, order):
-    numerics = {"numerics.viscous": viscous, "numerics.vis_order": order, "time.end_step": STEPS}
+    numerics = {"numerics.viscous": viscous, "numerics.vis_order": order, "time.end_time": STEPS * DT}
     single = _args(tmp_path, assembled.single, "single", **numerics)
     multi = _args(tmp_path, assembled.copy, "multi", **numerics,
                   **{"numerics.flux_scale": list(SCALE)})
@@ -247,7 +247,7 @@ def _library(mesh, out, restart, viscous, order, scale=None):
         "boundary": {"aoa": 0.0, "aoss": 0.0, "wall_temperature": 1.0},
         "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
         "numerics": {**numerics, **({"flux_scale": list(scale)} if scale else {})},
-        "time": {"dt": DT, "end_step": STEPS, "restart": str(restart)},
+        "time": {"dt": DT, "end_time": STEPS * DT, "restart": str(restart)},
         "output": {"dir": str(out), "kstep_show": STEPS, "kstep_save": STEPS}})
 
 
@@ -324,7 +324,7 @@ def test_a_boundary_function_gives_the_same_result_as_the_whole_block(
         tmp_path, assembled, which, viscous, order):
     """同一个边界函数交给整块和五块（配置写成字典、走库），从同一份检查点起步各走两步：
     每一步的末态拼回整块，四层里都在阈值内。"""
-    numerics = {"numerics.viscous": viscous, "numerics.vis_order": order, "time.end_step": STEPS}
+    numerics = {"numerics.viscous": viscous, "numerics.vis_order": order, "time.end_time": STEPS * DT}
     start = _start(tmp_path, _args(tmp_path, assembled.single, "start-single", **numerics),
                    _args(tmp_path, assembled.copy, "start-multi", **numerics,
                          **{"numerics.flux_scale": list(SCALE)}), assembled.sidecar, viscous)

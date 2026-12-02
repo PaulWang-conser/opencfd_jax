@@ -24,8 +24,7 @@ from .boundary import (LAP, NONREFLECTING, NVARS, OUTFLOW, PERIODIC, WALL, fill_
                        zero_nonperiodic_ghosts)
 from .fields import array_axis
 from .schemes import (_BAND_EP, _WENO5_EPS, _WENO7_EPS, SOLVE_SCHEMES,
-                    steger_warming, up7_rhs_along_last_axis,
-                    weno7_symbo_rhs_along_last_axis)
+                    steger_warming, up7_rhs_along_last_axis)
 from .viscous import dif_bound_for_axis
 
 
@@ -120,13 +119,13 @@ def cfl_report(cfl) -> str:
 
 
 def _rhs_along_axis(cons, axis, grid, gamma, epsl_sw, bcs, dxs,
-                    scheme="UP7", weno_tv=None, bound=None, metric=None,
+                    scheme="UP7", bound=None, metric=None,
                     zero_flux_ghosts=False, zero_state_ghosts=False,
                     farfield=None, faces=None, fill_state_halos=True,
                     flux_scale=1.0, nonref=(False, False)):
     """单方向无粘 RHS：分裂 → 鬼胞填充 → 面通量 → 差分 → 铺回全场。
 
-    scheme: "UP7" 或 "WENO7-SYMBO"；weno_tv: None 或 (limiter, tv_max)。
+    scheme: "UP7"，或 SOLVE_SCHEMES 里登记的名字（NND2、WENO5、WENO7、OMP6-1/2/3）。
     bound: None 或 (lo,hi)，该方向两侧是否走原码面通量边界带（DIF_BOUND）。
     metric: None 或 (A1,A2,A3)，该方向的余子式场（随 cons 同形状）；
             给出时按原码 `Stager_Warming` 把面面积 ss=|A| 装进分裂通量。
@@ -137,10 +136,9 @@ def _rhs_along_axis(cons, axis, grid, gamma, epsl_sw, bcs, dxs,
     flux_scale: 该方向 JAX/OCFD 分裂通量的单位比 s（见 flux_scales_for）。
             β 是通量二次式，WENO5/WENO7 主模板、所有边界带 epsilon 和
             OMP6 极值判据阈值都除以 s²，使权重与 OCFD 同口径（Step 4.9
-            定点复算：差 1.04 → 2.65e-13）。UP7 无 epsilon、只换算边界带；
-            WENO7-SYMBO 未接入换算，s≠1 时明确拒绝。
+            定点复算：差 1.04 → 2.65e-13）。UP7 无 epsilon、只换算边界带。
     nonref: (低侧, 高侧) 是否为无反射面（原码 NON_REFLETION）。由 inviscid_rhs
-            按六侧描述算好传入；WENO7-SYMBO 不支持，该轴开无反射时明确拒绝。
+            按六侧描述算好传入。
     """
     # 原码声速和分裂内核覆盖含鬼层区域，先准备状态，再逐点计算分裂通量。
     if fill_state_halos:
@@ -191,23 +189,6 @@ def _rhs_along_axis(cons, axis, grid, gamma, epsl_sw, bcs, dxs,
             du_var = up7_rhs_along_last_axis(fp[var], fm[var], dxs[axis], bound=bound,
                                              band_eps=eps_kwargs.get("band_eps"),
                                              stable=stable, nonref=nonref)
-        elif scheme == "WENO7-SYMBO":
-            if nonref[0] or nonref[1]:
-                raise ValueError(
-                    "WENO7-SYMBO does not support non-reflecting (nonreflecting) boundaries yet: "
-                    "the low side or the high side of this axis is marked non-reflecting, use a "
-                    "registered scheme such as WENO7 instead")
-            if flux_scale != 1.0:
-                raise ValueError(
-                    "WENO7-SYMBO does not yet apply the flux_scale conversion (the main stencil "
-                    "epsilon, "
-                    "tv_max_cap and the boundary band band_eps are not scaled by s); "
-                    "this scheme combined with the CGNS metrics convention is to be completed when "
-                    "its own comparison against the original code starts")
-            tv = weno_tv if weno_tv is not None else (None, None)
-            du_var = weno7_symbo_rhs_along_last_axis(
-                fp[var], fm[var], dxs[axis], tv_limiter=tv[0], tv_max_cap=tv[1],
-                bound=bound)
         elif scheme in SOLVE_SCHEMES:
             du_var = SOLVE_SCHEMES[scheme](fp[var], fm[var], dxs[axis], bound=bound,
                                            stable=stable, nonref=nonref,
@@ -241,7 +222,7 @@ def _nonref_per_axis(bcs, faces):
 
 
 def inviscid_rhs(cons, grid, gamma=1.4, epsl_sw=0.0, bcs=None, axes=(0,), dx=None,
-                scheme="UP7", weno_tv=None, metrics=None, dif_bound=None,
+                scheme="UP7", metrics=None, dif_bound=None,
                 zero_flux_ghosts=False, zero_state_ghosts=False,
                 dif_axis_map=(0, 1, 2), farfield=None, faces=None,
                 fill_state_halos=True, flux_scale=None):
@@ -299,7 +280,7 @@ def inviscid_rhs(cons, grid, gamma=1.4, epsl_sw=0.0, bcs=None, axes=(0,), dx=Non
                     ("Asx", "Asy", "Asz"))[axis]
             metric = tuple(metrics[k] for k in keys)
         du = du.at[sl].add(_rhs_along_axis(cons, axis, grid, gamma, epsl_sw, bcs, dxs,
-                                           scheme, weno_tv, bound, metric=metric,
+                                           scheme, bound, metric=metric,
                                            zero_flux_ghosts=zero_flux_ghosts,
                                            zero_state_ghosts=zero_state_ghosts,
                                            farfield=farfield, faces=faces,

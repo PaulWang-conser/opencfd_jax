@@ -42,7 +42,7 @@ def _module(name):
 
 
 stats = _module("stats")
-clbl = _module("clbl")
+from opencfd_jax.src.utils import clbl  # noqa: E402
 make_initial_field = _module("make_initial_field")
 run_etdns = _module("run_etdns")
 forcing = _module("forcing")
@@ -163,7 +163,7 @@ def _small_box(tmp_path):
               "boundary": {"wall_temperature": 2.5},
               "physics": {"Re": 1000.0, "Ama": 3.0, "ref_t": 288.15, "pr": 0.7},
               "numerics": {"scheme": "WENO7", "viscous": True, "vis_order": "CD8"},
-              "time": {"dt": 1e-4, "end_step": 12, "restart": "initial.npz"},
+              "time": {"dt": 1e-4, "end_time": 12e-4, "restart": "initial.npz"},
               "output": {"dir": "out", "kstep_show": 12, "kstep_save": 12}}
     path = tmp_path / "input.json"
     path.write_text(json.dumps(config), encoding="utf-8")
@@ -237,7 +237,7 @@ def _prepared(tmp_path):
 def test_run_etdns_collects_two_phases_and_stops_when_they_are_done(tmp_path, monkeypatch):
     config, y = _prepared(tmp_path)
     _settings(monkeypatch, tmp_path)
-    assert run_etdns.main(["--config", str(config)]) == 0                        # 两段走完在第 9 步停下，没到 end_step=12
+    assert run_etdns.main(["--config", str(config)]) == 0                        # 两段走完在第 9 步停下，没到 end_time（12 步）
     with (tmp_path / "run.csv").open(encoding="utf-8", newline="") as handle:
         rows = list(csv.DictReader(handle))
     assert [(r["step"], r["phase"], r["samples"]) for r in rows] == [

@@ -13,7 +13,7 @@
 | 文件 | 来历 |
 |---|---|
 | `MaederM3.cgns`、`MaederM3.pw` | Pointwise 画的网格，j− `BCWall`，j+ `BCFarfield`，i±、k± `BCSymmetryPolar` |
-| `clbl.py` | CLBL 层流边界层程序的转写，出 `flow1d-inlet.dat` |
+| `flow1d-inlet.dat` | 层流剖面（生成的，不入库）：由 `src/utils/clbl.py` 出 |
 | `make_initial_field.py` | 层流剖面加三维随机扰动，写成第 0 步的检查点 |
 | `forcing.py` | 强迫项 Z0（文章 (A12)），出 `forcing_lam.npz` |
 | `run_etdns.py` | 推进、两段统计、发散判断 |
@@ -29,13 +29,13 @@
 ## 怎么从头跑
 
 先准备网格：`MaederM3.cgns` 和 `.pw` 不入库，换一份检出要先把它放回本目录，画法见 `方案与核对.md` 5.1，
-壁法向的 200 个坐标就是 `wall_normal_A.txt`。没有网格也能先出层流剖面：`python clbl.py --y-file wall_normal_A.txt`。
+壁法向的 200 个坐标就是 `wall_normal_A.txt`。没有网格也能先出层流剖面：`python -m opencfd_jax.src.utils.clbl --y-file wall_normal_A.txt --out flow1d-inlet.dat`。
 
 在本目录下，GPU 的环境是 WSL 里的 `~/venv-jax/bin/python`。
 
 | 步 | 命令 | 做什么 |
 |---|---|---|
-| 1 | `python clbl.py` | 层流剖面 `flow1d-inlet.dat`：Re_δ1=10⁴ 的平板层流边界层，按网格沿 j 的 200 个点逐点给值 |
+| 1 | `python -m opencfd_jax.src.utils.clbl --mesh MaederM3.cgns --out flow1d-inlet.dat` | 层流剖面 `flow1d-inlet.dat`：Re_δ1=10⁴ 的平板层流边界层，按网格沿 j 的 200 个点逐点给值 |
 | 2 | `python make_initial_field.py --amplitude 0.05` | 初始场 `initial.npz`：层流剖面加随机扰动（`--amplitude` 是包络峰值处流向脉动的平面均方根） |
 | 3 | `python forcing.py` | 强迫项 `forcing_lam.npz`：层流解在 Re_δ1=10⁴ 那一站的 ∂F̄/∂x |
 | 4 | `python run_etdns.py --forcing forcing_lam.npz` | 推进到 `T_COLL` 开始取平均，再取 `N_MEAN` 步平均和 `N_RMS` 步脉动，三段完成自己停 |

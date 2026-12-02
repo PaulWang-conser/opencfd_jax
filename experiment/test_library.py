@@ -63,7 +63,7 @@ def _config(out, **changes):
                         "inflow_profile": str(CONST)},
            "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
            "numerics": {"scheme": "WENO7", "viscous": False, "vis_order": "CD8"},
-           "time": {"dt": DT, "end_step": 1},
+           "time": {"dt": DT, "end_time": DT},
            "output": {"dir": str(out), "kstep_show": 1, "kstep_save": 1}}
     for dotted, value in changes.items():
         section, key = dotted.split(".")
@@ -199,7 +199,7 @@ def test_load_takes_any_path_like_object(tmp_path):
 # ---- 2、3. 不传边界函数：和命令行逐位相同 ----
 
 def test_without_a_boundary_function_the_library_is_the_command_line(tmp_path, capsys):
-    three = {"time.end_step": 3}
+    three = {"time.end_time": 3 * DT}
     main.main(["--config", str(_write(tmp_path, _config(tmp_path / "cli", **three), "cli"))])
     capsys.readouterr()
     got = list(oj.steps(_load(tmp_path, _config(tmp_path / "lib", **three), "lib")))
@@ -217,7 +217,7 @@ def test_without_a_boundary_function_the_library_is_the_command_line(tmp_path, c
     assert isinstance(final, np.ndarray) and final.shape == (5, 40, 40, 100)
 
     # 续算：从命令行存下的第 2 步接着算两步，和命令行自己的续算比
-    again = {"time.restart": str(tmp_path / "cli" / io.checkpoint_name(PREFIX, 2)), "time.end_step": 4}
+    again = {"time.restart": str(tmp_path / "cli" / io.checkpoint_name(PREFIX, 2)), "time.end_time": 4 * DT}
     main.main(["--config", str(_write(tmp_path, _config(tmp_path / "cli2", **again), "cli2"))])
     capsys.readouterr()
     again_case = _load(tmp_path, _config(tmp_path / "lib2", **again), "lib2")
@@ -234,9 +234,9 @@ def test_nothing_to_advance(tmp_path, capsys):
     起点的流场和检查点里的那一份在阈值内相同，不逐位相同：读回时要经过原始量到守恒量再回来
     的一次换算，差在舍入量级。
     """
-    main.main(["--config", str(_write(tmp_path, _config(tmp_path / "cli", **{"time.end_step": 2}), "cli"))])
+    main.main(["--config", str(_write(tmp_path, _config(tmp_path / "cli", **{"time.end_time": 2 * DT}), "cli"))])
     capsys.readouterr()
-    done = {"time.restart": str(tmp_path / "cli" / io.checkpoint_name(PREFIX, 2)), "time.end_step": 2}
+    done = {"time.restart": str(tmp_path / "cli" / io.checkpoint_name(PREFIX, 2)), "time.end_time": 2 * DT}
     assert list(oj.steps(_load(tmp_path, _config(tmp_path / "lib", **done), "lib"))) == []
     assert not list((tmp_path / "lib").iterdir())
     support.compare(_saved(tmp_path / "cli", 2),
@@ -296,7 +296,7 @@ def _fp32(tmp_path, name, **changes):
 def test_the_caller_keeps_his_own_precision_between_steps(tmp_path):
     """第 4 轮必须改 1：``steps`` 交出结果的间隙里，全局精度是调用者的。交错推进 FP64 和
     FP32 两个算例、提前关闭，精度都不串用；交错取步的结果和各自单独跑逐位相同。"""
-    two = {"time.end_step": 2}
+    two = {"time.end_time": 2 * DT}
     fp64 = _load(tmp_path, _config(tmp_path / "a64", **two), "a64")
     fp32 = _fp32(tmp_path, "a32", **two)
     assert config.precision_name() == "float64"      # 建生成器不动精度
@@ -320,7 +320,7 @@ def test_a_step_generator_respects_precision_changes_in_the_gap(tmp_path):
     """第 4 轮复审必须改 1：调用者在两次取步之间**主动改**自己的精度，改动被保留——
     第二步交出后他停在改后的精度上；暂停后关闭、推进抛错，也还原到最近一次进入时的
     设置。"""
-    two = {"time.end_step": 2}
+    two = {"time.end_time": 2 * DT}
     case = _load(tmp_path, _config(tmp_path / "chg", **two), "chg")
     stream = oj.steps(case)
     next(stream)                                     # 第一步：交出后调用者在 FP64
@@ -341,7 +341,7 @@ def test_an_advance_error_gives_the_current_precision_back(tmp_path, monkeypatch
     """三审必须改 2：异常要来自推进路径，还原目标是**当次进入时**的精度——调用者取完
     第一步切到 FP32，第二次推进（存盘）抛错，异常抛出后他停在 FP32。撤掉生成器的异常
     恢复时，全局会留在算例的 FP64，这条回归会挂。"""
-    two = {"time.end_step": 2, "output.kstep_save": 1}
+    two = {"time.end_time": 2 * DT, "output.kstep_save": 1}
     case = _load(tmp_path, _config(tmp_path / "adv", **two), "adv")
     real, calls = io.save_checkpoint, {"n": 0}
 
@@ -436,7 +436,7 @@ def _multiblock_saved(directory, step):
 
 def test_multiblock_library_matches_the_command_line(tmp_path, capsys):
     """多块的库对命令行（AE2）：每步每块逐位相同；run 返回最后一步；续算；一步没走返回起点。"""
-    three = {"time.end_step": 3}
+    three = {"time.end_time": 3 * DT}
     main.main(["--config",
                str(_write(tmp_path, _multiblock_config(tmp_path / "cli", **three), "cli"))])
     capsys.readouterr()
@@ -458,7 +458,7 @@ def test_multiblock_library_matches_the_command_line(tmp_path, capsys):
 
     # 续算：从命令行存下的第 2 步接着算两步，和命令行自己的续算比
     again = {"time.restart": str(tmp_path / "cli" / io.checkpoint_name(X2_PREFIX, 2)),
-             "time.end_step": 4}
+             "time.end_time": 4 * DT}
     main.main(["--config",
                str(_write(tmp_path, _multiblock_config(tmp_path / "cli2", **again), "cli2"))])
     capsys.readouterr()
@@ -480,7 +480,7 @@ def test_multiblock_nothing_to_advance(tmp_path, capsys):
                str(_write(tmp_path, _multiblock_config(tmp_path / "cli"), "cli"))])
     capsys.readouterr()
     done = {"time.restart": str(tmp_path / "cli" / io.checkpoint_name(X2_PREFIX, 1)),
-            "time.end_step": 1}
+            "time.end_time": DT}
     assert list(oj.steps(_load(tmp_path, _multiblock_config(tmp_path / "lib", **done), "lib"))) == []
     assert not list((tmp_path / "lib").iterdir())
     fields = oj.run(_load(tmp_path, _multiblock_config(tmp_path / "again", **done), "again"))
@@ -742,7 +742,7 @@ def test_with_a_boundary_function_the_multiblock_still_matches_the_whole_block(t
     i 下标分区）在整块上写一次，在多块上每块各写一次。切口层（左块的最后一列、右块
     的第一列）两边都归左块写，右块那份靠同步。走两步，末态在阈值内；规则确实生效
     （末态里被改的那段远场边界点就是写进去的值——回调在每次准备的最后执行）。"""
-    two = {"time.end_step": 2}
+    two = {"time.end_time": 2 * DT}
     runs = (("whole", _load(tmp_path, _config(tmp_path / "whole", **two), "whole"),
              _far_rule(lambda info: 0), PREFIX),
             ("multi", _load(tmp_path, _multiblock_config(tmp_path / "multi", **two), "multi"),
@@ -802,7 +802,7 @@ def _box_config(tmp_path, name, **changes):
     """周期盒子的 external_flow 配置：无粘，dt=1e-3，缺省走 10 步、每 10 步存盘。"""
     return _config(tmp_path / name, **{
         "mesh.file": str(_periodic_box(tmp_path)), "boundary.inflow_profile": None,
-        "time.dt": 1e-3, "time.end_step": 10, "output.kstep_save": 10,
+        "time.dt": 1e-3, "time.end_time": 1e-2, "output.kstep_save": 10,
         "output.kstep_show": 10, **changes})
 
 
@@ -830,7 +830,7 @@ def _energy(cv):
 
 def test_a_zero_source_is_no_source_and_each_call_takes_its_own(tmp_path):
     """(b)：全零的 source 和不传逐位相同；同一个 case 交替传两种 source、再不传，各取各的值。"""
-    two = {"time.end_step": 2}
+    two = {"time.end_time": 2 * DT}
     case = _load(tmp_path, _config(tmp_path / "out", **two), "case")
     plain = oj.run(case)
     assert _same(oj.run(case, source=ZERO), plain)
@@ -905,7 +905,7 @@ def test_a_source_reads_what_the_boundary_function_wrote(tmp_path):
     """(f)：边界函数把 j- 壁外面鬼胞的密度写成 2；源项在那之后的 q 里读它，乘上系数 c 作为
     全场的能量源。边界和源项一起传时读到的是 2：内区的 ρE 比只挂边界多 2c·τ。不挂边界时
     那里是清零的鬼胞，源项为零，和不传逐位相同。"""
-    two = {"time.end_step": 2}
+    two = {"time.end_time": 2 * DT}
     case = _load(tmp_path, _config(tmp_path / "out", **two), "case")
     cv, c, tau = case.state.case["params"].Cv, 0.5, 2 * DT
 
@@ -945,7 +945,7 @@ def test_a_source_in_an_fp32_case_keeps_the_precision_and_gives_it_back(tmp_path
     贡献对得上；生成器停着的时候、走完以后、回调抛错以后，调用者都在自己的 FP64。坏形状
     的那条分支也用 FP32 算例（sol 第 7 轮：用 FP64 的话，漏了还原这条断言照样过）。"""
     g = 1.0
-    cfg = _still_fluid(tmp_path, _box_config(tmp_path, "p32", **{"time.end_step": 2}), "p32")
+    cfg = _still_fluid(tmp_path, _box_config(tmp_path, "p32", **{"time.end_time": 2e-3}), "p32")
     cfg["precision"] = "fp32"
     force = np.float64(g)
 
@@ -961,7 +961,7 @@ def test_a_source_in_an_fp32_case_keeps_the_precision_and_gives_it_back(tmp_path
     f = np.asarray(field)
     assert f.dtype == np.float32
     np.testing.assert_allclose(f[1], g * tau, rtol=1e-5, atol=0)
-    bad = _box_config(tmp_path, "bad", **{"time.end_step": 2})
+    bad = _box_config(tmp_path, "bad", **{"time.end_time": 2e-3})
     bad["precision"] = "fp32"
     broken = oj.steps(oj.load(bad), source=lambda q, info: jnp.zeros((5, 1, info.nj + 8, 1)))
     with pytest.raises(RuntimeExecutionError, match="shape"):
@@ -986,17 +986,17 @@ def test_a_restart_picks_up_the_same_or_a_new_source(tmp_path):
     Δ(ρE)=ρ0(u3·G2τ+½G2²τ²)。"""
     g1, g2 = 1.0, -0.5
     whole = list(oj.steps(oj.load(_still_fluid(tmp_path, _box_config(
-        tmp_path, "whole", **{"time.end_step": 6, "output.kstep_save": 3}), "whole")),
+        tmp_path, "whole", **{"time.end_time": 6e-3, "output.kstep_save": 3}), "whole")),
         source=_body_force(g1)))
     half = oj.load(_still_fluid(tmp_path, _box_config(
-        tmp_path, "half", **{"time.end_step": 3, "output.kstep_save": 3}), "half"))
+        tmp_path, "half", **{"time.end_time": 3e-3, "output.kstep_save": 3}), "half"))
     saved = list(oj.steps(half, source=_body_force(g1)))[-1]
     checkpoint = tmp_path / "half" / io.checkpoint_name("periodic", 3)
     assert checkpoint.exists()
     cv = half.state.case["params"].Cv
 
     def continued(force):
-        cfg = _box_config(tmp_path, f"cont{force}", **{"time.end_step": 6, "output.kstep_save": 3})
+        cfg = _box_config(tmp_path, f"cont{force}", **{"time.end_time": 6e-3, "output.kstep_save": 3})
         cfg["time"]["restart"] = str(checkpoint)
         return list(oj.steps(oj.load(cfg), source=_body_force(force)))
 
