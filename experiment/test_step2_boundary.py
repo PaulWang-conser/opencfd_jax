@@ -23,8 +23,8 @@ _REPO_TAX = Path(__file__).resolve().parents[2]
 if str(_REPO_TAX) not in sys.path:
     sys.path.insert(0, str(_REPO_TAX))
 
-from opencfd_jax.src import boundary, cases, channel, fields
-from opencfd_jax.src import mesh_data, plate, main, solver, viscous
+from opencfd_jax.src import boundary, cases, channel, fields, init, multiblock
+from opencfd_jax.src import mesh_data, plate, main, viscous
 from opencfd_jax.src.fields import (INFLOW, LAP, OUTFLOW, PERIODIC,
                                     PLATE, WALL, Grid)
 
@@ -42,6 +42,13 @@ def _plate_case():
     return cases.build_case(_ns(case="plate", ni=16, nj=8, nk=4,
                                 plate_x0=0.1, plate_x1=1.1, plate_h=0.12,
                                 plate_dif_bound="0 0 0 0 1 0"))
+
+
+def _first_rhs(case, args, dt=1e-3):
+    """正式内核下整步第 1 个阶段的右端项。"""
+    kernels = main.single_kernels(init.state_of(case, args))
+    return jax.jit(
+        lambda q: multiblock.solve_step(kernels, {"b0": q}, dt).du[0]["b0"])(case["cons0"])
 
 
 def _channel_case():
@@ -301,8 +308,8 @@ def test_viscous_channel_uniform_state_is_fixed_point():
     np.testing.assert_allclose(du[grid.inner()], 0.0, atol=1e-13)
 
 
-def test_callback_order_through_build_rhs_and_rk3():
-    """U1：正式路径每子步先常规边界、再特殊覆盖、然后 RHS。"""
+def test_callback_order_through_the_kernels():
+    """U1：正式路径每个阶段先常规边界、再特殊覆盖、然后 RHS。"""
     case = _plate_case()
     calls = []
     original = case["bc_apply"]
@@ -314,16 +321,13 @@ def test_callback_order_through_build_rhs_and_rk3():
     case["bc_apply"] = wrapper
     args = argparse.Namespace(case="plate", scheme="UP7", vis_order="CD6",
                               viscous=False)
-    rhs = main.build_rhs(case, args)
-    rhs(case["cons0"])
-    assert calls == ["bc"]
-
-    calls.clear()
+    kernels = main.single_kernels(init.state_of(case, args))
     with jax.disable_jit():
-        q, _ = solver.rk3_step_stages(case["cons0"], 1e-3, rhs)
-    # 关闭 JIT 后每个子步都会真实执行一次 prepare 里的特殊回调。
-    assert calls == ["bc"] * 3
-    assert np.all(np.isfinite(np.asarray(q)))
+        trace = multiblock.solve_step(kernels, {"b0": case["cons0"]}, 1e-3)
+    # 关闭 JIT 后三个阶段和整步末尾的准备各真实执行一次，里面的特殊回调也就各跑一次。
+    assert calls == ["bc"] * 4
+    assert len(trace.du) == 3
+    assert np.all(np.isfinite(np.asarray(trace.final["b0"])))
 
 
 # ---------------------------------------------------------- U2 描述/配置一致
@@ -419,25 +423,27 @@ def test_boundary_exposes_ev_rules_separately_from_state_rules():
 
 # ---------------------------------------------------------- U4 运行链接入
 
-def test_build_rhs_reads_unified_boundary_execution(monkeypatch):
-    """U4：main.build_rhs 在 JIT 前构造并消费统一边界执行配置。"""
-    from opencfd_jax.src import boundary as bnd
+def test_single_kernels_use_the_boundary_execution(monkeypatch):
+    """U4：正式内核只认 ``state`` 里那份统一边界执行配置，每个阶段都走它的 prepare。"""
     plate_case = _plate_case()
-    seen = []
-    real = bnd.build_execution
-
-    def record(case, desc=None):
-        result = real(case, desc)
-        seen.append(result)
-        return result
-
-    monkeypatch.setattr(bnd, "build_execution", record)
     args = argparse.Namespace(case="plate", scheme="UP7", vis_order="CD6",
                               viscous=False)
-    main.build_rhs(plate_case, args)
-    assert len(seen) == 1
-    assert seen[0].mode == "plate"
-    assert seen[0].callback is plate_case["bc_apply"]
+    state = init.state_of(plate_case, args)
+    assert state.execution.mode == "plate"
+    assert state.execution.callback is plate_case["bc_apply"]
+    seen = []
+    real = boundary.BoundaryExecution.prepare
+
+    def record(self, q, zero_state_ghosts=False):
+        seen.append(self)
+        return real(self, q)
+
+    monkeypatch.setattr(boundary.BoundaryExecution, "prepare", record)   # 要在编求解函数以前换
+    kernels = main.single_kernels(state)
+    with jax.disable_jit():
+        multiblock.solve_step(kernels, {"b0": plate_case["cons0"]}, 1e-3)
+    assert len(seen) == 4
+    assert all(item is state.execution for item in seen)
 
 
 def _special_case():
@@ -497,8 +503,8 @@ def test_case_side_special_boundary_is_explicit_and_stage_connected():
 
     args = argparse.Namespace(case="sod", scheme="UP7", vis_order="CD6",
                               viscous=False)
-    rhs = main.build_rhs(case, args)
-    rhs(case["cons0"])
+    kernels = main.single_kernels(init.state_of(case, args))
+    multiblock.solve_step(kernels, {"b0": case["cons0"]}, 1e-3)
     assert special.calls >= 1
 
 
@@ -536,14 +542,14 @@ def test_special_inlet_and_outflow_share_axis():
         np.asarray(q[..., LAP + case["grid"].ni:]))
     args = argparse.Namespace(case="sod", scheme="UP7", vis_order="CD6",
                               viscous=False)
-    got = main.build_rhs(case, args)(case["cons0"])
+    got = _first_rhs(case, args)
     assert np.all(np.isfinite(np.asarray(got)))
     ev = jnp.arange(4 * np.prod(case["grid"].shape[1:]), dtype=jnp.float64).reshape(
         (4,) + case["grid"].shape[1:])
     filled_ev = execution.fill_mixed_outflow(ev, axis=0)
     np.testing.assert_array_equal(np.asarray(filled_ev[..., LAP + case["grid"].ni:]), 0)
     args.viscous = True
-    got_viscous = main.build_rhs(case, args)(case["cons0"])
+    got_viscous = _first_rhs(case, args)
     assert np.all(np.isfinite(np.asarray(got_viscous)))
 
 

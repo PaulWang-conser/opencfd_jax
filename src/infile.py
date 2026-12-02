@@ -2,7 +2,7 @@
 
 原码用 `read_parameters`（src/parameters.c）逐行扫 `KEY = value`：整行注释 `#`，
 值可以是整数/浮点/字符串/空格分隔的列表。这里做同样的事，解析结果给
-`cases.build_channel_case` / `utils/compare.py` 用，避免手抄参数抄错。
+`cases.build_channel_case` 用，避免手抄参数抄错。
 
 约定：**不做任何单位换算、不做缺省填充**——缺省值交给调用处显式决定，
 因为原码的缺省（如 T_REF=288.15）必须和 JAX 侧逐字对齐。

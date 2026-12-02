@@ -308,42 +308,35 @@ def with_field(state, field) -> np.ndarray:
 
 
 def _formal(state):
-    """正式入口的右端项函数和整步 jit（与 main.run 的写法相同），每个单块只编一次。"""
-    import jax
-    from opencfd_jax.src import main, solver
+    """正式入口的求解函数和整步 jit（与 main.start 的装配相同），每个单块只编一次。"""
+    from opencfd_jax.src import main, multiblock
     key = ("formal", id(state))
     if key not in _BUILT:
-        rhs = main.build_rhs(state.case, state.args, execution=state.execution)
-        step = jax.jit(
-            lambda q, dt_: state.execution.prepare(solver.rk3_step(q, dt_, rhs)))
-        _BUILT[key] = rhs, step
+        kernels = main.single_kernels(state)
+        _BUILT[key] = kernels, multiblock.whole_step(kernels)
     return _BUILT[key]
 
 
 def formal_step(state, cons, dt) -> np.ndarray:
     """正式入口的一整步（整步一个 jit），``cons`` 是起点状态。"""
     import jax.numpy as jnp
-    return np.asarray(_formal(state)[1](jnp.asarray(cons), dt))
+    # 整步的 jit 把输入的缓冲捐出去：起点拷一份，算例里存的那一份不能动它
+    return np.asarray(_formal(state)[1](jnp.array(cons), dt))
 
 
 def formal_trace(state, cons, dt):
-    """正式入口的装配下逐步走一整步，记下三个阶段的右端项和 RHS 的三次入参。
+    """正式入口的装配下走一整步，记下三个阶段的右端项和 RHS 的三次入参。
 
     入参的第 2、3 次就是准备之前的 ``q1``、``q2``；第 1 次是整步起点。
     """
     from types import SimpleNamespace
     import jax.numpy as jnp
-    from opencfd_jax.src import solver
-    rhs = _formal(state)[0]
-    seen = []
-
-    def recording(q):
-        seen.append(np.asarray(q))
-        return rhs(q)
-
-    q3, du = solver.rk3_step_stages(jnp.asarray(cons), dt, recording)
-    return SimpleNamespace(du=tuple(np.asarray(value) for value in du), inputs=seen,
-                           final=np.asarray(state.execution.prepare(q3)))
+    from opencfd_jax.src import multiblock
+    trace = multiblock.solve_step(_formal(state)[0], {"b0": jnp.asarray(cons)}, dt)
+    return SimpleNamespace(
+        du=tuple(np.asarray(stage["b0"]) for stage in trace.du),
+        inputs=[np.asarray(cons), np.asarray(trace.q1["b0"]), np.asarray(trace.q2["b0"])],
+        final=np.asarray(trace.final["b0"]))
 
 
 def block(name, ni, nj, nk, origin=(0.0, 0.0, 0.0), bcs=(), connections=()):

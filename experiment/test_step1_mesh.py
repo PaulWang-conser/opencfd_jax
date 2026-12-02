@@ -18,7 +18,7 @@ _REPO_TAX = Path(__file__).resolve().parents[2]
 if str(_REPO_TAX) not in sys.path:
     sys.path.insert(0, str(_REPO_TAX))
 
-from opencfd_jax.src import boundary, cases, mesh_data, main
+from opencfd_jax.src import boundary, cases, mesh_data
 from opencfd_jax.src.fields import (INFLOW, OUTFLOW, PERIODIC, PLATE,
                                     WALL, Grid)
 
@@ -106,8 +106,8 @@ def test_plate_axis_mapping_and_dif_bound_derived_from_faces(built):
     assert execution.band == (0, 0, 0, 0, 1, 0)
 
 
-def test_compare_style_step_override_is_visible(built):
-    """U1/U3：对拍入口覆盖 case["dxs"] 后，下一次构造必须看到新步长。"""
+def test_step_override_is_visible_on_the_next_from_case(built):
+    """U1/U3：改了 case["dxs"] 以后，下一次 from_case 必须看到新步长。"""
     case = dict(built["plate"])
     override = (0.05, 0.02, 0.0)
     case["dxs"] = override
@@ -123,25 +123,6 @@ def test_snapshot_does_not_change_after_case_mutation(built):
     case["dxs"] = (0.01, 0.01, 0.01)
     assert desc.dxs == (1.0 / 16,) * 3
     assert mesh_data.from_case(case).dxs == (0.01, 0.01, 0.01)
-
-
-def test_build_rhs_reads_description_after_case_update(built, monkeypatch):
-    """U3：build_rhs 在入口才取描述，配置更新不会被旧快照遮蔽。"""
-    case = dict(built["sod"])
-    case["dxs"] = (0.04, 0.04, 0.04)
-    seen = []
-    real = main.from_case
-
-    def record(c):
-        desc = real(c)
-        seen.append(desc)
-        return desc
-
-    monkeypatch.setattr(main, "from_case", record)
-    args = argparse.Namespace(case="sod", scheme="WENO7", vis_order="CD8",
-                              viscous=False)
-    main.build_rhs(case, args)
-    assert seen and seen[-1].dxs == (0.04, 0.04, 0.04)
 
 
 # ---------------------------------------------------------- U2 六侧与执行来源

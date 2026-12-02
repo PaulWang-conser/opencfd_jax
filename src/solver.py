@@ -314,10 +314,11 @@ def rk3_step_stages(cons, dt, rhs_fn):
     返回 (q_new, (du1, du2, du3))，其中 du1 = L(Q^n)、du2 = L(Q*)、
     du3 = L(Q**)——与原码主循环每个 RK 子步 dump 的 pdu 一一对应
     （OCFD_time.cu 的 ker1/2/3 系数：1、3/4+1/4、1/3+2/3）。
-    对拍工具（compare.py jax-run）用它逐子步存 du；rk3_step 只是丢掉了 du。
+    测试用它逐子步取 du；rk3_step 只是丢掉了 du。正式运行（单块和多块）走
+    ``multiblock.solve_step``，在那里分阶段逐块求右端项，不经过这两个函数。
 
-    三个阶段的组合是 :func:`rk3_q1`、:func:`rk3_q2`、:func:`rk3_q3`。多块路径
-    分阶段逐块求右端项，不能把 RHS 写成一个回调，直接调用这三个函数。
+    三个阶段的组合是 :func:`rk3_q1`、:func:`rk3_q2`、:func:`rk3_q3`；``solve_step`` 也是
+    直接调用这三个函数。
     边界在每个子步的 ``rhs_fn`` 里由物理准备走一遍，这里不收边界回调。
     """
     # stage1: Q*  = Q^n + dt*L(Q^n)
@@ -333,6 +334,7 @@ def rk3_step_stages(cons, dt, rhs_fn):
 
 
 def rk3_step(cons, dt, rhs_fn):
-    """SSP-RK3 一步（只返回推进后的状态；子步 RHS 见 rk3_step_stages）。"""
+    """SSP-RK3 一步（只返回推进后的状态；子步 RHS 见 rk3_step_stages）。测试在用，正式运行走
+    ``multiblock.solve_step``。"""
     q3, _ = rk3_step_stages(cons, dt, rhs_fn)
     return q3

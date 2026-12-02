@@ -1,6 +1,8 @@
 # 实验与验证记录
 
-**2026-11-19 当前要求：** 历史 JAX 基准已按 jisen 要求从工作区删除，以后不再用于对照或验收。以下 Step 0 清单、脚本及历史报告说明保留为历史记录；其中生成基准和比较七例的命令不再是当前工作流程。当前只用 plate 进行算例验证，对照来源清楚的 OCFD 参考；通用边界和其他接口仍按实际影响运行行为测试。见 [Step 4.9 分阶段参考](step49/README.md)。
+**2026-12-02：** 和原码对拍的工具按 jisen 的要求全部删除，以后不再做：`src/utils/compare.py`、`compare_ocfd_jax.py`、`step49/`，连同它们读的数据目录 `ocfd/`、`baseline/`；第 0 步"旧版 JAX 对新版 JAX"的七例基准工具（`run_step0.py`、`check_step0.py`、`step0_cases.py`、`test_check_step0.py`）也一起删除。下面有关它们的段落保留为历史记录，命令已不能运行。当年和原码对拍的记录、签收在 `docs/archive/experiment/`。
+
+**2026-11-19 的要求：** 历史 JAX 基准已按 jisen 要求从工作区删除，以后不再用于对照或验收。当前只用 plate 进行算例验证，对照来源清楚的 OCFD 参考；通用边界和其他接口仍按实际影响运行行为测试。
 
 ## 历史记录：第 0 步回归护栏
 
@@ -36,7 +38,7 @@ Gridgen 读取、case 插件化、多块串行、多块粘性、I/O、多 GPU）
 
 ## 用法
 
-以下是旧脚本的历史用法，不是当前验收命令。当前工作区已删除历史 JAX 基准，缺省 `check_step0.py` 无法执行旧对照：
+以下是旧脚本的历史用法，不是当前验收命令。历史 JAX 基准早删了，两个脚本本身 2026-12-02 也删了：
 
 ```powershell
 # 1) 已生成：重写基准（只在明确决定"基准该变"时才跑）
@@ -63,12 +65,10 @@ python opencfd_jax\experiment\run_step0.py --list
   `_meta` 里的 `t` / `step` / `dt`（dt 序列变了 = CFL 口径变了，同样算 FAIL）。
 - 文件与字段集合、形状、dtype 必须一致；缺失或损坏 `_meta`、非有限值以及基准
   NPZ 与各用例 `case.json` 记录的 SHA-256 不一致均判 FAIL。零容差逐字节比较数组，
-  因此正负零也会区分。测试可运行 `python -m unittest discover -s opencfd_jax/experiment -p test_check_step0.py`。
+  因此正负零也会区分。当时的测试命令是 `python -m unittest discover -s opencfd_jax/experiment -p test_check_step0.py`（已随脚本删除）。
 - 缺省 `--tol 0`：**逐位一致**。本机（Python 3.13.18 / numpy 2.5.4 / jax 0.12.0.1，
-  CPU）历史 7 条用例、80 个场实测 `max|diff|=0.000e+00`；当前 CLI 清单已缩为 4 条，
-  旧 `channel_*` 基准仍留在 `baseline/` 作为历史对照，不再由当前入口重跑。
-  `baseline/SELFCHECK.txt` 与 `baseline/SELFCHECK.json`（该次跑完即删除 `candidate/`，
-  consumer 需要重跑）。
+  CPU）历史 7 条用例、80 个场实测 `max|diff|=0.000e+00`；后来 CLI 清单缩为 4 条，
+  旧 `channel_*` 基准连同整个 `baseline/` 目录 2026-12-02 删除（git 历史里有）。
 - 只有当改动**必然**改变运算顺序（例如算子融合、规约顺序）时，才允许
   `--tol 1e-12`，并必须在改动说明里写清"哪个文件、为什么、影响哪些场"。
 - 换机器或换 JAX 版本后，基准不再保证逐位可比，需要重新生成 baseline 并在
@@ -80,20 +80,14 @@ python opencfd_jax\experiment\run_step0.py --list
 `source_record_20261117/` 是事后采集的当前源码、Git 差异和输入哈希；原基准生成时
 仅记录了未提交文件数量，不能据此证明当时源码与事后副本逐字相同。
 
-## 与原版 OCFD 的单步对拍（WENO7 + CD8）
+## 与原版 OCFD 的单步对拍（WENO7 + CD8，历史）
 
 第 0 步除了"自己跟自己对"，还做了一次"跟原码对"：原码用 WSL 里的
 `ocfd_p1_1/build/opencfd-dump.out`（main_dump 版）在同一套 96×97×64 网格上跑 1 步并 dump，
-JAX 用 `build_case + build_rhs + rk3_step_stages` 从原码 step0 出发走同一步。
+JAX 用当时的 `compare_ocfd_jax.py` 从原码 step0 出发走同一步。脚本、原码的 dump 和记录文件
+`ocfd/channel_weno7/对拍_单步.md` 2026-12-02 已删除，git 历史里有。
 
-```powershell
-# 原码（WSL，约 40 s）
-wsl -d Ubuntu2404 -- bash -lc "cd /mnt/d/Desktop/ocfd2jax/opencfd_jax/experiment/ocfd/channel_weno7 && mkdir -p dump && /mnt/d/Desktop/ocfd2jax/ocfd_p1_1/build/opencfd-dump.out"
-# JAX 侧解析 + 比对（约 15 s）
-python opencfd_jax\experiment\compare_ocfd_jax.py
-```
-
-结果（**2026-11-17 修正 WENO7 epsilon 之后**，详见 `ocfd/channel_weno7/对拍_单步.md`）：
+结果（**2026-11-17 修正 WENO7 epsilon 之后**）：
 
 | 区域 | du1 最坏 | 一步末态最坏 |
 |---|---:|---:|
@@ -109,7 +103,7 @@ python opencfd_jax\experiment\compare_ocfd_jax.py
 `smoothness ~ eps` 恰好由 epsilon 主导，所以这个口径错误表现为"只在壁面附近、随距壁衰减"
 的假象，看起来像边界格式问题。修正后 7 条基准已重新生成，自检仍是 7/7 逐位 PASS。
 
-## 当前基准的已知事实（别当成 bug 重跑）
+## 当时基准的已知事实（2026-11-17 的记录，基准已删）
 
 1. **7 条用例的 16 个 npz 文件、共 80 个守恒量场里没有 NaN/Inf**，rho 范围分别是：
    sod `0.125~1`、tg `0.9996~1.0006`、poiseuille `1~1`、plate `0.8625~1.0048`、
@@ -117,14 +111,12 @@ python opencfd_jax\experiment\compare_ocfd_jax.py
 2. `channel_small_100step` 的 rho 恒为 1 是**一致性解**而不是冻结错误：封闭槽道 +
    沿流向均匀体积力 + 等温壁 ⇒ 压力近似均匀、ρT=1，所以密度不变；
    它在这里的作用是"多步稳定性 + 实现一致性"，不是物理验证。
-3. **Poiseuille 长跑仍会发散**（`experiment/test_wall_poiseuille.py::test_poiseuille_steady`
-   目前是 skip：主格式模板在壁面邻格产生质量通量泄漏）。第 0 步只冻结前 5 步的有限演化。
-   等 `viscous.py` / `schemes.py` 的边界带单侧壁面公式落地、这条测试转绿时，
-   **必须显式重新生成 baseline** 并在提交说明里写明"基准因修复 x 而更新"，而不是
-   悄悄放宽阈值。
+3. **Poiseuille 长跑会发散**（主格式模板在壁面邻格产生质量通量泄漏），当时的
+   `test_poiseuille_steady` 是 skip，第 0 步只冻结前 5 步的有限演化。这条测试 2026-12-02
+   删除，以后不做泊肃叶流（V1.0 计划 Step 2，jisen 定）。
 4. **不重跑** `channel_case_iiA/main_128x129x96` 的 20000 步原版长跑（那是原版程序
-   的外部参考，第 0 步不碰）；JAX 与原版的逐点对拍属于 `src/utils/compare.py` 的职责，
-   与本目录的"自身回归"分开。
+   的外部参考，第 0 步不碰）；JAX 与原版的逐点对拍是 `src/utils/compare.py` 当年的事
+   （2026-12-02 删除），与本目录的"自身回归"分开。
 
 ## 第 1 步验收：单块网格与边界描述
 
@@ -185,10 +177,12 @@ cd D:\Desktop\ocfd2jax
 python -m pytest opencfd_jax/experiment/test_step3_config.py -q
 ```
 
-`step0_cases.py` 的 4 条 CLI 用例各有一份 JSON 配置，放在 `experiment/cases/`（`sod_1step`、`tg_10step`、
-`poiseuille_5step`、`plate_1step`），同目录还有其他算例的配置。`channel` 算例和 CFL 自适应早删了，它们的
-三份旧配置（`channel_1step.json`、`channel_small_100step.json`、`sod_cfl_5step.json`）2026-12-02 删除。
-网格维数仍由命令行提供（JSON 明确不承载维数/边界开关）。用 JSON 重跑候选并比对：
+四条 Step 0 的 CLI 用例各有一份 JSON 配置，放在 `experiment/cases/`（`sod_1step`、`tg_10step`、
+`poiseuille_5step`、`plate_1step`），同目录还有其他算例的配置；CLI 参数和 JSON 参数的对照表在
+`test_step3_config.py` 的 `SAMPLES` 里（原来在 `step0_cases.py`，2026-12-02 随第 0 步的基准工具删除）。
+`channel` 算例和 CFL 自适应早删了，它们的三份旧配置（`channel_1step.json`、`channel_small_100step.json`、
+`sod_cfl_5step.json`）2026-12-02 删除。网格维数仍由命令行提供（JSON 明确不承载维数/边界开关）。
+当时拿 JSON 重跑候选再比对的两个脚本 2026-12-02 也删了，命令留作记录：
 
 ```powershell
 python opencfd_jax\experiment\run_step0.py --phase candidate_json --arg-source json
@@ -281,24 +275,13 @@ experiment/
                           tests/ 搬进来入库）
   step6_support.py        测试辅助：验收网格、等价单块参考、阈值与比较（第 6 步起，各组共用）
   step7_support.py        测试辅助：粘性通量的装配与分项
-  step0_cases.py          第 0 步的用例清单（历史；check_step0、run_step0、test_step3_config 还在用）
-  run_step0.py            第 0 步：批量跑 + manifest.json + STEP0.md（历史）
-  check_step0.py          第 0 步：逐点比对（基准已于 2026-11-23 删除，历史）
-  compare_ocfd_jax.py     原码 dump vs JAX 的单步对拍（2026-11-17 找 WENO7 epsilon 的 bug 用）
   compare_outlet_ghost.py、compare_supersonic_bl_stations.py   出口鬼层、超声速层流的对照，只读下面两个归档数据目录
   stretch_cgns_y.py       CGNS 的 y 向指数拉伸（testcgnstest_ystr.cgns 的来源）
   cases/                  配置样例：plate_cgns_step49.json、channel_small.in、第 0 步的 4 条 JSON 在用，其余是手工运行配置
-  step49/                 第 4.9 步的三个对照脚本（compare_rhs / compare_ev / compare_split）、prepare_reference.py、原码诊断补丁、各轮报告
-  baseline/ocfd_plate/    原码 plate 准例的输入、日志、to_npz.py
-  ocfd/channel_weno7/、ocfd/channel_up7/                 原码单步 dump 的解析缓存（各约 100 MB，不入库）
   e1_outlet_ghost_20261123/、supersonic_bl_reference_20261123/   出口鬼层、超声速层流的对照数据（延期项的证据，入库）
-  step49_clean_{diag,ev,split}_20261119/                 原码的诊断导出，step49/ 的对照脚本读（不入库）
   step49_eps_scaled_20261122/                            第 4.9 步最终一轮的一步末态
 ```
 
-两个 `ocfd/channel_*` 目录里只保留 `dump/parsed.npz`（各约 100 MB），
-原始文本 dump（各 724 MB）已删除，删掉 npz 会触发重新解析。
-
 第 4.9 步的进度和交接记录、第 1 步前的任务书，2026-12-01 挪到了 `docs/archive/experiment/`；
 第 4.9 步没人再读的中间数据挪到了工作区的 `archive/opencfd_jax_experiment_step49_2026-12-01/`
-（仓库外）。第 0 步的候选目录（`candidate*/`）是临时的，随用随删。
+（仓库外）。

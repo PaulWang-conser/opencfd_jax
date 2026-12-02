@@ -378,7 +378,7 @@ def _single_args(out):
 
 
 def test_single_block_rhs_assembly_failure(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "build_rhs", _boom)
+    monkeypatch.setattr(main, "single_stepper", _boom)
     with pytest.raises(RuntimeExecutionError) as info:
         main.run(_single_args(tmp_path / "out"))
     assert str(info.value) == ("runtime error (building RHS): case=sod step=0 t=0 dt=0.0001 "
@@ -387,7 +387,7 @@ def test_single_block_rhs_assembly_failure(tmp_path, monkeypatch):
 
 
 def test_single_block_rhs_warmup_failure(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "build_rhs", lambda *args, **kwargs: _boom)
+    monkeypatch.setattr(main, "single_stepper", lambda state: _boom)
     with pytest.raises(RuntimeExecutionError) as info:
         main.run(_single_args(tmp_path / "out"))
     assert str(info.value) == ("runtime error (RHS warm-up): case=sod step=0 t=0 dt=0.0001 "
@@ -395,8 +395,16 @@ def test_single_block_rhs_warmup_failure(tmp_path, monkeypatch):
 
 
 def test_single_block_time_stepping_failure(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "build_rhs", lambda *args, **kwargs: (lambda q: q))
-    monkeypatch.setattr(main, "rk3_step", _boom)
+    """预热那一次空跑要过得去，推进的第一步才炸。"""
+    calls = []
+
+    def stepper(cons, dt):
+        calls.append(1)
+        if len(calls) > 1:
+            raise RuntimeError("boom")
+        return cons
+
+    monkeypatch.setattr(main, "single_stepper", lambda state: stepper)
     with pytest.raises(RuntimeExecutionError) as info:
         main.run(_single_args(tmp_path / "out"))
     assert str(info.value) == ("runtime error (time stepping): case=sod step=1 t=0.0 dt=0.0001 "
@@ -406,7 +414,6 @@ def test_single_block_time_stepping_failure(tmp_path, monkeypatch):
 def test_single_block_save_failure(tmp_path, monkeypatch):
     """Covers AE2。"""
     out = tmp_path / "out"
-    monkeypatch.setattr(main, "build_rhs", lambda *args, **kwargs: (lambda q: q))
     monkeypatch.setattr(io, "save_checkpoint", _boom)
     with pytest.raises(RuntimeExecutionError) as info:
         main.run(_single_args(out))

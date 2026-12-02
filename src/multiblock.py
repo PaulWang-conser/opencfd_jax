@@ -19,9 +19,12 @@
 取出物理面和块内周期面，交给 ``boundary.build_block_execution``。
 
 ``solve_step`` 推进一个整步：每个 RK 阶段各块做准备，全块同步交换守恒量鬼胞，
-各块算无粘右端项，再用准备之前的阶段态做组合。粘性打开时，各块另外算自己的粘性
-通量 ``Ev``，全块同步交换一次 ``Ev``，对换过的 ``Ev`` 求导并累加（第七步）。
-``run`` 是正式入口的主循环，每个保存步存一个检查点，每块一个数组、带一份块清单；给了
+各块算无粘右端项，粘性打开时再算粘性通量 ``Ev``、全块同步交换一次、对换过的 ``Ev`` 求导
+并累加（第七步），最后加上各块的源项，用准备之前的阶段态做组合。**单块走的是同一个函数**：
+:func:`build_single` 把单块的算例装成一块、没有接口的块集，:func:`whole_step` 把整步编成一个
+jit（V1.0 计划 Step 3）；只有单块装出来的那一块带源项（体积力、库的 ``source=``）。
+推进循环（判停、截短、显示和存盘的节奏）在 :mod:`advance`，单块和多块共用；这里只留多块的
+``start`` / ``advance`` / ``run``。检查点每个保存步一个，每块一个数组、带一份块清单；给了
 ``--restart`` 就从那张检查点接着算（第八步）。
 """
 
@@ -30,7 +33,6 @@ from __future__ import annotations
 import inspect
 import json
 import numbers
-import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
@@ -41,10 +43,11 @@ import jax.numpy as jnp
 import numpy as np
 
 from . import boundary, config, init, io, mesh_cgns, runtime_config
+from .advance import run as advance_loop
 from .ana import diagnostic_line
 from .axes import AXIS_NAMES, SIDES, side_axis
 from .boundary import LAP, PERIODIC, MeshInfo
-from .cases import (check_inlet_profile, external_flow_faces, free_stream,
+from .cases import (apply_forcing, check_inlet_profile, external_flow_faces, free_stream,
                     inlet_profile, physical_params)
 from .errors import RuntimeExecutionError, SetupError
 from .fields import INFLOW, Grid
@@ -63,7 +66,7 @@ GEOMETRY_ATOL = 1e-12       # 几何容差的下限
 MIN_FACE_VERTICES = 7       # 物理面、块内周期面所在的轴：度量的单侧带
 MIN_DONOR_VERTICES = 5      # 普通切口的供体在法向
 MAX_VERTICES = 2**31 - 1    # 旁记里全局顶点数的上限：CGNS 的下标范围是 32 位整数
-CD_ORDER = {"CD6": 6, "CD8": 8}           # 粘性导数的阶数，与 main.build_rhs 里的表相同；
+CD_ORDER = {"CD6": 6, "CD8": 8}           # 粘性导数的阶数，单块（main.single_kernels）和多块共用；
                                           # runtime_config.VIS_ORDERS 是允许的名字，不是这张表
 # 粘性打开而参考温度取缺省值时的提示，与单块 main.run 打印的那一句逐字相同
 REF_T_WARNING = ("WARNING: Ref_T uses the default 288.15 K (air). Ref_T is the dimensional "
@@ -534,11 +537,18 @@ class Exchange:
 class Block:
     """一个运行块：自己的网格、坐标、度量、面的子集和边界执行器。
 
-    ``coords`` 和 ``metrics`` 含鬼胞。``faces`` 只含物理面和块内周期面，接口面
-    不在其中；它为空时调用方要跳过 ``execution.prepare``。轴级的
-    ``execution.bcs`` 是占位值，``faces`` 非空时 ``prepare`` 不读它。
-    ``window`` 是本块在等价整块里的范围 ((i0,j0,k0),(i1,j1,k1))，左闭右开，从旁记来；
-    旁记没记位置时是 None（边界函数的 ``info.position`` 用它）。
+    ``coords`` 和 ``metrics`` 含鬼胞（:func:`build_single` 装出来的那一块直接用算例自己的坐标，内核不读它）。
+    ``faces`` 只含物理面和块内周期面，接口面不在其中。轴级的 ``execution.bcs`` 是占位值，``faces``
+    非空时 ``prepare`` 不读它。``window`` 是本块在等价整块里的范围 ((i0,j0,k0),(i1,j1,k1))，
+    左闭右开，从旁记来；旁记没记位置时是 None（边界函数的 ``info.position`` 用它）。
+
+    ``prepare`` 为 False 的块跳过 ``execution.prepare``。缺省 False：没有物理面的块不能准备，免得拿轴级
+    的占位值去填接口。有面的块显式传 True——多块由 :func:`build_blocks` 按 ``faces`` 传，单块由
+    :func:`build_single` 传：它的 ``faces`` 是完整的六侧，``prepare`` 走的是逐面的规则。
+    ``dif_axis_map`` 是差分带的六侧标志按哪根轴排：多块是 (0, 1, 2)，内置平板是 (0, 2, 1)。
+    ``sources`` 是加在无粘和黏性之后的源项函数，依次是 ``source(q) -> du``：单块是算例的体积力和库装
+    进来的 ``source=``，多块没有。``viscous_dtype`` 是黏性散度累加的精度：单块传守恒量的精度（与统一
+    以前一致），多块不传（与 ``Ev`` 相同）。
     """
 
     name: str
@@ -551,6 +561,10 @@ class Block:
     execution: boundary.BoundaryExecution
     cons0: Any
     window: tuple | None = None
+    prepare: bool = False
+    dif_axis_map: tuple = (0, 1, 2)
+    sources: tuple = ()
+    viscous_dtype: Any = None
 
 
 @dataclass(frozen=True)
@@ -992,8 +1006,32 @@ def build_blocks(topology, args, whole=None) -> BlockSet:
             metrics=MappingProxyType(metrics[zone.name]), faces=faces,
             execution=execution,
             cons0=grid.alloc().at[grid.inner()].set(stream.reshape(5, 1, 1, 1)),
-            window=windows[number] if windows else None))
+            window=windows[number] if windows else None, prepare=bool(faces)))
     return BlockSet(blocks=tuple(blocks), tables=tables, gamma=params.gamma)
+
+
+def build_single(state) -> BlockSet:
+    """把单块的算例（``init.prepare`` 的结果）装成“一块、没有接口”的块集。
+
+    网格、步长、求解方向、度量和边界执行器都取自 ``state``，交换表是空的。不套用多块的坐标切取、旁记和
+    拓扑校验：那条要求每个面的法向至少 7 个点，Sod 的 4 个点过不了。参考尺度由调用方按单块的规则算
+    （:func:`solver.flux_scales_for`）交给 :func:`compile_blocks`。
+
+    源项是无粘和黏性相加以后依次要加的：算例的体积力在前，库装进来的 ``source``（``case["source"]``）在后。
+    """
+    case, desc = state.case, state.desc
+    sources = []
+    if case.get("forcing") is not None:
+        sources.append(lambda q, case=case: apply_forcing(case, q))
+    if case.get("source") is not None:
+        sources.append(case["source"])
+    block = Block(
+        name="b0", grid=desc.grid, dxs=tuple(desc.dxs), axes=tuple(desc.axes),
+        coords=desc.coords, metrics=desc.metrics, faces=state.execution.faces,
+        execution=state.execution, cons0=state.cons0, prepare=True,
+        dif_axis_map=tuple(desc.dif_axis_map), sources=tuple(sources),
+        viscous_dtype=state.cons0.dtype)
+    return BlockSet(blocks=(block,), tables=(), gamma=case["gamma"])
 
 
 def _face_kinds(topology, name) -> dict:
@@ -1186,7 +1224,7 @@ class StepTrace:
     """一个整步里各阶段的量，验收和诊断用。
 
     ``final`` 是整步后准备并交换过的状态，也是下一步的起点。``du`` 是三个阶段的
-    右端项（粘性打开时含粘性项），``prepared`` 是三个阶段和整步末尾的四次准备，都是
+    右端项（粘性打开时含粘性项；单块装出来的那一块还含源项），``prepared`` 是三个阶段和整步末尾的四次准备，都是
     {块名: 数组}。``q1``、``q2`` 是准备之前的阶段态。``audits`` 是四次准备各次的共线
     候选，没开审计时每项都是空元组。
 
@@ -1207,58 +1245,54 @@ class StepTrace:
 class BlockKernels:
     """各块 jit 好的物理准备、无粘 RHS、粘性的两段，以及整轮的同步交换。
 
-    无粘 RHS 直接调 :func:`inviscid_rhs`，实参与单块 ``main.build_rhs`` 逐项对应：
+    单块和多块用的是这同一套函数，差别只在 :class:`Block` 上带着什么：多块由 :func:`build_blocks`
+    装出来，单块由 :func:`build_single` 装出来。
 
-    ===============  ===============================  ==================================
-    实参              单块 main.build_rhs               多块
-    ===============  ===============================  ==================================
-    cons             右端项函数的入参 q                 准备且交换过的块状态
-    grid             desc.grid                        block.grid
-    gamma            case["gamma"]                    built.gamma
-    bcs              execution.bcs                    block.execution.bcs（占位值）
-    axes             desc.axes                        (0, 1, 2)
-    dx               desc.dxs                         (1.0, 1.0, 1.0)
-    scheme           args.scheme                      "WENO7"
-    metrics          desc.metrics                     block.metrics
-    dif_bound        execution.band                   block.execution.band
-    dif_axis_map     desc.dif_axis_map                (0, 1, 2)
-    farfield         execution.farfield               block.execution.farfield
-    faces            execution.faces                  block.faces
-    flux_scale       flux_scales_for(grid, dxs, ...)   配置给的三元组，按 i、j、k 排列
-    ===============  ===============================  ==================================
+    无粘 RHS 直接调 :func:`inviscid_rhs`：
+
+    ===============  ==========================================================
+    实参              取自
+    ===============  ==========================================================
+    cons             准备且交换过的块状态
+    grid             block.grid
+    gamma            built.gamma
+    bcs              block.execution.bcs（多块里是占位值，块自己的面不读它）
+    axes             block.axes
+    dx               block.dxs
+    scheme           ``scheme``
+    metrics          block.metrics
+    dif_bound        block.execution.band
+    dif_axis_map     block.dif_axis_map
+    farfield         block.execution.farfield
+    faces            block.faces
+    flux_scale       ``flux_scale``：多块是配置给的三元组，按 i、j、k 排列；单块是
+                     ``solver.flux_scales_for`` 按网格算的（直角网格是 None）
+    zero_state_ghosts  False
+    fill_state_halos   False
+    ===============  ==========================================================
 
     ``vis_order`` 不是 ``None`` 时粘性打开，每块多两个函数，阶数是 ``vis_order``
-    （CD6 是 6，CD8 是 8）。``flux`` 由状态算粘性通量 ``Ev``，直接调
-    :func:`viscous_fluxes`，实参与单块 ``main.build_rhs`` 调用 ``viscous_rhs`` 时逐项对应：
+    （CD6 是 6，CD8 是 8）。``flux`` 由状态算粘性通量 ``Ev``，直接调 :func:`viscous_fluxes`：
+    ``cons``、``grid``、``bcs``、``axes``、``dx``、``metrics``、``dif_bound``、``dif_axis_map``、
+    ``farfield``、``faces``、``zero_state_ghosts``、``fill_state_halos`` 与上表相同，另有三项：
 
-    ====================  ===============================  ==================================
-    实参                  单块 main.build_rhs               多块
-    ====================  ===============================  ==================================
-    cons                  右端项函数里准备过的 q            准备且交换过的块状态
-    grid                  desc.grid                        block.grid
-    params                case["params"]                   block.execution.phys
-    bcs                   execution.bcs                    block.execution.bcs（占位值）
-    axes                  desc.axes                        (0, 1, 2)
-    dx                    desc.dxs                         block.dxs，即 (1.0, 1.0, 1.0)
-    order                 vis_order                        ``vis_order``
-    metrics               desc.metrics                     block.metrics
-    dif_bound             execution.band                   block.execution.band
-    dif_axis_map          desc.dif_axis_map                (0, 1, 2)
-    boundary_execution    execution                        block.execution
-    farfield              execution.farfield               block.execution.farfield
-    faces                 execution.faces                  block.faces；没有面时是空元组
-    zero_state_ghosts     False                            False
-    fill_state_halos      False                            False
-    ====================  ===============================  ==================================
+    ====================  ==========================================================
+    实参                  取自
+    ====================  ==========================================================
+    params                block.execution.phys
+    order                 ``vis_order``
+    boundary_execution    block.execution
+    ====================  ==========================================================
 
-    ``divergence`` 对交换过的 ``Ev`` 求导，直接调 :func:`viscous_divergence`；
-    ``grid``、``axes``、``dx``、``order``、``metrics``、``dif_bound``、``dif_axis_map``
-    与上表相同。
+    ``divergence`` 对交换过的 ``Ev`` 求导，直接调 :func:`viscous_divergence`：
+    ``grid``、``axes``、``dx``、``metrics``、``dif_bound``、``dif_axis_map`` 与第一张表相同，
+    ``order`` 同 ``flux``，``dtype`` 是 ``block.viscous_dtype``（None 时与 ``Ev`` 相同）。
 
     ``swap`` 搬的是含鬼胞数组的下标，最前面一根轴整段一起搬：守恒量是 5 个分量，
     ``Ev`` 是 12 个平面，都用它。
 
-    多块里恒为空的项：体积力、槽道源项。没有物理面的块没有 ``prepare``。
+    源项（体积力、库的 ``source=``）只有 :func:`build_single` 装出来的那一块有（``Block.sources``），在无粘
+    和黏性相加之后依次累加。``prepare`` 为 False 的块没有 ``prepare``。
     """
 
     def __init__(self, built: BlockSet, flux_scale, vis_order=None, plain=None,
@@ -1280,6 +1314,8 @@ class BlockKernels:
                      if vis_order is not None else [])
         self.divergence = ([divergence_kernel(block, vis_order) for block in built.blocks]
                            if vis_order is not None else [])
+        self.sources = tuple(block.sources for block in built.blocks)
+        self.has_source = any(self.sources)
 
 
 def flux_kernel(block, order):
@@ -1292,7 +1328,7 @@ def flux_kernel(block, order):
         q, block.grid, execution.phys, bcs=execution.bcs, axes=block.axes,
         dx=block.dxs, order=order, metrics=block.metrics,
         dif_bound=execution.band, zero_state_ghosts=False,
-        dif_axis_map=(0, 1, 2), boundary_execution=execution,
+        dif_axis_map=block.dif_axis_map, boundary_execution=execution,
         farfield=execution.farfield, faces=block.faces, fill_state_halos=False))
 
 
@@ -1301,7 +1337,8 @@ def divergence_kernel(block, order):
     execution = block.execution
     return jax.jit(lambda ev: viscous_divergence(
         ev, block.grid, axes=block.axes, dx=block.dxs, order=order,
-        metrics=block.metrics, dif_bound=execution.band, dif_axis_map=(0, 1, 2)))
+        metrics=block.metrics, dif_bound=execution.band,
+        dif_axis_map=block.dif_axis_map, dtype=block.viscous_dtype))
 
 
 def _plain_kernels(built: BlockSet, flux_scale, scheme="WENO7"):
@@ -1313,11 +1350,11 @@ def _plain_kernels(built: BlockSet, flux_scale, scheme="WENO7"):
             q, block.grid, gamma=gamma, bcs=block.execution.bcs,
             axes=block.axes, dx=block.dxs, scheme=scheme,
             metrics=block.metrics, dif_bound=block.execution.band,
-            zero_state_ghosts=False, dif_axis_map=(0, 1, 2),
+            zero_state_ghosts=False, dif_axis_map=block.dif_axis_map,
             farfield=block.execution.farfield, faces=block.faces,
             fill_state_halos=False, flux_scale=flux_scale))
 
-    prepare = [jax.jit(block.execution.prepare) if block.faces else None
+    prepare = [jax.jit(block.execution.prepare) if block.prepare else None
                for block in built.blocks]
     rhs = [rhs_of(block) for block in built.blocks]
     q1, q2, q3 = jax.jit(rk3_q1), jax.jit(rk3_q2), jax.jit(rk3_q3)
@@ -1358,7 +1395,8 @@ def compile_blocks(built: BlockSet, flux_scale, vis_order=None,
     RHS、RK 组合、守恒量交换）在同组参考尺度、同格式下只编一次，
     几种粘性阶数共用同一批。
     """
-    key = (tuple(float(value) for value in flux_scale), vis_order, scheme)
+    key = (None if flux_scale is None else tuple(float(value) for value in flux_scale),
+           vis_order, scheme)
     if key not in built.kernels:
         plain = next((kernels for (scale, _, sch), kernels in built.kernels.items()
                       if scale == key[0] and sch == scheme), None)
@@ -1380,7 +1418,10 @@ def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
 
     粘性打开时（``kernels.vis_order`` 不是 ``None``），算完无粘右端项以后，各块再用
     同一份状态算自己的 ``Ev``，全块同步交换一次 ``Ev``，各块对换过的 ``Ev`` 求导，
-    累加进右端项。
+    累加进右端项；最后加上各块的源项（只有单块有）。
+
+    这是指令级的唯一一份整步：多块在宿主端逐段调用各块的 jit 函数；单块（一块、没有接口）用
+    :func:`whole_step` 把它整个编成一个 jit。
     """
     names = kernels.names
     tables = kernels.tables if order is None else [
@@ -1426,6 +1467,10 @@ def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
             viscous.append(dict(zip(names, part)))
             if audit:
                 fluxes.append(dict(zip(names, moved)))
+        if kernels.has_source:                     # 单块的体积力、库的 source=：依次加在无粘和黏性之后
+            for number, terms in enumerate(kernels.sources):   # 别用 index：那是 RK 的阶段号
+                for term in terms:
+                    du[number] = du[number] + term(state[number])
         force.append(dict(zip(names, du)))
         prepared.append(dict(zip(names, state)))
         audits.append(get_audit(ready, state))
@@ -1444,6 +1489,17 @@ def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
                      prepared=tuple(prepared), q1=dict(zip(names, first)),
                      q2=dict(zip(names, second)), audits=tuple(audits),
                      viscous=tuple(viscous), flux=tuple(fluxes))
+
+
+def whole_step(kernels: BlockKernels):
+    """把 :func:`solve_step` 整个编成一个 jit，输入的缓冲捐出去：一块、没有接口的块集用它，一步只调度一次。
+
+    和多块在宿主端逐段调度的是同一个 :func:`solve_step`，同一段指令；两边编法不同，末位可能差一点
+    （FP32 下见过 1 个 ulp）。返回的守恒量带鬼胞，到下一步开始以前有效（输入的缓冲已经捐出去了）。
+    """
+    name = kernels.names[0]
+    return jax.jit(
+        lambda cons, dt: solve_step(kernels, {name: cons}, dt).final[name], donate_argnums=(0,))
 
 
 def solve(kernels: BlockKernels, dt, steps: int, initial=None, order=None,
@@ -1606,7 +1662,8 @@ def start(args, setup: MultiSetup, boundary=None) -> SimpleNamespace:
     都不受精度开关影响。``boundary`` 是库的边界函数（每块一次，只许改本块物理面的
     窗口，见 :func:`attach_boundaries`），命令行不传。返回推进要用的东西：``args``、
     ``built``（各块的装配）、``kernels``、``params``、起点 ``cons``（{块名: 守恒量}）、
-    ``t``、``step``，还有 ``prefix`` 和检查点的块清单 ``listing``。
+    ``t``、``step``，还有 ``prefix``、检查点的块清单 ``listing``、``total_steps``（终点的步号）
+    和 ``where``（运行期错误里说明是几块）。
     """
     init.configure_precision(args)
     whole = _global_sizes(args.mesh)
@@ -1674,59 +1731,35 @@ def start(args, setup: MultiSetup, boundary=None) -> SimpleNamespace:
             f"original exception={type(exc).__name__}: {exc}") from exc
     return SimpleNamespace(args=args, built=built, kernels=kernels, params=params,
                            cons=cons, t=t, step=step, prefix=prefix, listing=listing,
-                           total_steps=step + io.steps_to_end(t, args.end_time, args.dt))
+                           total_steps=step + io.steps_to_end(t, args.end_time, args.dt),
+                           where=f"blocks={len(built.blocks)}")
 
 
 def advance(started):
     """多块的推进循环，每算完一步交出 ``(步号, 时间, {块名: 守恒量})``。
 
-    诊断和存盘都在这里，命令行和库接口共用：每个显示步对每块各打印一行诊断，每个
-    保存步存一个检查点（R30、R33、KTD10）——检查点里每块一个数组，带一份块清单，
-    ``_meta`` 不写 ``N``。步长、终止条件和保存时机与单块的 ``main.advance`` 相同。
+    循环本身在 :mod:`advance`，单块和多块共用；这里给出多块的走一步、诊断和存盘：每个显示步
+    对每块各打印一行诊断，每个保存步存一个检查点（R30、R33、KTD10）——检查点里每块一个数组，
+    带一份块清单，``_meta`` 不写 ``N``。
 
-    交出的各块 ``cons`` 带鬼胞，到下一步开始以前有效：整步的 jit 把输入的缓冲捐出去
-    了，下一步一开始它就不能再用。要留住这一步的流场，先拷走或者换成原始变量（库
-    接口的 ``steps`` 就是这么做的）。
+    交出的各块 ``cons`` 带鬼胞，到下一步开始以前有效：走一步的函数可能把输入的缓冲捐出去
+    （单块的整步 jit 捐，多块逐段调度不捐），下一步一开始它就不能再用。要留住这一步的流场，
+    先拷走或者换成原始变量（库接口的 ``steps`` 就是这么做的）。
     """
     args, built, kernels = started.args, started.built, started.kernels
-    params, prefix, listing = started.params, started.prefix, started.listing
-    cons, t, step = started.cons, started.t, started.step
-    t0 = time.time()
-    while step < started.total_steps:
-        dt = min(args.dt, args.end_time - t)
-        try:
-            cons = solve_step(kernels, cons, dt).final
-        except Exception as exc:
-            raise RuntimeExecutionError(
-                "runtime error (time stepping): "
-                f"case={args.case} step={step + 1} t={t} dt={dt} "
-                f"blocks={len(built.blocks)} "
-                f"original exception={type(exc).__name__}: {exc}") from exc
-        t += dt
-        step += 1
-        if step % args.kstep_show == 0:
-            for block in built.blocks:
-                print(f"{block.name}: " + diagnostic_line(
-                    cons[block.name], block.grid, t, step, time.time() - t0))
-        if io.time_to_save(step, args.kstep_save, step >= started.total_steps):
-            path = f"{args.out_dir}/{io.checkpoint_name(prefix, step)}"
-            try:
-                io.save_checkpoint(
-                    path,
-                    {f"b{index}": io.primitive_field(cons[block.name], block.grid, params)
-                     for index, block in enumerate(built.blocks)},
-                    meta=io.checkpoint_meta(
-                        args, params, t, step, dt, viscous=bool(args.viscous),
-                        mesh={"format": "cgns", "file": args.mesh}),
-                    blocks=listing)
-            except Exception as exc:
-                raise RuntimeExecutionError(
-                    "runtime error (saving checkpoint): "
-                    f"case={args.case} step={step} t={t} dt={dt} "
-                    f"blocks={len(built.blocks)} "
-                    f"output path={path} original exception={type(exc).__name__}: {exc}") from exc
-        yield step, t, cons
-    print(f"done: t={t:.4f}, steps={step}, wall={time.time() - t0:.2f}s")
+    params, listing = started.params, started.listing
+    return advance_loop(
+        started,
+        step_once=lambda cons, dt: solve_step(kernels, cons, dt).final,
+        diagnose=lambda cons, t, step, seconds: [
+            print(f"{block.name}: " + diagnostic_line(cons[block.name], block.grid, t, step, seconds))
+            for block in built.blocks],
+        save=lambda path, cons, t, step, dt: io.save_checkpoint(
+            path, {f"b{index}": io.primitive_field(cons[block.name], block.grid, params)
+                   for index, block in enumerate(built.blocks)},
+            meta=io.checkpoint_meta(args, params, t, step, dt, viscous=bool(args.viscous),
+                                    mesh={"format": "cgns", "file": args.mesh}),
+            blocks=listing))
 
 
 def run(args, setup: MultiSetup) -> None:

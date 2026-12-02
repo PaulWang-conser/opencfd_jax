@@ -1,15 +1,10 @@
-"""IO：npz 快速读写（自用缓存/存档）+ 原版 OCFD dat reader（对拍用）。
+"""IO：npz 快速读写（自用缓存/存档）和检查点。
 
 快速格式：未压缩 npz（numpy 原生、零依赖、顺序读取快）。度量缓存走这里。
 检查点每个保存步一个 NPZ：每块一个数组 ``b{块号}``，形状 (5, nk, nj, ni)，第一根轴
 依次是原始变量 ρ、u、v、w、T，只有内区，各块用自己的形状；另带 ``_meta``（JSON 的
 UTF-8 字节存成 uint8 数组），多块再带 ``_blocks``（块清单，编码与 ``_meta`` 相同）。
-
-原版 dat 格式（OCFD3d-Jacobi.dat / OCFD3d-Mesh.dat，OCFD_Comput_Jacobian3d.cu:119-175
-与 OCFD_IO.c 的 read_3d1）：字段序列逐个存放，每场 = 逐 z 层堆叠，
-每层前置 2 个 int（MPI 并行写的层尺寸头），随后 NX_GLOBAL*NY_GLOBAL 个 REAL
-（double，C 序 x 最快）。字段顺序（Jacobi.dat）：Axx, Ayy, Azz, Akx, Aky,
-Akz, Aix, Aiy, Aiz, Asx, Asy, Asz, Ajac（末尾字段以基准文件实测为准）。
+原码的 dat 文件（网格、场、in 文件）由 ``mesh.py``、``infile.py`` 读。
 """
 
 import json

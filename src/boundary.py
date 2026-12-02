@@ -880,7 +880,7 @@ def build_execution(case: MappingABC, desc=None) -> BoundaryExecution:
     if len(bcs) != 3:
         raise ValueError(f"the boundary execution configuration needs three axis-level bcs, got "
                          f"{bcs}")
-    # case 可能在描述构造后被原地修改；两份轴级 bcs 必须仍是同一份决策。
+    # case 在描述构造后又改过时（按约定要重做 init.state_of）：两份轴级 bcs 必须仍是同一份决策。
     if "bcs" in case and tuple(case["bcs"]) != bcs:
         raise ValueError(
             f"case['bcs']={tuple(case['bcs'])} does not match the bcs={bcs} of the constructed "

@@ -69,9 +69,10 @@ def box_reference(vis_order: str = "CD8"):
 def viscous_stage(state, prepared):
     """单块一个阶段的粘性分项：对准备过的状态调用 ``viscous_rhs``。
 
-    ``prepared`` 是这一阶段交给右端项函数的状态做过一次物理准备的结果。实参与
-    ``main.build_rhs`` 调用 ``viscous_rhs`` 时逐项相同，阶数取 ``state.args.vis_order``。
-    返回 (5, nk+8, nj+8, ni+8) 的数组。
+    ``prepared`` 是这一阶段交给右端项函数的状态做过一次物理准备的结果。实参与正式内核
+    （``multiblock.flux_kernel``、``multiblock.divergence_kernel``）调用 ``viscous_fluxes`` 和
+    ``viscous_divergence`` 时逐项相同——``viscous_rhs`` 就是这两段的顺序组合；阶数取
+    ``state.args.vis_order``。返回 (5, nk+8, nj+8, ni+8) 的数组。
     """
     from opencfd_jax.src import multiblock, viscous
     desc, execution = state.desc, state.execution

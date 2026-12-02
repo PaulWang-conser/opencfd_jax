@@ -461,7 +461,7 @@ def build_special_boundary(case):
    ├─ src\                          <i>求解器本体</i>
    │  ├─ README.md                  <i>主文档：流程、格式、边界、多块、库</i>
    │  ├─ input.json                 <i>标准配置样例</i>
-   │  ├─ utils\                     <i>不在求解链上的工具：Sod 精确解、对拍脚本、层流边界层剖面、壁面射流</i>
+   │  ├─ utils\                     <i>不在求解链上的工具：Sod 精确解、层流边界层剖面、壁面射流</i>
    │  └─ special_boundaries\        <i>特殊边界脚本只能放这里</i>
    ├─ Grid\                         <i>网格工具</i>
    │  ├─ split_cgns.py              <i>把单块网格切开，生成多块和旁记</i>
@@ -470,11 +470,11 @@ def build_special_boundary(case):
    │  ├─ override_cgns_bc.py        <i>复制一份网格并改边条类型</i>
    │  ├─ download_cgns_samples.py   <i>下载 CGNS 官方样例</i>
    │  └─ Multi\                     <i>你的多块网格，只读、不入库</i>
-   ├─ experiment\                   <i>验收测试与对拍脚本</i>
+   ├─ experiment\                   <i>验收测试和测试辅助</i>
    │  ├─ test_*.py                  <i>验收测试，入库</i>
    │  ├─ *_support.py               <i>测试共用的装配、比较工具</i>
    │  ├─ cases\*.json               <i>各种算例的配置样例</i>
-   │  └─ compare_*.py               <i>和原码对拍的脚本</i>
+   │  └─ compare_*.py               <i>出口鬼层、超声速层流的对照脚本</i>
    ├─ docs\
    │  ├─ archive\                   <i>不再维护的文档和已验收步骤的计划，README.md 是索引</i>
    │  ├─ 程序架构与使用.html          <i>这份手册</i>
@@ -499,7 +499,7 @@ def build_special_boundary(case):
   <div class="arrow">→</div>
   <div class="step"><b>准备</b>读网格、建算例、装配、编译<small>init · main.start · multiblock.start</small></div>
   <div class="arrow">→</div>
-  <div class="step"><b>推进</b>一个整步一个整步往前算<small>main.advance · multiblock.advance</small></div>
+  <div class="step"><b>推进</b>一个整步一个整步往前算<small>advance.run · main.advance · multiblock.advance</small></div>
   <div class="arrow">→</div>
   <div class="step"><b>存盘</b>每个保存步写一个检查点<small>io.save_checkpoint</small></div>
 </div>
@@ -511,9 +511,9 @@ def build_special_boundary(case):
 <tr><td>2</td><td>核对输入文件、建输出目录</td><td><code>main.main</code>、<code>library.load</code></td><td>文件不在、目录建不出来，报一行配置错误。</td></tr>
 <tr><td>3</td><td>判断走单块还是多块</td><td><code>multiblock.enter</code></td><td>给了网格、没指定 <code>--cgns-zone</code>、文件里不止一个 zone，就走多块。多块在这一步做放行校验和拓扑校验。</td></tr>
 <tr><td>4</td><td>建算例</td><td>单块：<code>init.prepare</code>、<code>cases.build_case</code><br>多块：<code>multiblock.build_blocks</code></td><td>建网格、物性、初场、六面的边条、边界执行器。CGNS 网格在这一步读。</td></tr>
-<tr><td>5</td><td>编译右端项</td><td>单块：<code>main.build_rhs</code><br>多块：<code>multiblock.compile_blocks</code></td><td>JAX 把"准备 → 右端项 → RK 组合"编成函数。先用起点空跑一步，把编译期的错和第一步的错分开。</td></tr>
+<tr><td>5</td><td>编译求解函数</td><td>单块：<code>main.single_kernels</code>、<code>main.single_stepper</code>（装成一块，整步编成一个 jit）<br>多块：<code>multiblock.compile_blocks</code></td><td>两条路用的是同一套函数。先用起点空跑一步，把编译期的错和第一步的错分开。</td></tr>
 <tr><td>6</td><td>报告 CFL、打启动信息</td><td><code>solver.convective_cfl</code></td><td>按初场或检查点算。只报告，不改步长。</td></tr>
-<tr><td>7</td><td>推进</td><td>单块：<code>main.advance</code><br>多块：<code>multiblock.advance</code></td><td>见第 9 节"一个时间整步里发生什么"。</td></tr>
+<tr><td>7</td><td>推进</td><td>循环：<code>advance.run</code><br>单块：<code>main.advance</code><br>多块：<code>multiblock.advance</code></td><td>见第 9 节"一个时间整步里发生什么"。</td></tr>
 <tr><td>8</td><td>诊断与存盘</td><td><code>ana.diagnostic_line</code>、<code>io.save_checkpoint</code></td><td>每个显示步打一行，每个保存步写一个 NPZ。</td></tr>
 </table>
 
@@ -546,19 +546,19 @@ def build_special_boundary(case):
 <pre><code>Q*     = Qn   + dt·L(Qn)
 Q**    = 3/4·Qn + 1/4·[Q*   + dt·L(Q*)]
 Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
-<p>每个子步的右端项 L(Q) 按固定顺序组装：</p>
+<p>每个子步的右端项 L(Q) 按固定顺序组装。这套顺序在 <code>multiblock.solve_step</code> 里，单块和多块是同一份；单块没有接口，交换表是空的。</p>
 <div class="flow">
-  <div class="step"><b>0 准备</b><code>execution.prepare(q)</code><small>写边界点 → 填鬼层 → 回调</small></div>
+  <div class="step"><b>0 准备</b><code>execution.prepare(q)</code><small>写边界点 → 填鬼层 → 回调；多块再交换鬼胞</small></div>
   <div class="arrow">→</div>
   <div class="step"><b>1 无粘</b><code>inviscid_rhs</code><small>通量分裂、界面重构、作差</small></div>
   <div class="arrow">→</div>
-  <div class="step"><b>2 粘性</b><code>viscous_rhs</code><small>需要时才算</small></div>
+  <div class="step"><b>2 粘性</b><code>viscous_fluxes</code> → <code>viscous_divergence</code><small>需要时才算；多块在两段之间交换一次 Ev</small></div>
   <div class="arrow">→</div>
-  <div class="step"><b>3 源项</b><code>apply_forcing</code><small>体积力</small></div>
+  <div class="step"><b>3 源项</b><code>apply_forcing</code><small>单块的体积力</small></div>
   <div class="arrow">→</div>
   <div class="step"><b>4 源项函数</b><code>source(q, info)</code><small>单块，传了才加</small></div>
 </div>
-<p>边界只在"准备"这一步走一遍，RK 的两个函数不碰边界。步长固定，最后一步按终止时间截短。整步结束以后再做一次准备，交出来的末态就是准备过的。</p>
+<p>边界只在"准备"这一步走一遍，RK 的三个组合函数不碰边界。步长固定，最后一步按终止时间截短。整步结束以后再做一次准备，交出来的末态就是准备过的。</p>
 
 <h3>边界处理的三层分工</h3>
 <table>
@@ -572,12 +572,12 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 
 <section id="paths">
 <h2>10 单块与多块两条路</h2>
-<p>两条路共用配置、网格读取、右端项、RK 组合和存盘，只在"谁来做准备和交换"上分开。走哪一条由 <code>oj.load</code> 按网格里的 zone 数决定，脚本不用管。</p>
+<p>两条路共用配置、网格读取、求解函数（准备、右端项、RK 组合）和推进循环，只在"块从哪里来、有没有接口要交换"上分开。走哪一条由 <code>oj.load</code> 按网格里的 zone 数决定，脚本不用管。</p>
 <div class="two">
   <div class="card"><b>单块路径</b>
     <ul>
       <li><code>init.prepare</code> 建算例，<code>main.start</code> 准备，<code>main.advance</code> 推进。</li>
-      <li><code>build_rhs</code> 组装右端项，<code>rk3_step</code> 用它推进，整步编成一个 jit。</li>
+      <li><code>main.single_kernels</code> 把算例装成"一块、没有接口"的块集（<code>multiblock.build_single</code>），<code>whole_step</code> 把整步编成一个 jit。</li>
       <li>参考尺度不用给，程序按网格尺寸自己算。</li>
       <li>可以传源项函数 <code>source=</code>（第 2 节）。</li>
       <li>数值结果必须逐位不变。这是移植的底线，所有回归都守着它。</li>
@@ -612,7 +612,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 </ul>
 
 <h3>粘性打开时多出来什么</h3>
-<p>算完无粘右端项以后：各块用同一份准备且交换过的状态算粘性通量 <code>Ev</code> → 全块同步交换一次 <code>Ev</code> → 各块对换过的 <code>Ev</code> 求导累加。单块的 <code>viscous_rhs</code> 就是这两段的顺序组合。</p>
+<p>算完无粘右端项以后：各块用同一份准备且交换过的状态算粘性通量 <code>Ev</code> → 全块同步交换一次 <code>Ev</code> → 各块对换过的 <code>Ev</code> 求导累加。单块走的也是这两段，中间没有交换。</p>
 </section>
 
 <section id="modules">
@@ -622,10 +622,11 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <h3>入口与配置</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>main.py</code></td><td>537</td><td>正式入口。<code>main</code> 解析参数、分发出错；<code>run</code> 判路径；单块的 <code>start</code>（准备）和 <code>advance</code>（推进）；<code>build_rhs</code> 把准备、无粘、粘性、源项组装成一个函数。</td></tr>
+<tr><td><code>main.py</code></td><td>467</td><td>正式入口。<code>main</code> 解析参数、分发出错；<code>run</code> 判路径；单块的 <code>start</code>（准备）和 <code>advance</code>（推进时的诊断、存盘）；<code>single_kernels</code> 把单块装进统一内核，<code>single_stepper</code> 把整步编成一个 jit。</td></tr>
+<tr><td><code>advance.py</code></td><td>54</td><td>推进循环 <code>run</code>：取步长、走一步、按节奏诊断和存盘。单块和多块共用。</td></tr>
 <tr><td><code>library.py</code></td><td>232</td><td>库接口 <code>load</code>、<code>run</code>、<code>steps</code>；精度按算例设、用完就还。</td></tr>
-<tr><td><code>runtime_config.py</code></td><td>615</td><td>读 <code>input.json</code> 或配置字典、校验、和命令行合并、推导输出前缀；报错时写清出处。</td></tr>
-<tr><td><code>init.py</code></td><td>151</td><td>单块的初始状态组装 <code>prepare</code>；特殊边界脚本的加载。</td></tr>
+<tr><td><code>runtime_config.py</code></td><td>619</td><td>读 <code>input.json</code> 或配置字典、校验、和命令行合并、推导输出前缀；报错时写清出处。</td></tr>
+<tr><td><code>init.py</code></td><td>161</td><td>单块的初始状态组装 <code>prepare</code>、<code>state_of</code>；特殊边界脚本的加载。</td></tr>
 <tr><td><code>config.py</code>、<code>errors.py</code></td><td>28、16</td><td>精度开关；三类异常 <code>ConfigError</code>、<code>SetupError</code>、<code>RuntimeExecutionError</code>。</td></tr>
 </table>
 
@@ -634,33 +635,33 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
 <tr><td><code>cases.py</code></td><td>605</td><td>算例注册表和初值；物性 <code>physical_params</code>；把 CGNS 的六面改成可执行的边条，壁面等温、远场关带；入口剖面和自由来流的校验。</td></tr>
 <tr><td><code>mesh_cgns.py</code></td><td>780</td><td>读 CGNS/HDF5：坐标、边条、1to1 连接；翻译成程序的网格描述。带 <code>Periodic_t</code> 的连接在这里拒绝。</td></tr>
-<tr><td><code>mesh.py</code>、<code>mesh_data.py</code></td><td>296、405</td><td>曲线坐标的度量，即雅可比；单块网格和六面边界的只读描述 <code>BlockMesh</code>。</td></tr>
+<tr><td><code>mesh.py</code>、<code>mesh_data.py</code></td><td>301、418</td><td>曲线坐标的度量，即雅可比；单块网格和六面边界的只读描述 <code>BlockMesh</code>。</td></tr>
 <tr><td><code>fields.py</code>、<code>axes.py</code></td><td>51、80</td><td>数组布局和 <code>Grid</code>；i、j、k 方向的命名与尺寸工具。</td></tr>
 <tr><td><code>inflow.py</code></td><td>80</td><td>读 OCFD 1D 入口剖面文件。</td></tr>
 <tr><td><code>plate.py</code>、<code>channel.py</code></td><td>36–96</td><td>内置算例的专用边界：平板。<code>channel.py</code> 是内部的槽道壁面库，不是命令行算例。</td></tr>
-<tr><td><code>utils/exact_riemann.py</code>、<code>utils/compare.py</code></td><td>134–456</td><td>不在求解链上的验证工具：Sod 精确解、和原码 dump 的对拍脚本。</td></tr>
-<tr><td><code>utils/clbl.py</code>、<code>utils/wall_jets.py</code></td><td>317、139</td><td>给运行脚本用的工具：可压层流边界层的逐站推进（算入口剖面）；壁面射流的边界函数（速度入口、压力入口）。</td></tr>
+<tr><td><code>utils/exact_riemann.py</code></td><td>134</td><td>不在求解链上的验证工具：Sod 的 Riemann 精确解，<code>experiment/test_sod.py</code> 用它。</td></tr>
+<tr><td><code>utils/clbl.py</code>、<code>utils/wall_jets.py</code></td><td>317、148</td><td>给运行脚本用的工具：可压层流边界层的逐站推进（算入口剖面）；壁面射流的边界函数（速度入口、压力入口）。</td></tr>
 </table>
 
 <h3>数值</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
 <tr><td><code>schemes.py</code></td><td>617</td><td>Steger–Warming 通量分裂；七种界面重构格式；边界带上的单侧与降阶通量公式。格式登记在 <code>SOLVE_SCHEMES</code>。WENO7 的负通量在壁面、远场附近用 M 型模板，这一处不跟原码（原码调错了宏，见 <code>docs/boundary_scheme_notes.md</code> 末尾）。</td></tr>
-<tr><td><code>solver.py</code></td><td>338</td><td>无粘右端项 <code>inviscid_rhs</code>；SSP-RK3 组合；对流 CFL 数。</td></tr>
-<tr><td><code>viscous.py</code></td><td>382</td><td>CD6 / CD8 导数、粘性应力和能量通量、通量散度；粘性通量 <code>Ev</code> 的鬼胞规则。</td></tr>
+<tr><td><code>solver.py</code></td><td>340</td><td>无粘右端项 <code>inviscid_rhs</code>；SSP-RK3 组合；对流 CFL 数。</td></tr>
+<tr><td><code>viscous.py</code></td><td>384</td><td>CD6 / CD8 导数、粘性应力和能量通量、通量散度；粘性通量 <code>Ev</code> 的鬼胞规则。</td></tr>
 <tr><td><code>boundary.py</code></td><td>1024</td><td>统一边界层：鬼胞填充、壁面镜像、<code>Ev</code> 规则；边界执行器 <code>BoundaryExecution</code>；给边界函数的 <code>MeshInfo</code>。</td></tr>
 </table>
 
 <h3>多块</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>multiblock.py</code></td><td>1887</td><td>最大的模块。拓扑校验 <code>build_topology</code>；交换表 <code>build_exchange_tables</code>；装配 <code>build_blocks</code>；编译 <code>compile_blocks</code>；推进 <code>solve_step</code>、<code>start</code>、<code>advance</code>；挂回调 <code>attach_boundaries</code>、<code>attach_script_boundaries</code>；切口层同步 <code>build_sync_tables</code>；放行校验 <code>enter</code>。</td></tr>
+<tr><td><code>multiblock.py</code></td><td>1920</td><td>最大的模块。拓扑校验 <code>build_topology</code>；交换表 <code>build_exchange_tables</code>；装配 <code>build_blocks</code>、单块的 <code>build_single</code>；编译 <code>compile_blocks</code>；推进 <code>solve_step</code>、<code>whole_step</code>、<code>start</code>、<code>advance</code>；挂回调 <code>attach_boundaries</code>、<code>attach_script_boundaries</code>；切口层同步 <code>build_sync_tables</code>；放行校验 <code>enter</code>。</td></tr>
 </table>
 
-<h3>输出与对比</h3>
+<h3>输出</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>io.py</code></td><td>339</td><td>检查点的读写；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
+<tr><td><code>io.py</code></td><td>338</td><td>检查点的读写；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
 <tr><td><code>ana.py</code></td><td>24</td><td>每个显示步的一行诊断。</td></tr>
 <tr><td><code>infile.py</code></td><td>94</td><td>读原码的 in 文件，内置算例和测试用。</td></tr>
 </table>
@@ -774,12 +775,12 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <tr><td><code>tests/</code></td><td>不入库</td><td>早期测试，只在本地。</td></tr>
 <tr><td><code>Grid/step6_meshes/</code></td><td>不入库</td><td>验收用的合成网格，<code>python Grid/split_cgns.py</code> 重新生成。</td></tr>
 <tr><td><code>Grid/Multi/</code></td><td>不入库</td><td>你的多块网格，只读。不在时 <code>test_multiblock_real.py</code> 跳过。</td></tr>
-<tr><td><code>experiment/step49_*</code></td><td>不入库</td><td>历史实验产物，几百 MB。</td></tr>
+<tr><td><code>experiment/step49_eps_scaled_20261122/</code></td><td>入库</td><td>第 4.9 步最终一轮的一步末态，6 MB，当证据留着；读它的脚本已删。</td></tr>
 </table>
 
 <h3>验收是怎么比的</h3>
 <ul>
-  <li><b>单块逐位不变</b>：改了任何共用的代码，单块路径的结果必须一个比特都不变。</li>
+  <li><b>单块逐位不变</b>：改了任何共用的代码，单块路径的结果必须一个比特都不变。说的是 FP64；FP32 不作验证用，整步的编法一变就可能差在舍入量级，按阈值比。</li>
   <li><b>多块对整块</b>：阈值写在 <code>experiment/step6_support.py</code>，每个守恒量的容差是相对容差 1e-11 乘自身最大值，加绝对容差 1e-13 乘参考场五个分量的最大值。比较分四层：全域、接口邻域、物理边界带、其余。</li>
   <li><b>库对命令行</b>：不传边界函数和源项函数时，同一台设备上，每步每块逐位相同。</li>
   <li><b>边界函数对整块</b>：同一个函数交给多块和整块，四层里在阈值内；再故意写错几种，确认对照抓得到。</li>
@@ -788,18 +789,18 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 
 <h3>文档在哪</h3>
 <ul>
-  <li><code>src/README.md</code>：主文档，12 章，流程、格式、边界、多块、库、和原码对拍、文件导航。</li>
+  <li><code>src/README.md</code>：主文档，11 章，流程、格式、边界、多块、库、文件导航。</li>
 <li><code>docs/archive/plans/</code>：移植阶段各步的计划文档，里面有目标、定下的决定、验收例子和实施记录。想知道"为什么这么设计"，看这里。</li>
   <li><code>docs/boundary_scheme_notes.md</code>：边界带公式的原码核对笔记。</li>
   <li><code>Grid/CGNS多块网格说明.md</code>：CGNS 格式要点，和程序对多块网格的检查。</li>
-  <li><code>AGENTS.md</code>（工作区根目录）：工作规则。有分叉先对齐；送审前先问；sol 的结论先给 jisen 看；测试先单模块、最后在 GPU 上跑一遍全量。</li>
+  <li><code>AGENTS.md</code>（工作区根目录）：工作规则。有分叉先对齐；送审前先问；sol 的结论先给 jisen 看；sol 只用一个会话，让它自己读代码；测试先单模块、最后在 GPU 上跑一遍全量。</li>
 </ul>
 </section>
 
 <section id="status">
 <h2>16 现状、限制与遗留</h2>
 <h3>现状</h3>
-<p>分支 <code>feat/step2-boundary</code> 上最近几次提交：<code>ed70285</code>（跨块周期接缝全局拒绝、<code>oj.load</code> 接受配置字典、五块网格上的两条边界函数验收；sol 第 5 轮审查后修复），其后的一次（程序输出改英文，sol 复审的三条文档建议也在里面），再后的一次（库的 <code>source=</code>：脚本可以给源项，单块；sol 第 6 轮咨询、第 7 轮审查后修复），再后的一次 <code>879c421</code>（WENO7 的负通量在边界带改用 M 宏，连带删了拿改前 JAX 快照当参考的 4 个护栏；那一批 GPU 全量 956 passed，挂的只有删掉的 4 个）。再后的两次是整理和归档（删没人用的代码、工具进 <code>utils/</code>、过时文档归档、归档 <code>examples/ETDNS</code>），提交后 GPU 全量 955 passed、3 skipped、1 xfailed。这些已推送到 GitHub（PR #3）。工作区里还没提交的是 V1.0 的 Step 0（<code>examples/LaminarSWBLI</code>，层流激波-边界层干扰的验证算例，在续算）、Step 1（删 WENO7-SYMBO、删 <code>end_time</code> 之外的终止条件 <code>end_step</code>、采回归参考；两个 subagent 审查后改了三处，受影响的测试文件 134 条通过）和 Step 2（<code>examples/WallJet</code> 的两个壁面射流样例；多块上六种格式补了粘性和续算）。从 Step 1 起，不改数值结果的改动不跑全量（jisen 2026-12-02 定），每批改动的测试结果记在仓库根 <code>12-1 V1.0版本计划.md</code> 对应的 Step 下。</p>
+<p>分支 <code>feat/step2-boundary</code> 上最近几次提交：<code>ed70285</code>（跨块周期接缝全局拒绝、<code>oj.load</code> 接受配置字典、五块网格上的两条边界函数验收；sol 第 5 轮审查后修复），其后的一次（程序输出改英文，sol 复审的三条文档建议也在里面），再后的一次（库的 <code>source=</code>：脚本可以给源项，单块；sol 第 6 轮咨询、第 7 轮审查后修复），再后的一次 <code>879c421</code>（WENO7 的负通量在边界带改用 M 宏，连带删了拿改前 JAX 快照当参考的 4 个护栏；那一批 GPU 全量 956 passed，挂的只有删掉的 4 个）。再后的两次是整理和归档（删没人用的代码、工具进 <code>utils/</code>、过时文档归档、归档 <code>examples/ETDNS</code>），提交后 GPU 全量 955 passed、3 skipped、1 xfailed。这些已推送到 GitHub（PR #3）。之后的一次 <code>93404de</code>（没推送）是 V1.0 的 Step 0（<code>examples/LaminarSWBLI</code>，层流激波-边界层干扰的验证算例；只用来验证程序，jisen 2026-12-02 定以后不接着算）、Step 1（删 WENO7-SYMBO、删 <code>end_time</code> 之外的终止条件 <code>end_step</code>、采回归参考；两个 subagent 审查后改了三处，受影响的测试文件 134 条通过）和 Step 2（<code>examples/WallJet</code> 的两个壁面射流样例；多块上六种格式补了粘性和续算）。最近一次提交是 Step 3（单块和多块合成一套：数值内核只剩 <code>multiblock.solve_step</code> 一份，单块装成一块、没有接口的块集走它，推进循环是 <code>advance.py</code> 一份，以后加模块只加一处。改前改后各采 27 个算例，26 个逐位相同，FP32 的一条差 1 个 ulp，在线内；Step 0 的规模上每步 146.6 ms，旧的 153.8 ms。和原码对拍的工具、第 0 步的基准工具连同数据一起删了）。从 Step 1 起，不改数值结果的改动不跑全量（jisen 2026-12-02 定），每批改动的测试结果记在仓库根 <code>12-1 V1.0版本计划.md</code> 对应的 Step 下。</p>
 
 <h3>多块的验收覆盖到哪</h3>
 <table>
@@ -812,14 +813,13 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 
 <h3>遗留</h3>
 <ol>
-  <li><b>入射激波用例本身。</b>机制验过了，物理的用例（真实的激波后状态、和原码或解析解对拍）没写。</li>
+  <li><b>入射激波用例本身。</b>机制验过了，物理的用例（真实的激波后状态，和解析解或文献数据比）没写。</li>
   <li><b>多块的 case 上没有直接给物性。</b>边界函数里要用定容比热时，目前用 <code>physical_params(case.args)</code> 算。</li>
-  <li><b>和原码对比</b>（计划里的 N 组）。没动。</li>
   <li><b>边界函数不带时间。</b>以后加在 <code>info.t</code> 上。</li>
   <li><b>其余格式和 FP32 配粘性</b>，在多块上没逐一验。</li>
   <li><b><code>poiseuille</code> 配 CGNS 网格挂脚本</b>：能挂上，没验收。</li>
-  <li><b>辅助脚本还打印中文。</b>程序输出改英文只做了求解器本体（<code>src/</code>）和网格工具（<code>Grid/</code>）；<code>experiment/</code> 下的对拍工具、<code>outputest/</code> 下的格式转换脚本是另一批，还没改。</li>
-  <li><b>FP32 的适应</b>：只切全局精度，没有为它做数值上的适应；sol 给了分档建议，做到哪一档待定。</li>
+  <li><b>辅助脚本还打印中文。</b>程序输出改英文只做了求解器本体（<code>src/</code>）和网格工具（<code>Grid/</code>）；<code>experiment/</code> 下的几个对照脚本、<code>outputest/</code> 下的格式转换脚本是另一批，还没改。</li>
+  <li><b>FP32 的适应</b>：只切全局精度，没有为它做数值上的适应；sol 给了分档建议，做到哪一档待定。2026-12-02 单块改走统一内核后，FP32 下和旧实现差 1 个 ulp，在阈值内；FP64 逐位相同。原因查到一半：新的整步等于逐阶段算，旧的整步 jit 在 FP32 下多舍入一次，XLA 里具体哪一步没查清。</li>
 </ol>
 </section>
 

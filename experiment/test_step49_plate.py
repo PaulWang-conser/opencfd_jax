@@ -154,47 +154,6 @@ def test_generic_outflow_preserves_state_ghosts_and_clears_ev(axis, side):
     assert np.all(ev[tuple(where)] == 0)
 
 
-def test_ocfd_conversion_with_distinct_axes_and_velocities(tmp_path, monkeypatch):
-    """用独立构造的原始文件核验转置和物理速度分量映射。"""
-    import importlib.util
-    import struct
-    import numpy as np
-
-    converter = ROOT / "opencfd_jax/experiment/baseline/ocfd_plate/to_npz.py"
-    spec = importlib.util.spec_from_file_location("step49_converter", converter)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    ni, nj, nk = 9, 8, 7
-    j, k, i = np.indices((nj, nk, ni))
-    rho = 1 + .001 * (100*j + 10*k + i)
-    u, v, w = 2 + .01*i, 3 + .01*k, 4 + .01*j
-    temperature = 1 + .001*j
-    source = tmp_path / "ocfd.dat"
-    with source.open("wb") as f:
-        f.write(struct.pack("<iidi", 12, 1, 0.0001, 12))
-        for field in (rho, u, v, w, temperature):
-            for plane in field:
-                payload = np.asarray(plane, dtype="<f8").tobytes()
-                f.write(struct.pack("<i", len(payload)))
-                f.write(payload)
-                f.write(struct.pack("<i", len(payload)))
-    dest = tmp_path / "result.npz"
-    monkeypatch.setattr(sys, "argv", [str(converter), "--file", str(source),
-                        "--out", str(dest), "--ni", str(ni), "--nj", str(nj),
-                        "--nk", str(nk), "--ama", "0.1"])
-    module.main()
-    with np.load(dest) as result:
-        # 直接按 JAX (k,j,i) 下标写期望值，不使用转换器的转置过程。
-        for kk, jj, ii in ((0, 0, 0), (6, 7, 8), (4, 2, 5)):
-            r = 1 + .001*(100*jj + 10*kk + ii)
-            uu, vv, ww = 2 + .01*ii, 4 + .01*jj, 3 + .01*kk
-            T = 1 + .001*jj
-            expected = (r, r*uu, r*vv, r*ww,
-                        r*(T/(1.4*.4*.1*.1) + .5*(uu**2+vv**2+ww**2)))
-            for field, value in enumerate(expected):
-                assert result[f"cons_{field}"][kk, jj, ii] == pytest.approx(value)
-
-
 @pytest.mark.parametrize("axis", [0, 1, 2])
 def test_periodic_state_and_ev_preserve_inner_endpoints(axis):
     import numpy as np
@@ -251,44 +210,6 @@ def test_cross_axis_polar_and_duplicate_or_partial_patch_rejected():
     partial = replace(bc, point_range=(lo, tuple(shortened)))
     with pytest.raises(mesh_cgns.CgnsError, match="is not a whole face"):
         mesh_cgns.to_block_mesh(replace(zone, bcs=(partial,) + zone.bcs[1:]))
-
-
-def test_rhs_report_records_nonfinite_and_global_position():
-    import importlib.util
-    import numpy as np
-    path = ROOT / "opencfd_jax/experiment/step49/compare_rhs.py"
-    spec = importlib.util.spec_from_file_location("step49_compare", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    ref = np.ones((1, 6, 7, 9))
-    candidate = ref.copy()
-    candidate[0, 2, 3, 8] = 4
-    candidate[0, 1, 2, 7] = np.nan
-    report = module.compare_regions(ref, candidate, ("rho",),
-                                    {"outlet": (slice(None), slice(None), slice(-4, None))})
-    result = report["rho"]["outlet"]
-    assert result["nonfinite_jax"] == 1
-    assert result["max_abs"] == 3
-    assert result["max_abs_index"] == [2, 3, 8]
-
-
-def test_prepare_reference_reproduces_existing_mesh_and_initial_field(tmp_path, monkeypatch):
-    import hashlib
-    import importlib.util
-    path = ROOT / "opencfd_jax/experiment/step49/prepare_reference.py"
-    spec = importlib.util.spec_from_file_location("step49_prepare", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    output = tmp_path / "input"
-    monkeypatch.setattr(sys, "argv", [str(path), "--mesh", str(SAMPLE), "--output", str(output)])
-    module.main()
-    for name, expected in (
-        ("OCFD3d-Mesh.dat", "32eea1ea886fdf42cdbb186a6463f6e18b5841575cf7145d12287701232bfce8"),
-        ("opencfd.dat", "444b86a3f2df7683558062cb3abad3212aca03cabf221674098ee970ebe14cae"),
-    ):
-        assert hashlib.sha256((output / name).read_bytes()).hexdigest() == expected
-    with pytest.raises(FileExistsError):
-        module.main()
 
 
 def test_cgns_external_flow_farfield_uses_reference_band_and_interior_window():

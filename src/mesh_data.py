@@ -1,10 +1,11 @@
 """单块网格与边界描述（第 1 步）。
 
-过渡期约定（见 ``docs/archive/plans/2026-11-17-step1-mesh-boundary-requirements.md``）：
+约定（见 ``docs/archive/plans/2026-11-17-step1-mesh-boundary-requirements.md``）：
 现有算例字典仍是唯一可变来源；本模块只在消费者入口由 ``from_case()`` 即时
 构造一个只读快照，不与旧键并列保存。第 2 步起，``boundary.build_execution``
-会把这份描述与 case 回调收敛成唯一一份执行配置，``main.py`` / ``compare.py``
-都从该配置取轴级 bcs 和回调。
+会把这份描述与 case 回调收敛成唯一一份执行配置。正式运行在 ``init.state_of``
+里一次做完这两步，``main.single_kernels`` 就用那一刻的描述和执行配置：以后再改
+算例，要重调 ``init.state_of``。
 
 描述表达的是**现状**：
 - ``grid`` / ``dxs`` / ``axes`` / ``bcs`` 复用算例里的既有对象和值；

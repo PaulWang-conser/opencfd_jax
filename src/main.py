@@ -14,80 +14,39 @@
 import argparse
 import os
 import sys
-import time
 
 from types import SimpleNamespace
 
-import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import boundary, config, init, io, multiblock, runtime_config
+from . import config, init, io, multiblock, runtime_config
+from .advance import run as advance_loop
 from .ana import diagnostic_line
-from .cases import apply_forcing
 from .errors import RuntimeExecutionError, SetupError
-from .mesh_data import from_case
-from .solver import cfl_report, convective_cfl, flux_scales_for, inviscid_rhs, rk3_step
-from .viscous import viscous_rhs
+from .solver import cfl_report, convective_cfl, flux_scales_for
 
 
-def build_rhs(case, args, execution=None):
-    """根据算例和命令行参数构造单个 RK 子步的右端项函数 ``L(q)``。
+def single_kernels(state):
+    """单块的求解函数：把算例装成“一块、没有接口”的块集，和多块用同一份内核（``multiblock.solve_step``）。
 
-    返回的 JIT 函数依次组合物理边界、无粘通量散度、可选粘性项、通用体积力
-    和算例的源项（内置槽道的体积力，或库的 ``source=`` 装进来的源项函数，见 ``library._single_state``），
-    但不推进流场。激波滤波属于整步后处理，不在这个函数内。
+    网格、步长、求解方向、度量和边界执行器都取自 ``state``；体积力和库的 ``source=`` 装在块上
+    （``multiblock.build_single``）。参考尺度按单块的规则自动算（直角网格是 ``None``，保留原来的
+    ε）；黏性按算例是否需要打开（``--viscous`` 或算例自己要黏性），阶数取 CD6 或 CD8。
+    走整步用 :func:`single_stepper`；要看三个阶段的量，把 ``{"b0": q}`` 交给 ``multiblock.solve_step``。
     """
-    desc = from_case(case)
-    if execution is None:
-        execution = boundary.build_execution(case, desc)
-    grid = desc.grid
-    gamma = case["gamma"]
-    params = case["params"]
-    bcs = execution.bcs
-    dxs = desc.dxs
-    axes = desc.axes
+    desc, grid = state.desc, state.desc.grid
+    viscous = state.args.viscous or state.case.get("needs_viscous", False)
+    order = multiblock.CD_ORDER[state.args.vis_order] if viscous else None
+    return multiblock.compile_blocks(
+        multiblock.build_single(state), flux_scales_for(grid, desc.dxs, desc.metrics),
+        order, state.args.scheme)
 
-    vis_order = {"CD6": 6, "CD8": 8}[args.vis_order]
-    src = case.get("source")
-    metrics = desc.metrics
-    # 边界带由每侧 face 决定；仅在执行配置缺席时回落到旧字段。
-    dif_bound = execution.band if execution.band is not None else desc.dif_bound
-    dif_axis_map = desc.dif_axis_map
-    farfield = execution.farfield
-    faces = execution.faces
-    # CGNS 单块口径下 JAX/OCFD 分裂通量的单位比（另两轴 (N-1) 乘积）；
-    # 直角与 .in 网格口径返回 None，维持原 epsilon。
-    flux_scale = flux_scales_for(grid, dxs, metrics)
 
-    def rhs(q):
-        """计算当前 RK 子步状态 ``q`` 的总右端项 ``du = L(q)``。"""
-        # 边界点赋值 → 周期/鬼层处理 → 特殊回调。
-        q = execution.prepare(q)
-        du = inviscid_rhs(q, grid, gamma=gamma, bcs=bcs, axes=axes, dx=dxs,
-                          scheme=args.scheme, metrics=metrics,
-                          dif_bound=dif_bound, zero_state_ghosts=False,
-                          dif_axis_map=dif_axis_map, farfield=farfield,
-                          faces=faces, fill_state_halos=False,
-                          flux_scale=flux_scale)
-        if args.viscous or case.get("needs_viscous", False):
-            # viscous 的 dxs 是导数步长，必须全部合法
-            du = du + viscous_rhs(q, grid, params, bcs, axes=axes, dx=dxs,
-                                  order=vis_order, metrics=metrics,
-                                  dif_bound=dif_bound,
-                                  zero_state_ghosts=False,
-                                  dif_axis_map=dif_axis_map,
-                                  boundary_execution=execution,
-                                  farfield=farfield, faces=faces,
-                                  fill_state_halos=False)
-        du = du + apply_forcing(case, q)
-        if src is not None:
-            # 算例的源项：内置 channel 的体积力（IBC=200，channel_body_force_kernel），
-            # 或库装进来的 source 回调
-            du = du + src(q)
-        return du
-
-    return jax.jit(rhs)
+def single_stepper(state):
+    """单块的整步：:func:`single_kernels` 的求解函数整个编成一个 jit、捐出输入的缓冲
+    （``multiblock.whole_step``）。"""
+    return multiblock.whole_step(single_kernels(state))
 
 
 def build_parser(explicit_only=False):
@@ -287,7 +246,7 @@ def _restart(args, state):
 
 
 def run(args):
-    """执行一次完整计算：初始化状态、装配 RHS，然后推进、滤波、诊断并存盘。
+    """执行一次完整计算：初始化状态、装配求解函数，然后推进、滤波、诊断并存盘。
 
     ``args`` 通常由 :func:`main` 的命令行解析器生成；从起点走完到 ``end_time`` 的
     整步数（:func:`io.steps_to_end`）时停止。输出只写物理内区，不包含鬼胞。
@@ -325,9 +284,10 @@ def start(args, state=None) -> SimpleNamespace:
     """单块路径的准备：从校验做到推进以前。
 
     ``state`` 给出时不再建算例（库接口带着边界函数时这样用），其余和命令行同一段代码：装配
-    RHS、预热、启动信息、续算的检查点、报告 CFL 数。返回推进要用的东西：``args``、``state``、
-    ``rhs``，起点 ``cons``、``t``、``step``，还有 ``grid``、``params``、``prefix`` 和
-    ``effective_viscous``。
+    整步（:func:`single_stepper`）、预热、启动信息、续算的检查点、报告 CFL 数。返回推进要用的
+    东西：``args``、``state``、``stepper``，起点 ``cons``、``t``、``step``，还有 ``grid``、
+    ``params``、``prefix``、``effective_viscous``、``total_steps``（终点的步号）和 ``where``
+    （运行期错误里说明是哪个网格）。
     """
     for name in ("kstep_show", "kstep_save"):
         if getattr(args, name, 0) <= 0:
@@ -338,21 +298,19 @@ def start(args, state=None) -> SimpleNamespace:
         state = prepare_state(args)
     case = state.case
     desc = state.desc
-    execution = state.execution
     cons = state.cons0
     gamma = 1.4
     grid = desc.grid
     params = case["params"]
 
     try:
-        rhs = build_rhs(case, args, execution=execution)
+        stepper = single_stepper(state)
     except Exception as exc:
         raise RuntimeExecutionError(
             "runtime error (building RHS): "
             f"case={args.case} step=0 t=0 dt={args.dt} "
             f"grid={grid.ni}x{grid.nj}x{grid.nk} "
             f"original exception={type(exc).__name__}: {exc}") from exc
-    bcs = execution.bcs
 
     if args.dt is None or not (np.isfinite(args.dt) and args.dt > 0.0):
         raise runtime_config.ConfigError(runtime_config.blame(
@@ -361,7 +319,7 @@ def start(args, state=None) -> SimpleNamespace:
     _check_end_time(args)
     dt_mode = f"fixed({args.dt})"
     try:
-        rhs(cons)
+        stepper(jnp.array(cons), args.dt)      # 预热（整步的 jit 会捐出输入的缓冲，给它一份拷贝）
     except Exception as exc:
         raise RuntimeExecutionError(
             "runtime error (RHS warm-up): "
@@ -408,60 +366,32 @@ def start(args, state=None) -> SimpleNamespace:
     print(cfl_report(convective_cfl(cons, grid, params, desc.metrics, desc.dxs, args.dt,
                                     desc.axes)))
 
-    return SimpleNamespace(args=args, state=state, rhs=rhs, cons=cons, t=t, step=step,
+    return SimpleNamespace(args=args, state=state, stepper=stepper, cons=cons, t=t, step=step,
                            grid=grid, params=params, prefix=prefix,
                            effective_viscous=effective_viscous,
-                           total_steps=step + io.steps_to_end(t, args.end_time, args.dt))
+                           total_steps=step + io.steps_to_end(t, args.end_time, args.dt),
+                           where=f"grid={grid.ni}x{grid.nj}x{grid.nk}")
 
 
 def advance(started):
-    """推进循环，每算完一步交出 ``(step, t, cons)``。诊断和存盘都在这里，命令行和库接口共用。
+    """推进循环，每算完一步交出 ``(step, t, cons)``。循环本身在 :mod:`advance`，单块和多块共用；
+    这里给出单块的走一步、诊断和存盘。
 
     交出的 ``cons`` 带鬼胞，到下一步开始以前有效：整步的 jit 把输入的缓冲捐出去了，下一步
     一开始它就不能再用。要留住这一步的流场，先拷走或者换成原始变量（库接口的 ``steps`` 就是
     这么做的）。
     """
     args, grid, params = started.args, started.grid, started.params
-    cons, t, step = started.cons, started.t, started.step
-    execution, rhs = started.state.execution, started.rhs
-    prefix, effective_viscous = started.prefix, started.effective_viscous
-    t0 = time.time()
-    # 定 dt 时可以 jit 整步 + donate 输入缓冲（省一次全场分配，也把 3 次 RHS
-    # dispatch 合成 1 次）。变 dt 时 dt 是参数，仍走同一编译体（不重新编译）。
-    step_jit = jax.jit(
-        lambda q, dt_: execution.prepare(rk3_step(q, dt_, rhs)),
-        donate_argnums=(0,))
-    while step < started.total_steps:
-        dt = min(args.dt, args.end_time - t)
-        try:
-            cons = step_jit(cons, dt)
-        except Exception as exc:
-            raise RuntimeExecutionError(
-                "runtime error (time stepping): "
-                f"case={args.case} step={step + 1} t={t} dt={dt} "
-                f"grid={grid.ni}x{grid.nj}x{grid.nk} "
-                f"original exception={type(exc).__name__}: {exc}") from exc
-        t += dt
-        step += 1
-        if step % args.kstep_show == 0:
-            print(diagnostic_line(cons, grid, t, step, time.time() - t0))
-        if io.time_to_save(step, args.kstep_save, step >= started.total_steps):
-            path = f"{args.out_dir}/{io.checkpoint_name(prefix, step)}"
-            try:
-                io.save_checkpoint(
-                    path,
-                    {"b0": io.primitive_field(cons, grid, params)},
-                    meta=io.checkpoint_meta(args, params, t, step, dt,
-                                            viscous=effective_viscous,
-                                            mesh=_mesh_meta(args, grid), ni=grid.ni))
-            except Exception as exc:
-                raise RuntimeExecutionError(
-                    "runtime error (saving checkpoint): "
-                    f"case={args.case} step={step} t={t} dt={dt} "
-                    f"grid={grid.ni}x{grid.nj}x{grid.nk} "
-                    f"output path={path} original exception={type(exc).__name__}: {exc}") from exc
-        yield step, t, cons
-    print(f"done: t={t:.4f}, steps={step}, wall={time.time() - t0:.2f}s")
+    # 整步一个 jit + donate 输入缓冲：省一次全场分配，也把 3 次 RHS dispatch 合成 1 次。
+    # 变 dt 时 dt 是参数，仍走同一编译体（不重新编译）。
+    return advance_loop(
+        started,
+        step_once=started.stepper,
+        diagnose=lambda cons, t, step, seconds: print(diagnostic_line(cons, grid, t, step, seconds)),
+        save=lambda path, cons, t, step, dt: io.save_checkpoint(
+            path, {"b0": io.primitive_field(cons, grid, params)},
+            meta=io.checkpoint_meta(args, params, t, step, dt, viscous=started.effective_viscous,
+                                    mesh=_mesh_meta(args, grid), ni=grid.ni)))
 
 
 def _check_end_time(args):

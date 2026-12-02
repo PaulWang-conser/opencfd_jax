@@ -248,8 +248,7 @@ def test_plate_with_nonreflecting_outlet_runs_one_step(tmp_path):
     outlet = state.execution.faces[1]
     assert outlet.kind == NR and outlet.side == "i+"
     assert state.execution.band == (0, 0, 1, 0, 0, 0)
-    rhs = main.build_rhs(state.case, args, execution=state.execution)
-    q1 = state.execution.prepare(solver.rk3_step(state.cons0, 1e-4, rhs))
+    q1 = main.single_stepper(state)(jnp.array(state.cons0), 1e-4)
     out = np.asarray(q1)
     assert np.isfinite(out).all()
     inner = state.desc.grid.inner()

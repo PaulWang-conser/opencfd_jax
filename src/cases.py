@@ -196,7 +196,7 @@ def make_initial_tg(grid, params, A=1.0):
 # CaseSpec：算例协议（Step 5 交付 1）
 # 必选六项是求解器主链真正依赖的最小集；其余为可选语义（缺省 None/恒等）。
 # 兼容策略：实现 Mapping 协议（含下标写），既有 case["x"]/case.get("x")/
-# case["x"] = v 的读写方（init 挂回调、compare 覆盖步长、各测试）零改动。
+# case["x"] = v 的读写方（init 挂回调、各测试）零改动。
 # gamma 不再独立传：统一取 params.gamma（__post_init__ 归一，旧读者透明）。
 # 构建期只做 dataclass 能承担的轻校验；六侧顺序/FARFIELD 状态/回调配套
 # 等结构性规则仍由 from_case/build_execution 负责，不在两处重复。
@@ -577,8 +577,8 @@ def build_case(args):
     params = physical_params(args)
     builder = CASE_BUILDERS.get(args.case)
     if builder is None and args.case == "channel":
-        # channel 已降级为内部库（README 口径）：compare 诊断入口与内部
-        # 测试仍可达，但不在 CLI/JSON 公开名字表
+        # channel 已降级为内部库（README 口径）：内部测试仍可达，但不在
+        # CLI/JSON 公开名字表
         return _build_channel(args, params, nk)
     if builder is None:
         known = ", ".join(tuple(CASE_BUILDERS) + ("channel (internal)",))

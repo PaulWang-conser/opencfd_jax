@@ -1,7 +1,7 @@
 """一次运行的初始状态组装。
 
 入口职责边界：
-- ``main.py`` 负责 CLI/JSON 解析、RHS 总装、时间推进与输出；
+- ``main.py`` 负责 CLI/JSON 解析、求解函数的装配、时间推进与输出；
 - ``init.py`` 只负责精度设置、算例构造、网格/边界描述和初场组装。
 
 ``prepare(args)`` 必须在任何 JAX 数组创建之前调用，以便 ``--fp32`` 生效。
@@ -140,12 +140,22 @@ def attach_specificboundary(args, case) -> None:
     case["bc_apply"] = special.bc_apply
 
 
+def state_of(case, args) -> InitState:
+    """给已经装配好的算例配上描述、边界执行器和初场（:func:`prepare` 的后半段）。
+
+    自己动手改过算例再走正式内核的场合用它（边界测试）：正式入口走 :func:`prepare`。
+    描述和执行器在这一刻定下来（快照），``main.single_kernels`` 用的就是这一份；以后再改
+    算例里的网格、步长、边界，要重调它。
+    """
+    desc = from_case(case)
+    return InitState(args=args, case=case, desc=desc,
+                     execution=boundary.build_execution(case, desc),
+                     cons0=case["cons0"])
+
+
 def prepare(args) -> InitState:
     """设置精度，装配算例、网格描述、边界执行配置和初场。"""
     configure_precision(args)
     case = build_case(args)
     attach_specificboundary(args, case)
-    desc = from_case(case)
-    execution = boundary.build_execution(case, desc)
-    return InitState(args=args, case=case, desc=desc, execution=execution,
-                     cons0=case["cons0"])
+    return state_of(case, args)

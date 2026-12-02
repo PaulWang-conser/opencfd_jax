@@ -322,8 +322,9 @@ def viscous_divergence(fluxes, grid, axes=(0,), dx=None, order=6, metrics=None,
     守恒量同 shape 的 du（鬼胞区为 0）。axes、dx、order、metrics、dif_bound、dif_axis_map
     要与算这份 ``fluxes`` 时传的相同：平面的排法由 ``axes`` 定。
 
-    ``dtype`` 是累加右端项用的精度，缺省与 ``fluxes`` 相同。单块的 ``viscous_rhs`` 传
-    守恒量的精度，与拆分以前一致：守恒量是 FP32 而度量是 FP64 时，原函数按 FP32 累加，
+    ``dtype`` 是累加右端项用的精度，缺省与 ``fluxes`` 相同。单块传守恒量的精度（正式路径由
+    ``Block.viscous_dtype`` 带着经 :func:`multiblock.build_single` 传进来，测试里的 ``viscous_rhs``
+    自己传），与拆分以前一致：守恒量是 FP32 而度量是 FP64 时，原函数按 FP32 累加，
     最后乘 Ajac 才升到 FP64。
     """
     if dx is None:
@@ -367,7 +368,8 @@ def viscous_rhs(cons, grid, params, bcs, axes=(0,), dx=None, order=6, metrics=No
     fill_state_halos: False 表示调用方已在 prepare 中准备好状态。
 
     它是 viscous_fluxes 和 viscous_divergence 的顺序组合，两段之间只多传一个堆叠
-    数组；单块路径在一次 jit 里调用它。
+    数组。正式运行（单块和多块）在 ``multiblock.solve_step`` 里分两段调用，不经过它；
+    测试用它一次算完。
     """
     if dx is None:                              # 报自己的名字，与拆分之前相同
         raise ValueError("viscous_rhs requires dx")

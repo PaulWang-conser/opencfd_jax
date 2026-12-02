@@ -1,7 +1,7 @@
 """Step 3 统一运行配置（`input.json`）的验收测试。
 
 覆盖：默认值/JSON/显式 CLI 的合并优先级、字段与算例适用范围、CGNS
-网格路径、输出前缀、负向开关，以及 Step 0 用例的 JSON 与 CLI 参数等价。
+网格路径、输出前缀、负向开关，以及四份配置样例的 JSON 与 CLI 参数等价。
 槽道 `.in`、CFL 自适应和旧 OCFD 网格入口已在第 4 步删除。
 """
 
@@ -23,7 +23,31 @@ for path in (PROJECT, EXPERIMENT):
         sys.path.insert(0, str(path))
 
 from opencfd_jax.src import runtime_config, main     # noqa: E402
-from step0_cases import CASES, config_path        # noqa: E402
+
+# experiment/cases/ 里的四份配置和等价的命令行。网格维数 JSON 不承载，走 JSON 时仍由命令行给。
+SAMPLES = [
+    ("sod_1step", "sod_1step.json",
+     ["--case", "sod", "--ni", "128", "--nj", "4", "--nk", "4",
+      "--scheme", "WENO7", "--vis-order", "CD8",
+      "--dt", "1e-3", "--end-time", "1e-3", "--kstep-show", "1", "--kstep-save", "1"],
+     ["--ni", "128", "--nj", "4", "--nk", "4"]),
+    ("tg_10step", "tg_10step.json",
+     ["--case", "tg", "--ni", "64", "--nk", "4",
+      "--scheme", "WENO7", "--vis-order", "CD8", "--viscous", "--Re", "1000",
+      "--dt", "2e-3", "--end-time", "2e-2", "--kstep-show", "5", "--kstep-save", "5"],
+     ["--ni", "64", "--nk", "4"]),
+    ("poiseuille_5step", "poiseuille_5step.json",
+     ["--case", "poiseuille", "--ni", "32", "--nj", "64", "--nk", "4",
+      "--scheme", "WENO7", "--vis-order", "CD8", "--viscous",
+      "--Re", "100", "--Ama", "0.05", "--p-grad", "0.1",
+      "--dt", "1e-3", "--end-time", "5e-3", "--kstep-show", "5", "--kstep-save", "5"],
+     ["--ni", "32", "--nj", "64", "--nk", "4"]),
+    ("plate_1step", "plate_1step.json",
+     ["--case", "plate", "--ni", "64", "--nj", "64", "--nk", "4",
+      "--scheme", "WENO7", "--vis-order", "CD8", "--viscous",
+      "--dt", "1e-4", "--end-time", "1e-4", "--kstep-show", "1", "--kstep-save", "1"],
+     ["--ni", "64", "--nj", "64", "--nk", "4"]),
+]
 
 
 def parse(argv):
@@ -255,10 +279,10 @@ COMPARE_ATTRS = (
 )
 
 
-@pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
-def test_json_matches_cli_arguments(case):
-    cli = parse(case["argv"])
-    as_json = parse(["--config", str(config_path(case)), *case["json_argv"]])
+@pytest.mark.parametrize("name, config, argv, json_argv", SAMPLES, ids=[s[0] for s in SAMPLES])
+def test_json_matches_cli_arguments(name, config, argv, json_argv):
+    cli = parse(argv)
+    as_json = parse(["--config", str(EXPERIMENT / "cases" / config), *json_argv])
     for attr in COMPARE_ATTRS:
         assert getattr(as_json, attr) == getattr(cli, attr), attr
 
