@@ -1,6 +1,6 @@
 # OpenCFD-JAX 计算流程说明
 
-这套代码用 **JAX + NumPy** 求解五个守恒变量的可压缩流动方程，提供 Sod 激波管、Taylor–Green 涡、Poiseuille 槽道流、平板边界层和 `external_flow` 五个命令行算例。代码包含无粘通量、可选粘性项、物理边界、体积力、三阶 Runge–Kutta 时间推进和 NPZ 存盘（激波选择性滤波已于 2026-11-23 删除）。单块 CGNS/HDF5 结构网格在 `poiseuille` 与 `external_flow` 上接入；多块 CGNS 在 `external_flow` 上以无粘、单进程的方式接入（7.1.2）；`channel` 不再是命令行算例，只保留为内部壁面库。
+这套代码用 **JAX + NumPy** 求解五个守恒变量的可压缩流动方程，提供 Sod 激波管、Taylor–Green 涡、Poiseuille 槽道流、平板边界层和 `external_flow` 五个命令行算例。代码包含无粘通量、可选粘性项、物理边界、体积力、三阶 Runge–Kutta 时间推进和 NPZ 存盘（激波选择性滤波已于 2026-11-23 删除）。CGNS/HDF5 结构网格（一个 zone 或多个）只在 `external_flow` 上接入，无粘和粘性都支持，单进程（7.1.1、7.1.2）；`channel` 不再是命令行算例，只保留为内部壁面库。
 
 阅读时只需要先记住一条主线：
 
@@ -63,7 +63,7 @@ output/sod-istep-00000100.npz
 
 续算用 `--restart 检查点`，JSON 里是 `time.restart`。步号和时间从检查点接着算，保存和
 显示按累计的步号触发；其余配置以这一次为准。启动时只核对网格（算例名，每个 zone 的
-名字和顶点数），对不上报一行配置错误；检查点读不了、单块和多块的给反了，报一行初始化
+名字和顶点数，文件里记了网格格式的连格式一起核），对不上报一行配置错误；检查点读不了、单块和多块的给反了，报一行初始化
 错误。这次的输出会把那张检查点覆盖掉时（它被改过名，文件名里的步号比它记的大），也报
 配置错误。续算的起点以初场 `cons0` 为底，只把内区换成检查点的值。检查点不记边界函数，也不
 记源项（1.5）：要复现同一站的结果，续算时传等价的 `source`；开新站可以换。程序不核对这一项。
@@ -122,8 +122,8 @@ python -m opencfd_jax.src.main --config opencfd_jax/src/input.json
 ```
 
 要改参数，在命令行上覆盖，或者复制一份再改。JSON 里的相对路径相对 JSON 所在的目录，
-所以它的 `output.dir` 写 `../../output`，和命令行缺省的 `output/` 是同一个地方。多块比它
-多一项 `numerics.flux_scale`，见 1.4。
+所以它的 `output.dir` 写 `../../output`，和命令行缺省的 `output/` 是同一个地方。每张 CGNS 网格都要给
+`numerics.flux_scale`，这块网格是 `1521 3861 3861`，见 1.4。
 
 `--config path/to/input.json` 可以一次给出运行参数；命令行仍是最高优先级，不写
 JSON 的字段保持程序默认值：
@@ -255,7 +255,7 @@ j 方向的点数，程序不插值；`w` 取 0。入口面只认 i 方向法向
     "inflow_profile": "../Grid/testcgnstest-inlet-const.dat"
   },
   "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
-  "numerics": {"scheme": "WENO7", "viscous": true, "vis_order": "CD8"},
+  "numerics": {"scheme": "WENO7", "viscous": true, "vis_order": "CD8", "flux_scale": [1521, 3861, 3861]},
   "time": {"dt": 0.0001, "end_time": 0.0001},
   "output": {"dir": "../../output", "kstep_show": 1, "kstep_save": 1}
 }
@@ -306,7 +306,7 @@ JSON 能给，命令行没有对应的选项；出口的开关另有命令行 `-
   一个带 `bc_apply` 的对象；`name` 可给可不给。
 - 回调写成 `bc_apply(q, info)`，每个块每个子步各调用一次，`q` 和 `info` 都是本块的。`q` 是带
   鬼胞的守恒量数组，形状 `(5, nk+8, nj+8, ni+8)`，三根空间轴依次是 k、j、i；它返回同样形状的
-  数组。里面只能做数组的运算：不能读写文件，不能按数值分支。
+  数组（形状不同报错，dtype 不同时程序转成 `q` 的 dtype）。里面只能做数组的运算：不能读写文件，不能按数值分支。
 - 回调在每个 RK 子步的常规处理之后调用。常规处理各管一层（入口写边界点和鬼胞，壁面写壁面点，
   远场写最外面一层内点，出口和周期不写），回调只改它要改的地方。
 - 旧的单参写法 `bc_apply(q)` 拒绝：拿不到 `info` 就分不清块。返回对象的 `faces` 已经退出契约
@@ -427,7 +427,7 @@ uv pip install --python D:/Desktop/ocfd2jax/.venv/Scripts/python.exe --no-deps -
 
 | 入口 | 做什么 |
 | --- | --- |
-| `oj.load("input.json")` | 读配置，连带读网格，返回一个对象。配置可以给 `input.json` 的路径，也可以直接给同样结构的字典，相对路径按当前目录解析。配置写错了抛 `ConfigError` 或 `SetupError`，消息就是命令行写的那一行去掉开头的类别。CGNS 网格（一个 zone 或多个）都按 1.4 走同一个入口，校验和命令行同一套 |
+| `oj.load("input.json")` | 读配置，连带读网格，返回一个对象。配置可以给 `input.json` 的路径，也可以直接给同样结构的字典，相对路径按当前目录解析。配置写错了抛 `ConfigError` 或 `SetupError`，消息就是命令行写的那一行去掉开头的类别。只收 CGNS 网格，配置里必须有 `mesh.file`（内置算例从命令行跑）。CGNS 网格（一个 zone 或多个）都按 1.4 走同一个入口，校验和命令行同一套 |
 | `oj.run(case)` | 从头算到尾，返回最终的流场：`{"iblk0": 数组, "iblk1": 数组, …}`，按块的顺序，单块、多块一样。每个数组是 NumPy 数组，形状 `(5, nk, nj, ni)`，依次是 ρ、u、v、w、T，只有内区。一步都没走时返回起点的流场 |
 | `oj.steps(case)` | 一步一步算，每算完一步交出 `(步号, 时间, 流场)`。流场同 `run`。交出去的流场已经换成了原始变量，留住它不受下一步的影响 |
 
@@ -485,7 +485,8 @@ case = oj.load({
     "boundary": {"aoa": 0.0, "aoss": 0.0, "wall_temperature": 1.0,
                  "inflow_profile": "opencfd_jax/Grid/testcgnstest-inlet-const.dat"},
     "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
-    "numerics": {"scheme": "WENO7", "viscous": True, "vis_order": "CD8"},
+    "numerics": {"scheme": "WENO7", "viscous": True, "vis_order": "CD8",
+                 "flux_scale": [1521, 3861, 3861]},
     "time": {"dt": 0.0001, "end_time": 0.0001},
     "output": {"dir": "output", "kstep_show": 1, "kstep_save": 1},
 })
@@ -509,7 +510,8 @@ print(abs(touched - plain).max())                      # 3.9e-05
 
 **边界函数的约定。**
 
-- 签名固定是 `boundary(q, info)`，返回同样形状的数组。里面只能做数组的运算，不能读写文件，不能
+- 签名固定是 `boundary(q, info)`，返回同样形状的数组：形状不同报错，dtype 不同时程序转成 `q` 的
+  dtype。里面只能做数组的运算，不能读写文件，不能
   按数值分支：它被编译进右端项。
 - 它在每个子步的常规边界处理之后调用；整步结束以后程序还会做一次准备，那次也调用。入口、
   壁面、远场、出口、周期该写的都写完了，它只改它要改的地方。

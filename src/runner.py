@@ -286,7 +286,7 @@ def _start_single(args, state) -> StartedRun:
     if effective_viscous and case.get("viscous_convention_note"):
         print(f"WARNING: {case['viscous_convention_note']}")
 
-    mesh = io.mesh_meta(args, grid)                  # 内置网格：格式 builtin，启动和存盘不打开文件
+    mesh = io.mesh_meta(grid)                       # 内置网格：格式 builtin，启动和存盘不打开文件
     listing = {"blocks": [{"name": "b0", "size": [grid.ni, grid.nj, grid.nk]}]}
     return StartedRun(
         args=args, blocks=kernels.blocks, params=params,
@@ -308,8 +308,11 @@ def _start_multi(args, setup, boundary, source=None) -> StartedRun:
     jit、捐出缓冲（:func:`multiblock.whole_step`）。交回的 ``StartedRun`` 停在起点上：续算、报
     CFL、预热和终点的步号由 :func:`start` 统一做。
     """
-    init.configure_precision(args)
     one_block = len(setup.topology.zones) == 1
+    if source is not None and not one_block:    # 多块不收源项：装配、加载脚本以前就拒
+        raise SetupError("source= is only supported on a mesh with one block (a built-in "
+                         "mesh or a CGNS file with one zone)")
+    init.configure_precision(args)
     try:
         whole = None if one_block else multiblock._global_sizes(args.mesh)
         built = multiblock.build_blocks(setup.topology, args, whole)
@@ -325,9 +328,6 @@ def _start_multi(args, setup, boundary, source=None) -> StartedRun:
         elif boundary is not None:
             built = multiblock.attach_boundaries(built, setup.topology, boundary)
         if source is not None:
-            if not one_block:
-                raise SetupError("source= is only supported on a mesh with one block (a built-in "
-                                 "mesh or a CGNS file with one zone)")
             built = multiblock.attach_source(
                 built, _source_adapter(source, multiblock.single_zone_info(setup.topology)))
         # external_flow 不强制粘性，生效的粘性就是 args.viscous；导数的阶数与内置网格同一张表

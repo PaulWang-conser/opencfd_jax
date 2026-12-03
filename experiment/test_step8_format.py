@@ -86,6 +86,19 @@ def test_single_block_checkpoint_holds_primitive_variables(tmp_path):
         assert z["b0"].shape == (5, 40, 40, 100)
 
 
+def test_a_single_zone_mesh_ignores_a_broken_sidecar(tmp_path):
+    """只有一块的 CGNS 网格不读网格旁边的旁记（jisen 2026-12-03 定）：旁边放一份读不出来的旁记，
+    照样能跑；清单里只有 zone 的原名和尺寸，没有位置。"""
+    folder = tmp_path / "mesh"
+    folder.mkdir()
+    mesh = folder / "plate.cgns"
+    shutil.copyfile(support.SOURCE, mesh)
+    mesh.with_suffix(".json").write_text("not json", encoding="utf-8")
+    args = _one_step(support.external_flow_args(mesh), tmp_path)
+    _, listed, _ = io.load_checkpoint(str(tmp_path / io.checkpoint_name(args.out_prefix, 1)))
+    assert listed == {"blocks": [{"name": "blk-1", "size": [100, 40, 40]}]}
+
+
 def test_meta_lists_the_new_settings_and_keeps_the_old_ones(tmp_path):
     on, plain = tmp_path / "on", tmp_path / "plain"
     on.mkdir()

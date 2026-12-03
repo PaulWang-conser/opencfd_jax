@@ -108,6 +108,7 @@
       <li>对称面（<code>BCSymmetryPlane</code>）、<code>BCWallViscous*</code>、单块网格的一个面分几段。</li>
       <li>随时间变的边界函数、源项函数：以后加在 <code>info.t</code> 上。多块网格暂不收源项函数。</li>
       <li>边界函数改接口面旁边的鬼胞：权限固定不开放。</li>
+      <li>库（<code>oj.load</code>）只收 CGNS 网格：四个内置算例没有网格文件，只能从命令行跑。</li>
       <li>和原码的一处不同：WENO7 的负通量在壁面、远场附近用了正确的模板，带内 3 个面上和原码的结果不一样（原码那里多出一份汇）。</li>
     </ul>
   </div>
@@ -234,7 +235,7 @@ def wall_jet(q, info):
 
 <h3>约定</h3>
 <ul>
-  <li>签名固定 <code>boundary(q, info)</code>，返回同样形状的数组。里面只能做数组运算，不能读写文件、不能按数值分支：它被编译进右端项。</li>
+  <li>签名固定 <code>boundary(q, info)</code>，返回同样形状的数组：形状不同报错；dtype 不同时程序转成 <code>q</code> 的 dtype，不让函数把状态的精度提上去。里面只能做数组运算，不能读写文件、不能按数值分支：它被编译进右端项。</li>
   <li>每个子步的常规边界处理之后调用。常规处理该写的都写完了，它只改它要改的。整步结束以后程序还会做一次准备，所以交出来的流场里，边界点上留的就是函数最后写的值。</li>
   <li>写权：只保留本块物理面（含块内周期面）边界点一层和外侧鬼胞里的改动，窗口外的改动丢弃——往内区深处写等于没写。单块、多块一样。</li>
   <li>整步结束以后还有一次末态准备，那次也调用。多块里每次准备每个块各调用一次，<code>info</code> 按块给；没有物理面的块不调用。</li>
@@ -445,7 +446,7 @@ def build_special_boundary(case):
 <h3>约定</h3>
 <ul>
   <li>入口固定是 <code>build_special_boundary(case)</code>。<code>case</code> 是 <code>{"blocks": {"iblk0": 网格信息, "iblk1": 网格信息, …}, "params": 物性}</code>，块按顺序编号，网格信息和库的 <code>info</code> 是同一种。它返回一个带 <code>bc_apply</code> 的对象，<code>name</code> 可给可不给。</li>
-  <li>回调写成 <code>bc_apply(q, info)</code>，每个块、每个子步各调用一次，<code>q</code> 和 <code>info</code> 都是本块的。<code>q</code> 是带鬼胞的守恒量数组，返回同样形状的数组。里面只能做数组运算。单块和多块是同一份写法。</li>
+  <li>回调写成 <code>bc_apply(q, info)</code>，每个块、每个子步各调用一次，<code>q</code> 和 <code>info</code> 都是本块的。<code>q</code> 是带鬼胞的守恒量数组，返回同样形状的数组（形状不同报错，dtype 不同时程序转成 <code>q</code> 的 dtype）。里面只能做数组运算。单块和多块是同一份写法。</li>
   <li>旧的单参写法 <code>bc_apply(q)</code> 拒绝：拿不到 <code>info</code> 就分不清块。返回对象里的 <code>faces</code> 已经退出契约（面类型、执行器和差分带由网格和算例决定），还声明非空的 <code>faces</code> 报迁移错。</li>
   <li>脚本和 <code>plate</code>、<code>channel</code> 算例互斥。配 CGNS 网格的 <code>external_flow</code> 能挂，单块多块都可以；内置的 <code>sod</code>、<code>tg</code> 照旧能挂。</li>
   <li>带脚本的运行能续算，但不保证和不中断的运行在阈值内一致，启动时会提示一句。</li>
@@ -578,13 +579,13 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 
 <section id="paths">
 <h2>10 一块的运行和多块的运行</h2>
-<p>两边共用配置、网格读取、求解函数（准备、右端项、RK 组合），启动和推进循环也各只有一份（<code>runner.start</code> 里装配各走一个分支，续算、CFL、预热是同一段；<code>advance.run</code>）。还留着两处差别：块从哪里来、有没有接口要交换；编译的粒度（一块整步一个 jit，多块逐块逐段）。回调一块和多块走同一段，写权相同。走哪一边由 <code>oj.load</code> 按网格定：内置网格、只有一个 zone 的 CGNS 文件是一块，多个 zone 是多块（给了 <code>zone=</code> 或 <code>--cgns-zone</code> 时按选中的算），脚本不用管。</p>
+<p>两边共用配置、网格读取、求解函数（准备、右端项、RK 组合），启动和推进循环也各只有一份（<code>runner.start</code> 里装配各走一个分支，续算、CFL、预热是同一段；<code>advance.run</code>）。还留着两处差别：块从哪里来、有没有接口要交换；编译的粒度（一块整步一个 jit，多块逐块逐段）。回调一块和多块走同一段，写权相同。走哪一边按网格定：内置网格、只有一个 zone 的 CGNS 文件是一块，多个 zone 是多块（给了 <code>zone=</code> 或 <code>--cgns-zone</code> 时按选中的算），脚本不用管。库的 <code>oj.load</code> 只收 CGNS 网格，内置算例从命令行跑。</p>
 <div class="two">
   <div class="card"><b>一块的运行</b>（内置网格，或只有一个 zone 的 CGNS 文件）
     <ul>
       <li><code>runner.start</code> 准备（装配、启动信息、续算、CFL、预热），<code>advance.run</code> 推进。</li>
       <li>整步编成一个 jit（<code>whole_step</code>）。</li>
-      <li>参考尺度：内置网格不用给，程序按网格尺寸自己算；CGNS 文件必须给。</li>
+      <li>参考尺度：内置网格不给，也不换算（沿用原来的通量口径）；CGNS 文件必须给。</li>
       <li>可以传源项函数 <code>source=</code>（第 2 节）。</li>
       <li>数值结果必须逐位不变。这是移植的底线，所有回归都守着它。</li>
     </ul>
@@ -642,7 +643,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
 <tr><td><code>cases.py</code></td><td>527</td><td>算例注册表和初值；物性 <code>physical_params</code>；把 CGNS 的六面改成可执行的边条，壁面等温、远场关带；入口剖面和自由来流的校验。</td></tr>
 <tr><td><code>mesh_cgns.py</code></td><td>613</td><td>读 CGNS/HDF5：坐标、边条、1to1 连接，按文件顺序交出各个 zone，只做结构校验；一个 zone 和多个 zone 是同一个读取器，显式选 zone 也在这里。带 <code>Periodic_t</code> 的连接在这里拒绝。</td></tr>
-<tr><td><code>mesh.py</code>、<code>mesh_data.py</code></td><td>301、399</td><td>曲线坐标的度量，即雅可比；单块网格和六面边界的只读描述 <code>BlockMesh</code>。</td></tr>
+<tr><td><code>mesh.py</code>、<code>mesh_data.py</code></td><td>301、395</td><td>曲线坐标的度量，即雅可比；单块网格和六面边界的只读描述 <code>BlockMesh</code>。</td></tr>
 <tr><td><code>fields.py</code>、<code>axes.py</code></td><td>51、80</td><td>数组布局和 <code>Grid</code>；i、j、k 方向的命名与尺寸工具。</td></tr>
 <tr><td><code>inflow.py</code></td><td>80</td><td>读 OCFD 1D 入口剖面文件。</td></tr>
 <tr><td><code>plate.py</code>、<code>channel.py</code></td><td>36–96</td><td>内置算例的专用边界：平板。<code>channel.py</code> 是内部的槽道壁面库，不是命令行算例。</td></tr>
@@ -662,13 +663,13 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <h3>多块</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>multiblock.py</code></td><td>1795</td><td>最大的模块。拓扑校验 <code>build_topology</code>；交换表 <code>build_exchange_tables</code>；装配 <code>build_blocks</code>、单块的 <code>build_single</code>；编译 <code>compile_blocks</code>；整步 <code>solve_step</code>、<code>whole_step</code>；挂回调 <code>attach_boundaries</code>、<code>attach_script_boundaries</code>；切口层同步 <code>build_sync_tables</code>；入口 <code>enter</code>：放行校验、选 zone、拓扑校验（<code>runner.select_mesh</code> 调它）。</td></tr>
+<tr><td><code>multiblock.py</code></td><td>1803</td><td>最大的模块。拓扑校验 <code>build_topology</code>；交换表 <code>build_exchange_tables</code>；装配 <code>build_blocks</code>、单块的 <code>build_single</code>；编译 <code>compile_blocks</code>；整步 <code>solve_step</code>、<code>whole_step</code>；挂回调 <code>attach_boundaries</code>、<code>attach_script_boundaries</code>；切口层同步 <code>build_sync_tables</code>；入口 <code>enter</code>：放行校验、选 zone、拓扑校验（<code>runner.select_mesh</code> 调它）。</td></tr>
 </table>
 
 <h3>输出</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>io.py</code></td><td>468</td><td>检查点的读写；续算的起点 <code>restore_run</code>；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
+<tr><td><code>io.py</code></td><td>469</td><td>检查点的读写；续算的起点 <code>restore_run</code>；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
 <tr><td><code>ana.py</code></td><td>24</td><td>每个显示步的一行诊断。</td></tr>
 <tr><td><code>infile.py</code></td><td>94</td><td>读原码的 in 文件，内置算例和测试用。</td></tr>
 </table>
@@ -760,7 +761,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 </table>
 <p>边界函数、源项函数都不进检查点。</p>
 <h3>怎么续算</h3>
-<p>配置里 <code>time.restart</code>，命令行 <code>--restart 检查点</code>。步号和时间从检查点接着算，其余配置以这一次为准。启动时只核对网格：算例名，每个 zone 的名字和顶点数；对不上报一行配置错误。检查点里有几个数组，这一次的运行就得有几块：一块的运行只能续一块的检查点（一块的 CGNS 网格，新旧两种写法都能续；内置网格只续内置网格的），多块的只能续多块的。</p>
+<p>配置里 <code>time.restart</code>，命令行 <code>--restart 检查点</code>。步号和时间从检查点接着算，其余配置以这一次为准。启动时只核对网格：算例名，每个 zone 的名字和顶点数，文件里记了网格格式的连格式一起核；对不上报一行配置错误。检查点里有几个数组，这一次的运行就得有几块：一块的运行只能续一块的检查点（一块的 CGNS 网格，新旧两种写法都能续；内置网格只续内置网格的），多块的只能续多块的。</p>
 <p>这一步是 <code>io.restore_run</code>，单块和多块共用。读回用 <code>io.load_checkpoint(path)</code>，返回 <code>(meta, 块清单, 各块数组)</code>；多块拼回整块用 <code>io.assemble</code>。</p>
 <h3>什么时候续算结果对得上</h3>
 <p>两边是同一套数值配置，走过的步长序列相同。末步会按剩余时间截短，所以每一站的 <code>end_time</code> 取 dt 的整数倍（末步才不截短），并在保存步切开。带特殊边界脚本的运行不保证，启动时会提示；库的边界函数、源项函数由调用者在续算时重新提供：要复现同一站的结果，传等价的 <code>source</code>，开新站可以换，程序不核对这一项。</p>

@@ -300,6 +300,29 @@ def test_a_write_outside_the_window_is_dropped_on_a_single_block(tmp_path, capsy
     assert not _same_blocks(oj.run(case, boundary=on_far_edge), plain), "窗口里的改动没有生效"
 
 
+def test_a_boundary_function_with_a_broadcastable_shape_is_refused(tmp_path):
+    """库的边界函数返回能广播的坏形状（整块只有一个值）：第一次取步时报错，消息里有实得和期望的形状。
+    不让它借“窗口外还原”的广播写成一整片边界（sol 第 17 轮）。"""
+    case = _load(tmp_path, _config(tmp_path / "out"), "case")
+    with pytest.raises(RuntimeExecutionError) as bad:
+        oj.run(case, boundary=lambda q, info: jnp.full((5, 1, 1, 1), 2.0))
+    message = str(bad.value)
+    assert "(5, 1, 1, 1)" in message and "(5, 48, 48, 108)" in message
+    assert "the library boundary function on block blk-1" in message
+
+
+def test_a_boundary_function_returning_another_dtype_keeps_the_precision_of_the_state(tmp_path):
+    """边界函数返回的 dtype 和状态不同（FP64 的算例里返回 float32）：转成状态的 dtype 再合并，结果还是
+    float64；改的只是壁面外面的鬼胞，和不挂逐位相同（jisen 2026-12-03 定，和 ``source=`` 一样）。
+    FP32 的算例里造不出 float64 的返回值——x64 关着，JAX 自己就把它截成 float32——所以用 FP64 的
+    算例反着验这条转换。"""
+    case = _load(tmp_path, _config(tmp_path / "out"), "case")
+    plain = oj.run(case)
+    touched = oj.run(case, boundary=lambda q, info: jnp.asarray(_density_under("j-")(q, info), jnp.float32))
+    assert np.asarray(_one(touched)).dtype == np.float64
+    assert _same_blocks(touched, plain)
+
+
 # ---- 5. 多块网格 ----
 
 def test_the_precision_of_one_case_does_not_leak(tmp_path, capsys):
@@ -413,6 +436,15 @@ def test_a_single_zone_mesh_needs_the_reference_scale(tmp_path):
     cfg = _config(tmp_path / "out", **{"numerics.flux_scale": None})
     with pytest.raises(runtime_config.ConfigError, match="flux_scale"):
         oj.load(_write(tmp_path, cfg, "single"))
+
+
+def test_an_explicit_zone_without_the_reference_scale_is_refused_by_the_library(tmp_path):
+    """只算文件里的一个 zone、没给参考尺度：库和命令行一样报配置错误（sol 第 17 轮建议的短验收）。"""
+    solo = _config(tmp_path / "solo", **{"mesh.file": str(_two_lonely_zones(tmp_path)),
+                                         "boundary.inflow_profile": None,
+                                         "numerics.flux_scale": None})
+    with pytest.raises(runtime_config.ConfigError, match="flux_scale"):
+        oj.load(_write(tmp_path, solo, "one"), zone="second")
 
 
 # ---- 6. 多块网格 ----
@@ -946,6 +978,14 @@ def test_a_source_is_refused_on_a_multiblock_mesh_but_taken_on_one_zone(tmp_path
     assert _same_blocks(oj.run(alone, source=ZERO), solo_plain)
     touched = oj.run(alone, source=_constant_source([0, 0, 0, 0, 1.0]))   # 看得见的源项：
     assert not _same_blocks(touched, solo_plain)                          # 没有被单块路径悄悄忽略
+
+
+def test_a_source_on_a_multiblock_mesh_is_refused_before_any_script_is_loaded(tmp_path, monkeypatch):
+    """多块传 ``source=``：装配、加载脚本以前就拒，报的是源项这一条，不是脚本的那条（sol 第 17 轮）。"""
+    cfg = _multiblock_with_script(tmp_path, monkeypatch, SINGLE_ARG_SCRIPT, "old.py")
+    case = _load(tmp_path, cfg, "case")
+    with pytest.raises(SetupError, match="source= is only supported on a mesh with one block"):
+        oj.run(case, source=ZERO)
 
 
 def test_a_source_reads_what_the_boundary_function_wrote(tmp_path):

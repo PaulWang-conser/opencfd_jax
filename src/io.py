@@ -342,8 +342,9 @@ def restore_run(args, blocks, params, *, single, mesh=None):
     的运行：检查点必须只有一个数组，按 ``_meta`` 里记的网格核对——``mesh`` 是这次的网格（格式、文件、
     zone、尺寸，内置网格的 zone 是空串）；清单里记了块名、``_meta`` 里记了 zone 名（内置网格是空串，清单里
     记 ``b0``）而对不上时，这张检查点是改坏的。多块运行的检查点不止一个数组，按块清单核对块名和尺寸。
-    内置网格现在也写一块的清单，核对网格时不看它（新式的一块 CGNS 检查点除外：``_meta`` 里只有格式和
-    文件，至少核格式）。每块以自己的 ``cons0`` 为底，只把内区换成检查点的原始变量换算出的守恒量。
+    内置网格现在也写一块的清单，核对网格时不看它。文件里记了网格格式的，格式必须和这一次的运行一样
+    （内置网格 ``builtin``、CGNS ``cgns``）；没记的旧文件不查。每块以自己的 ``cons0`` 为底，只把内区
+    换成检查点的原始变量换算出的守恒量。
 
     多块的运行只有一块时（一块的 CGNS 网格走多块的装配，V1.0 计划 Step 3.5），单块检查点的新旧写法
     都能续，核对见 :func:`_check_one_block`。
@@ -384,17 +385,17 @@ def restore_run(args, blocks, params, *, single, mesh=None):
             raise SetupError("cannot restart from the checkpoint: the block list names the block "
                              f"{listed_name!r} but _meta records the zone {meta_zone!r}")
         problems, unchecked = check_mesh(meta, args.case, [(zone, sizes[0])])
-        if (listed and meta_zone is None and isinstance(recorded, dict)
-                and recorded.get("format") != ("builtin" if zone is None else "cgns")):
-            # 新式的一块 CGNS 检查点（身份只在清单里，_meta 里只有格式和文件）：至少核格式
-            problems.append(f"mesh format differs: the checkpoint has {recorded.get('format')!r}, "
-                            f"this run has {'builtin' if zone is None else 'cgns'!r}")
     elif len(blocks) == 1:
         problems, unchecked = _check_one_block(meta, args.case, blocks[0], listed)
     else:
         problems, unchecked = check_mesh(
             meta, args.case, [(block.name, size) for block, size in zip(blocks, sizes)],
             listed["blocks"])
+    recorded = meta.get("mesh")           # 文件记了格式就得和这一次的一样；没记的旧文件不查
+    if isinstance(recorded, dict) and "format" in recorded:
+        if recorded["format"] != ("builtin" if single else "cgns"):
+            problems.append(f"mesh format differs: the checkpoint has {recorded['format']!r}, "
+                            f"this run has {'builtin' if single else 'cgns'!r}")
     if problems:
         raise runtime_config.ConfigError(
             "the restart checkpoint does not match the mesh of this run: " + "; ".join(problems))
@@ -440,7 +441,7 @@ def checkpoint_meta(args, params, t, step, dt, viscous, mesh, ni=None):
     return meta
 
 
-def mesh_meta(args, grid):
+def mesh_meta(grid):
     """检查点 ``_meta`` 里的网格一项（内置网格）：格式 builtin、没有文件、zone 是空串、尺寸。
     CGNS 网格的运行不走这里：``_meta`` 里只记格式和文件，块的名字和尺寸在块清单里。"""
     return {"format": "builtin", "file": "", "zone": "", "size": [grid.ni, grid.nj, grid.nk]}

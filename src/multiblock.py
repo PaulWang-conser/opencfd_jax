@@ -1141,12 +1141,29 @@ def _attach(built: BlockSet, topology: Topology, callbacks) -> BlockSet:
                    kernels={})
 
 
+def _checked_callback(callback, what):
+    """给回调包一层：返回的形状必须和 ``q`` 相同——能广播的形状（比如整块只有一个值）在这里
+    就拦下，不让它借合并时 ``jnp.where`` 的广播写成一整片；dtype 归到 ``q`` 的，不让回调把状态
+    的精度提上去。``what`` 是报错里对这个回调的说法。形状不对在第一次取步、右端项预热时报
+    ``SetupError``，外面套着 ``RuntimeExecutionError``。库的边界函数和特殊边界脚本共用这一段。
+    """
+    def call(q, info):
+        out = callback(q, info)
+        if getattr(out, "shape", None) != q.shape:
+            raise SetupError(f"{what} did not return an array of the same shape {q.shape} as q, "
+                             f"got {getattr(out, 'shape', out)!r}")
+        return jnp.asarray(out, dtype=q.dtype)
+
+    return call
+
+
 def attach_boundaries(built: BlockSet, topology, boundary) -> BlockSet:
     """把库的边界函数装进每块：每块一次 ``boundary(q, info)``，返回后只保留物理面窗口
     里的改动。
 
     窗口见 :func:`_rights`。``info`` 是按块构造的 :class:`boundary.MeshInfo`（六面的
-    边条里接口面记 ``interface``，``position`` 是等价整块里的窗口）。要在
+    边条里接口面记 ``interface``，``position`` 是等价整块里的窗口）。返回值和特殊边界脚本
+    一样查：形状必须和 ``q`` 相同，dtype 归到 ``q`` 的（:func:`_checked_callback`）。要在
     ``compile_blocks`` 之前调用：执行器带着回调编译进求解函数。``topology`` 给出时是
     多块；``None`` 是单块（:func:`build_single` 装出来的一块、没有接口），单块的 ``info``
     是整块的窗口，写权是它六个面的边界点和外侧鬼胞——单块和多块走同一段、权限相同
@@ -1156,7 +1173,8 @@ def attach_boundaries(built: BlockSet, topology, boundary) -> BlockSet:
     for block in built.blocks:
         info = _block_info(topology, block)
         mask = _rights(topology, block, info)
-        callbacks.append(lambda q, _info=info, _mask=mask: _merge(boundary(q, _info), q, _mask))
+        checked = _checked_callback(boundary, f"the library boundary function on block {block.name}")
+        callbacks.append(lambda q, _info=info, _mask=mask, _call=checked: _merge(_call(q, _info), q, _mask))
     return _attach(built, topology, callbacks)
 
 
@@ -1200,22 +1218,12 @@ def attach_script_boundaries(built: BlockSet, topology, args) -> BlockSet:
         except TypeError:
             raise needs_info from None
 
-    def checked(block, info):
-        """调脚本的 ``bc_apply``；返回的形状不对就带着块名报错。"""
-        def call(q):
-            out = apply_one(q, info)
-            if getattr(out, "shape", None) != q.shape:
-                raise SetupError(
-                    f"bc_apply of special boundary script {name} on block {block.name} did not "
-                    f"return an array of the same shape {q.shape} as q, got "
-                    f"{getattr(out, 'shape', out)!r}")
-            return out
-        return call
-
     callbacks = []
     for block, info in zip(built.blocks, infos):
         mask = _rights(topology, block, info)
-        callbacks.append(lambda q, _call=checked(block, info), _mask=mask: _merge(_call(q), q, _mask))
+        call = _checked_callback(apply_one,
+                                 f"bc_apply of special boundary script {name} on block {block.name}")
+        callbacks.append(lambda q, _call=call, _info=info, _mask=mask: _merge(_call(q, _info), q, _mask))
     return _attach(built, topology, callbacks)
 
 

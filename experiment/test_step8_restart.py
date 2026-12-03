@@ -91,7 +91,7 @@ def _single_restart(args, state):
     blocks = multiblock.build_single(state).blocks
     cons, t, step, messages = io.restore_run(
         args, blocks, state.case["params"], single=True,
-        mesh=io.mesh_meta(args, state.desc.grid))
+        mesh=io.mesh_meta(state.desc.grid))
     return cons["b0"], t, step, messages
 
 
@@ -112,7 +112,7 @@ def _save(path, cons, args, state, step, t):
         str(path), {"b0": io.primitive_field(cons, grid, params)},
         io.checkpoint_meta(args, params, t, step, DT,
                            viscous=bool(args.viscous or state.case.get("needs_viscous", False)),
-                           mesh=io.mesh_meta(args, grid), ni=grid.ni))
+                           mesh=io.mesh_meta(grid), ni=grid.ni))
 
 
 def _old_save(path, cons, args, state, step, t, shape=None, **meta):
@@ -371,7 +371,7 @@ def test_restart_rejects_a_checkpoint_of_another_mesh(tmp_path, how, words):
         args = _builtin("sod", tmp_path)
         state = init.prepare(args)
         _save(tmp_path / "c.npz", state.cons0, args, state, 1, args.dt)
-        mesh = io.mesh_meta(args, state.desc.grid)
+        mesh = io.mesh_meta(state.desc.grid)
         changes = {"case": dict(case="tg"),
                    "size": dict(mesh=dict(mesh, size=[16, 8, 5]))}[how]
         other = _rewritten(tmp_path / "c.npz", **changes)
@@ -836,6 +836,40 @@ def test_a_builtin_checkpoint_is_refused_by_a_cgns_run_even_when_the_zone_is_cal
                        mesh={"format": "cgns", "file": str(mesh)})
 
 
+@needs_source
+def test_a_cgns_run_rejects_a_checkpoint_that_records_another_format(tmp_path):
+    """清单的名字和尺寸都对得上，``_meta`` 里的格式却写着内置网格：一块和两块的 CGNS 运行都不续。
+    没记格式的文件照旧能续（sol 第 17 轮）。"""
+    args, blocks, params, field = _one_block_run()
+    block = blocks[0]
+    listing = {"blocks": [{"name": block.name,
+                           "size": [block.grid.ni, block.grid.nj, block.grid.nk]}]}
+    for name, mesh in (("builtin.npz", {"format": "builtin", "file": ""}),
+                       ("no-format.npz", {"file": "elsewhere.cgns"})):
+        path = tmp_path / name
+        io.save_checkpoint(str(path), {"b0": field},
+                           io.checkpoint_meta(args, params, 3 * DT, 3, DT, viscous=False,
+                                              mesh=mesh), blocks=listing)
+        if name == "builtin.npz":
+            with pytest.raises(runtime_config.ConfigError, match="mesh format differs"):
+                _restore_one_block(args, blocks, params, path)
+        else:
+            _restore_one_block(args, blocks, params, path)      # 没记格式：照旧能续
+    # 两块的运行：按清单核对过名字和尺寸以后，格式不对照样拒
+    built, params = support.blocks("x2"), step7.reference().case["params"]
+    listing = {"blocks": [{"name": b.name, "size": [b.grid.ni, b.grid.nj, b.grid.nk]}
+                          for b in built.blocks]}
+    two = tmp_path / "two.npz"
+    _crafted(two, listing, params)
+    fields, meta = _fields_of(two)
+    meta["mesh"] = {"format": "builtin", "file": ""}
+    io.save_checkpoint(str(two), {key: value for key, value in fields.items() if key != "_blocks"},
+                       meta, blocks=listing)
+    args = support.run_args("x2", out_dir=str(tmp_path), end_time=DT, kstep_save=1, kstep_show=1)
+    with pytest.raises(runtime_config.ConfigError, match="mesh format differs"):
+        main.run(_restarting(args, restart=str(two)))
+
+
 def test_a_builtin_run_rejects_a_new_style_cgns_checkpoint(tmp_path):
     """反过来：内置网格的运行拿到新式的一块 CGNS 检查点（身份只在清单里），``_meta`` 的格式对不上，
     报配置错误。"""
@@ -847,7 +881,7 @@ def test_a_builtin_run_rejects_a_new_style_cgns_checkpoint(tmp_path):
                                           mesh={"format": "cgns", "file": "elsewhere.cgns"}),
                        blocks={"blocks": [{"name": "b0", "size": [grid.ni, grid.nj, grid.nk]}]})
     with pytest.raises(runtime_config.ConfigError, match="mesh format differs"):
-        io.restore_run(args, blocks, params, single=True, mesh=io.mesh_meta(args, grid))
+        io.restore_run(args, blocks, params, single=True, mesh=io.mesh_meta(grid))
 
 
 def test_multiblock_restart_refuses_to_overwrite_its_own_checkpoint(tmp_path):

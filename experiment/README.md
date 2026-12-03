@@ -144,7 +144,8 @@ python -m pytest experiment/test_step1_mesh.py -q
 - 槽道三点壁面外推、不同壁温、单侧绝热；平板入口/出口/下壁/顶部及平板两点外推；
 - 状态壁面镜像、派生温度、Ev 的计算 j 符号与平板顶部复制；
 - 正式路径初态、三个 RHS 和末态的回调次数；`build_execution` 的冲突拒绝；
-- case 显式 `special_boundary` 对象 + `bc_apply` 的注入、六侧校验和阶段衔接。
+- case 显式 `special_boundary` 对象 + `bc_apply` 的注入、六侧校验和阶段衔接（这一套 V1.0 计划
+  Step 3.5 删了：脚本改成 `bc_apply(q, info)`，契约见 `src/special_boundaries/README.md`）。
 
 ```powershell
 cd D:\Desktop\ocfd2jax\opencfd_jax
@@ -158,7 +159,8 @@ python -m pytest experiment/test_step2_boundary.py -q
 （滤波相关验收项随模块于 2026-11-23 删除，历史记录见 git。）
 `channel.py` / `plate.py`。添加通用边界和 case 特殊边界的位置、参数与约束见
 `src/README.md` 第 7.2 节；边界带公式的核对材料见 `docs/boundary_scheme_notes.md`。
-`special_boundary` 是显式导入入口，不做动态注册，也不允许 I/O 进入 JIT。
+特殊边界脚本只填 `special_boundaries/` 目录下的纯文件名，不做动态注册，也不允许 I/O 进入 JIT
+（契约见 `src/special_boundaries/README.md`）。
 
 ## 第 3 步验收：统一运行配置（input.json）
 

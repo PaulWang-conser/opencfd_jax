@@ -25,7 +25,8 @@ def build_special_boundary(case):
     def bc_apply(q, info):
         """边界回调：q 是本块带鬼胞的守恒量，info 是本块的网格信息。
 
-        返回同形状、同 dtype 的守恒量。必须可被 JAX 追踪（纯 jnp 操作，无 Python 分支依赖数值）。
+        返回同形状的守恒量：形状不同报错；dtype 不同时程序转成 q 的 dtype。
+        必须可被 JAX 追踪（纯 jnp 操作，无 Python 分支依赖数值）。
         在每个 RK 子步的常规处理之后、右端项之前调用；整步结束后再调用一次。
         """
         return q.at[0, :, :, :4].set(2.0)      # 示例：i- 侧四层鬼胞写密度 2
@@ -49,7 +50,8 @@ def build_special_boundary(case):
 - 文件名 / `.py` 后缀 / 目录归属 / 缺入口：`init.load_script`；工厂里的异常、缺 `bc_apply`：
   `init.call_script`；单参的 `bc_apply`、非空的 `faces`：`multiblock.attach_script_boundaries`。
   都在 JIT 之前；和 `plate`/`channel` 的互斥在挂载以前查。
-- 时点随网格：内置网格在 `oj.load` 时查（那时就建好算例）；CGNS 网格在 `oj.run` 时查，`oj.load`
-  只读网格、做校验，不装配（V1.0 计划 Step 3.5 起）。
+- 时点随网格：内置算例走命令行，在建算例时（`init.prepare`）查；CGNS 网格在启动装配时查——库里是
+  `oj.run` 或 `oj.steps` 第一次取步（`oj.load` 只读网格、做校验，不装配），命令行是 `main.run`
+  （V1.0 计划 Step 3.5 起）。
 - 回调本身在每个 RK 子步执行（`BoundaryExecution.prepare` 的"写边界点 → 填鬼层 → 回调"顺序，
   整步结束后再 `prepare` 一次）。
