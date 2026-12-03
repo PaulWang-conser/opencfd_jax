@@ -281,6 +281,22 @@ def test_a_boundary_function_changes_only_what_it_should(tmp_path, capsys):
     assert _same(_one([field for _, _, field in oj.steps(case)][-1]), plain)
 
 
+def test_a_write_outside_the_window_is_dropped_on_a_single_block(tmp_path, capsys):
+    """单块的写权和多块相同（jisen 2026-12-03 定）：只保留本块物理面边界点一层和外侧鬼胞里的改动。
+    往内区深处写的改动被丢弃，和不挂逐位相同；写在远场边界点层里的在窗口里，照常生效。"""
+    case = _load(tmp_path, _config(tmp_path / "out"), "case")
+    plain = oj.run(case)
+    capsys.readouterr()
+
+    def deep(q, info):
+        return q.at[0, 20, 20, 50].set(7.0)          # 离六面都远的内点
+    assert _same_blocks(oj.run(case, boundary=deep), plain), "窗口外的改动没有被丢弃"
+
+    def on_far_edge(q, info):                        # j+ 远场面的边界点层：在窗口里
+        return q.at[(0, *info.edge("j+"))].set(1.5)
+    assert not _same_blocks(oj.run(case, boundary=on_far_edge), plain), "窗口里的改动没有生效"
+
+
 # ---- 5. 多块网格 ----
 
 def test_the_precision_of_one_case_does_not_leak(tmp_path, capsys):

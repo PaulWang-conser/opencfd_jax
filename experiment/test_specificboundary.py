@@ -322,3 +322,19 @@ def build_special_boundary(case):
     assert list(via_function) == list(via_script) == list(plain) == ["iblk0"]
     assert _same(via_script["iblk0"], via_function["iblk0"])
     assert not _same(via_script["iblk0"], plain["iblk0"]), "规则没有生效"
+
+
+def test_a_script_writing_deep_inside_is_dropped(tmp_path, monkeypatch):
+    """脚本的写权和库的边界函数相同：往内区深处写的改动被丢弃，和不挂脚本逐位相同。"""
+    monkeypatch.setattr(init, "SPECIAL_BOUNDARY_DIR", _make_script(tmp_path, '''
+from types import SimpleNamespace
+
+
+def build_special_boundary(case):
+    def bc_apply(q, info):
+        return q.at[0, 20, 20, 50].set(7.0)
+    return SimpleNamespace(name="deep", bc_apply=bc_apply)
+''', "deep.py"))
+    plain = oj.run(oj.load(_cgns_config(tmp_path / "plain")))["iblk0"]
+    touched = oj.run(oj.load(dict(_cgns_config(tmp_path / "script"), specificboundary="deep.py")))["iblk0"]
+    assert _same(touched, plain), "窗口外的改动没有被丢弃"

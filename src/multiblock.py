@@ -1123,19 +1123,6 @@ def _attach(built: BlockSet, topology: Topology, callbacks) -> BlockSet:
                    kernels={})
 
 
-def _windowed(function, mask):
-    """给回调套上窗口：只有 ``mask`` 里的改动生效（:func:`_merge`）。``mask`` 是 ``None`` 就不套：
-    单块的写权这一步还没收（V1.0 计划 Step 3.5 ②b 起单块也裁）。"""
-    if mask is None:
-        return function
-    return lambda q: _merge(function(q), q, mask)
-
-
-def _rights_of(topology, block, info):
-    """这一块的写权掩码；单块（``topology`` 是 ``None``）这一步不裁，给 ``None``。"""
-    return None if topology is None else _rights(topology, block, info)
-
-
 def attach_boundaries(built: BlockSet, topology, boundary) -> BlockSet:
     """把库的边界函数装进每块：每块一次 ``boundary(q, info)``，返回后只保留物理面窗口
     里的改动。
@@ -1144,13 +1131,14 @@ def attach_boundaries(built: BlockSet, topology, boundary) -> BlockSet:
     边条里接口面记 ``interface``，``position`` 是等价整块里的窗口）。要在
     ``compile_blocks`` 之前调用：执行器带着回调编译进求解函数。``topology`` 给出时是
     多块；``None`` 是单块（:func:`build_single` 装出来的一块、没有接口），单块的 ``info``
-    是整块的窗口。单块和多块走的是这一段。
+    是整块的窗口，写权是它六个面的边界点和外侧鬼胞——单块和多块走同一段、权限相同
+    （jisen 2026-12-03 定）。
     """
     callbacks = []
     for block in built.blocks:
         info = _block_info(topology, block)
-        callbacks.append(_windowed(lambda q, _info=info: boundary(q, _info),
-                                   _rights_of(topology, block, info)))
+        mask = _rights(topology, block, info)
+        callbacks.append(lambda q, _info=info, _mask=mask: _merge(boundary(q, _info), q, _mask))
     return _attach(built, topology, callbacks)
 
 
@@ -1165,7 +1153,7 @@ def attach_script_boundaries(built: BlockSet, topology, args) -> BlockSet:
     拿不到 ``info`` 就分不清块。没有物理面的块 ``faces`` 为空，``solve_step`` 不调它的
     ``prepare``，回调自然一次也不跑。加载、文件名校验、错误包装是 ``init.load_script`` /
     ``init.call_script``。要在 ``compile_blocks`` 之前调用。``topology`` 是 ``None`` 时是单块
-    （:func:`init.attach_specificboundary` 从这儿走），写权和库的边界函数一样。
+    （:func:`init.attach_specificboundary` 从这儿走），写权和多块一样。
     """
     from .init import call_script, load_script       # 运行期导入：init 不依赖本模块
     name = getattr(args, "specificboundary", None)
@@ -1206,8 +1194,10 @@ def attach_script_boundaries(built: BlockSet, topology, args) -> BlockSet:
             return out
         return call
 
-    callbacks = [_windowed(checked(block, info), _rights_of(topology, block, info))
-                 for block, info in zip(built.blocks, infos)]
+    callbacks = []
+    for block, info in zip(built.blocks, infos):
+        mask = _rights(topology, block, info)
+        callbacks.append(lambda q, _call=checked(block, info), _mask=mask: _merge(_call(q), q, _mask))
     return _attach(built, topology, callbacks)
 
 

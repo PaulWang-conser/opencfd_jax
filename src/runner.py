@@ -11,9 +11,10 @@ V1.0 计划 Step 3 之后的入口合并（sol 第 12 轮的设计，jisen 2026-
 
 推进只有 :func:`advance.run` 一份。启动里单块和多块还差的几处收在 :func:`_start_single` 和
 :func:`_start_multi` 两个私有函数里：装配（内置算例、单 zone CGNS 走 ``init.prepare →
-build_single``，多块走 ``build_blocks``）、回调的签名和权限、一步的包装（单块整步 jit 并捐出缓冲）、
-启动信息的格式、检查点的布局。续算、报 CFL、预热、定终点的步号只在 :func:`start` 里写一遍，两边都从
-实际起点预热（jisen 2026-12-02 定）。回调权限和装配的进一步合并留给 Step 3.5。
+build_single``，多块走 ``build_blocks``）、一步的包装（单块整步 jit 并捐出缓冲）、启动信息的格式、
+检查点的布局。回调（库的边界函数、特殊边界脚本）两边走 :mod:`multiblock` 里同一段挂载，签名和
+写权都一样（V1.0 计划 Step 3.5）。续算、报 CFL、预热、定终点的步号只在 :func:`start` 里写一遍，
+两边都从实际起点预热（jisen 2026-12-02 定）。装配的合并留给 Step 3.5 的后面几小步。
 """
 
 from __future__ import annotations
