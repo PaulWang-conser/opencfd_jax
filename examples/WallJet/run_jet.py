@@ -59,9 +59,7 @@ def main(argv=None) -> int:
         print(f"sine velocity-inlet jet on x [{SINE['xb']}, {SINE['xe']}) x z [{SINE['zb']}, {SINE['ze']}): "
               f"given amplitude a = {SINE['a']:.4f}, T = {case.args.boundary_wall_temperature:.4f}")
 
-    field = oj.run(case, boundary=boundary)
-    blocks = field if isinstance(field, dict) else {"single": field}
-    for name, block in blocks.items():
+    for name, block in oj.run(case, boundary=boundary).items():     # {"iblk0": 流场, "iblk1": 流场, …}
         print(f"{name}: shape {block.shape[1:]}, finite = {bool(np.all(np.isfinite(block)))}, "
               f"max v = {float(block[2].max()):.5f}, min rho = {float(block[0].min()):.5f}")
     return 0

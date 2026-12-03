@@ -6,7 +6,8 @@ jisen 2026-11-27 定的：在自己的 Python 里 ``import oj``，读 ``input.js
 锁五件事：
   1. ``load`` 读配置、连带读网格，给出网格信息；配置有错时，报的错和命令行的一样、带出处。
      配置可以给 ``input.json`` 的路径，也可以直接给同样结构的字典，相对路径按当前目录。
-  2. 不传边界函数：库每一步交出的流场，和命令行存下的 ``b0`` 逐位相同；从头算和续算都比。
+  2. 不传边界函数：库每一步交出的流场，和命令行存下的 ``b0`` 逐位相同；从头算和续算都比。单块、多块
+     都交 ``{"iblk0": 流场, "iblk1": 流场, …}``，按块的顺序（jisen 2026-12-03 定）。
   3. ``steps`` 交出的步号、时间和检查点对得上；最后一步等于 ``run`` 的返回值；一步都没走时
      ``steps`` 什么都不交出，``run`` 返回起点的流场（和检查点里的那一份在阈值内相同：读回时有一次
      原始量和守恒量的来回换算）。
@@ -89,6 +90,12 @@ def _saved(directory, step):
     return io.load_checkpoint(str(directory / io.checkpoint_name(PREFIX, step)))[2][0]
 
 
+def _one(fields):
+    """只有一块的运行交出的流场：库交 ``{"iblk0": 数组}``，取出那一个数组。"""
+    assert list(fields) == ["iblk0"], list(fields)
+    return fields["iblk0"]
+
+
 # ---- 1. load ----
 
 def test_load_reads_the_config_and_the_mesh(tmp_path):
@@ -146,7 +153,7 @@ def test_load_takes_the_config_as_a_dict(tmp_path, capsys):
     assert {k: v for k, v in vars(from_dict.args).items() if k not in origin} == {
         k: v for k, v in vars(from_file.args).items() if k not in origin}
     capsys.readouterr()
-    support.same_bits(oj.run(from_dict), oj.run(from_file))
+    _same_blocks(oj.run(from_dict), oj.run(from_file))
     assert "config=dict" in capsys.readouterr().out
 
 
@@ -155,7 +162,7 @@ def test_a_multiblock_config_too_can_be_a_dict(tmp_path, capsys):
     assert case.setup is not None and case.state is None
     capsys.readouterr()
     fields = oj.run(case)
-    assert sorted(fields) == ["blk-i0j0k0", "blk-i1j0k0"]
+    assert list(fields) == ["iblk0", "iblk1"]                # 按块的顺序
     assert "config=dict" in capsys.readouterr().out
 
 
@@ -207,14 +214,15 @@ def test_without_a_boundary_function_the_library_is_the_command_line(tmp_path, c
         (meta["step"], meta["t"]) for meta in
         (io.load_checkpoint(str(tmp_path / "cli" / io.checkpoint_name(PREFIX, n)))[0] for n in (1, 2, 3))]
     for step, _, field in got:                        # 每一步都和命令行存下的 b0 逐位相同
-        support.same_bits(field, _saved(tmp_path / "cli", step))
+        assert list(field) == ["iblk0"]
+        support.same_bits(field["iblk0"], _saved(tmp_path / "cli", step))
     assert sorted(p.name for p in (tmp_path / "lib").iterdir()) == [        # 库也照 input.json 存盘
         io.checkpoint_name(PREFIX, n) for n in (1, 2, 3)]
     support.same_bits(_saved(tmp_path / "lib", 3), _saved(tmp_path / "cli", 3))
     capsys.readouterr()
     final = oj.run(_load(tmp_path, _config(tmp_path / "again", **three), "again"))
-    support.same_bits(final, got[-1][2])              # run 的返回值是最后一步交出的流场
-    assert isinstance(final, np.ndarray) and final.shape == (5, 40, 40, 100)
+    _same_blocks(final, got[-1][2])                   # run 的返回值是最后一步交出的流场
+    assert list(final) == ["iblk0"] and final["iblk0"].shape == (5, 40, 40, 100)
 
     # 续算：从命令行存下的第 2 步接着算两步，和命令行自己的续算比
     again = {"time.restart": str(tmp_path / "cli" / io.checkpoint_name(PREFIX, 2)), "time.end_time": 4 * DT}
@@ -224,8 +232,8 @@ def test_without_a_boundary_function_the_library_is_the_command_line(tmp_path, c
     got = list(oj.steps(again_case))
     assert [step for step, _, _ in got] == [3, 4]
     for step, _, field in got:
-        support.same_bits(field, _saved(tmp_path / "cli2", step))
-    support.same_bits(oj.run(again_case), got[-1][2])           # 同一个 case 续算两遍，逐位相同
+        support.same_bits(_one(field), _saved(tmp_path / "cli2", step))
+    _same_blocks(oj.run(again_case), got[-1][2])                # 同一个 case 续算两遍，逐位相同
 
 
 def test_nothing_to_advance(tmp_path, capsys):
@@ -240,7 +248,7 @@ def test_nothing_to_advance(tmp_path, capsys):
     assert list(oj.steps(_load(tmp_path, _config(tmp_path / "lib", **done), "lib"))) == []
     assert not list((tmp_path / "lib").iterdir())
     support.compare(_saved(tmp_path / "cli", 2),
-                    oj.run(_load(tmp_path, _config(tmp_path / "lib", **done), "again")), "起点的流场")
+                    _one(oj.run(_load(tmp_path, _config(tmp_path / "lib", **done), "again"))), "起点的流场")
 
 
 # ---- 4. 边界函数 ----
@@ -257,20 +265,20 @@ def _same(one, other):
 
 def test_a_boundary_function_changes_only_what_it_should(tmp_path, capsys):
     case = _load(tmp_path, _config(tmp_path / "out"), "case")       # 同一个 case 反复用
-    plain = oj.run(case)
+    plain = _one(oj.run(case))
     capsys.readouterr()
-    touched = oj.run(case, boundary=_density_under("i-"))
+    touched = _one(oj.run(case, boundary=_density_under("i-")))
     assert touched.shape == plain.shape == (5, 40, 40, 100)
     along = np.abs(touched - plain).max(axis=(0, 1, 2))          # 每一列 i 上的最大差
     assert along[0] == 0.0 and along[1] > 1e-8 and np.all(along[6:] < 1e-12)
     # 实测（无粘，参考网格，沿 i 轴）：入口那一列 i=0 不变（入口面每个子步都按剖面重写），
     # i=1 差最大 3.4e-5，i=2..5 依次衰减，第 6 列起是舍入量级（CPU 上 1e-41 次正规，GPU 上
     # 2.2e-16：两个设备的编译次序不同，和 1.2 说的是同一件事），阈值给 1e-12
-    assert _same(oj.run(case, boundary=lambda q, info: q), plain)       # 什么也不改的函数：逐位相同
-    assert _same(oj.run(case, boundary=_density_under("j-")), plain)    # 壁面开着单侧带，外面的鬼胞不进内区
+    assert _same(_one(oj.run(case, boundary=lambda q, info: q)), plain)       # 什么也不改的函数：逐位相同
+    assert _same(_one(oj.run(case, boundary=_density_under("j-"))), plain)    # 壁面开着单侧带，外面的鬼胞不进内区
     # 起点的状态不因为算过一次就不能用了：推进时它的一份拷贝被捐出去，算例里的那一份还在
-    assert _same(oj.run(case), plain)
-    assert _same([field for _, _, field in oj.steps(case)][-1], plain)
+    assert _same(_one(oj.run(case)), plain)
+    assert _same(_one([field for _, _, field in oj.steps(case)][-1]), plain)
 
 
 # ---- 5. 多块网格 ----
@@ -281,9 +289,9 @@ def test_the_precision_of_one_case_does_not_leak(tmp_path, capsys):
     cfg = _config(tmp_path / "p32")
     cfg["precision"] = "fp32"                       # 顶层单值字段，不在 _config 的点路径里
     fp32 = _load(tmp_path, cfg, "p32")
-    assert np.asarray(oj.run(fp64)).dtype == np.float64
-    assert np.asarray(oj.run(fp32)).dtype == np.float32
-    assert np.asarray(oj.run(fp64)).dtype == np.float64
+    assert np.asarray(_one(oj.run(fp64))).dtype == np.float64
+    assert np.asarray(_one(oj.run(fp32))).dtype == np.float32
+    assert np.asarray(_one(oj.run(fp64))).dtype == np.float64
 
 
 def _fp32(tmp_path, name, **changes):
@@ -303,8 +311,8 @@ def test_the_caller_keeps_his_own_precision_between_steps(tmp_path):
     first, second = oj.steps(fp64), oj.steps(fp32)
     got64, got32 = [next(first)], [next(second)]     # 交错取第一步
     assert config.precision_name() == "float64"      # 取完一步，调用者的精度还在
-    assert np.asarray(got64[0][2]).dtype == np.float64
-    assert np.asarray(got32[0][2]).dtype == np.float32
+    assert np.asarray(got64[0][2]["iblk0"]).dtype == np.float64
+    assert np.asarray(got32[0][2]["iblk0"]).dtype == np.float32
     got64.append(next(first))
     got32.append(next(second))
     assert config.precision_name() == "float64"
@@ -313,7 +321,7 @@ def test_the_caller_keeps_his_own_precision_between_steps(tmp_path):
     alone64 = _load(tmp_path, _config(tmp_path / "b64", **two), "b64")
     for got, alone in ((got64, alone64), (got32, _fp32(tmp_path, "b32", **two))):
         for (_, _, mine), (_, _, solo) in zip(got, oj.steps(alone)):
-            support.same_bits(mine, solo)
+            _same_blocks(mine, solo)
 
 
 def test_a_step_generator_respects_precision_changes_in_the_gap(tmp_path):
@@ -329,7 +337,7 @@ def test_a_step_generator_respects_precision_changes_in_the_gap(tmp_path):
     try:
         step, t, field = next(stream)                # 第二步：交出后还原到 FP32
         assert config.precision_name() == "float32"
-        assert np.asarray(field).dtype == np.float64  # 交出的流场仍是算例精度算的
+        assert np.asarray(field["iblk0"]).dtype == np.float64  # 交出的流场仍是算例精度算的
     finally:
         config.enable_x64()                          # 测试自己收尾
     stream.close()                                   # 生成器关闭：还原到最近一次进入时的设置
@@ -413,12 +421,13 @@ def test_two_lonely_zones_run_as_two_blocks_and_one_zone_runs_alone(tmp_path):
                                        "numerics.flux_scale": list(support.FLUX_SCALE),
                                        "boundary.inflow_profile": None})
     fields = oj.run(_load(tmp_path, cfg, "two"))
-    assert sorted(fields) == ["first", "second"]
+    assert list(fields) == ["iblk0", "iblk1"]            # 按 zone 在文件里的顺序
     assert all(field.shape == (5, 40, 40, 100) for field in fields.values())
     solo = _config(tmp_path / "out2", **{"mesh.file": str(mesh),
                                          "boundary.inflow_profile": None})
     case = oj.load(_write(tmp_path, solo, "one"), zone="second")
-    assert oj.run(case).shape == (5, 40, 40, 100)
+    alone = oj.run(case)                                  # 选中的一个 zone：只有 iblk0
+    assert list(alone) == ["iblk0"] and alone["iblk0"].shape == (5, 40, 40, 100)
 
 
 def test_multiblock_needs_the_reference_scale(tmp_path):
@@ -442,13 +451,14 @@ def test_multiblock_library_matches_the_command_line(tmp_path, capsys):
     capsys.readouterr()
     got = list(oj.steps(_load(tmp_path, _multiblock_config(tmp_path / "lib", **three), "lib")))
     names, _ = _multiblock_saved(tmp_path / "cli", 1)
-    assert len(got) == 3 and all(isinstance(fields, dict) and list(fields) == names
+    keys = [f"iblk{index}" for index in range(len(names))]      # 库按块的顺序交：iblk0、iblk1…
+    assert len(got) == 3 and all(isinstance(fields, dict) and list(fields) == keys
                                  for _, _, fields in got)
     for step, _, fields in got:                 # 每一步都和命令行存下的各块 b{i} 逐位相同
         saved_names, saved = _multiblock_saved(tmp_path / "cli", step)
         assert saved_names == names
-        for index, name in enumerate(names):
-            support.same_bits(fields[name], saved[index])
+        for index in range(len(names)):
+            support.same_bits(fields[keys[index]], saved[index])
     assert sorted(p.name for p in (tmp_path / "lib").iterdir()) == [        # 库也照 input.json 存盘
         io.checkpoint_name(X2_PREFIX, n) for n in (1, 2, 3)]
     capsys.readouterr()
@@ -468,7 +478,7 @@ def test_multiblock_library_matches_the_command_line(tmp_path, capsys):
     for step, _, fields in got:
         saved_names, saved = _multiblock_saved(tmp_path / "cli2", step)
         for index, name in enumerate(saved_names):
-            support.same_bits(fields[name], saved[index])
+            support.same_bits(fields[f"iblk{index}"], saved[index])
     final = oj.run(again_case)                  # 同一个 case 续算两遍，逐位相同
     for name, field in final.items():
         support.same_bits(field, got[-1][2][name])
@@ -486,7 +496,7 @@ def test_multiblock_nothing_to_advance(tmp_path, capsys):
     fields = oj.run(_load(tmp_path, _multiblock_config(tmp_path / "again", **done), "again"))
     names, saved = _multiblock_saved(tmp_path / "cli", 1)
     for index, name in enumerate(names):
-        support.compare(saved[index], fields[name], f"起点 {name}")
+        support.compare(saved[index], fields[f"iblk{index}"], f"起点 {name}")
 
 
 def test_the_precision_of_a_multiblock_case_does_not_leak(tmp_path):
@@ -658,7 +668,7 @@ def test_a_block_with_only_interfaces_never_calls_the_boundary_function():
 # ---- 7. 多块的边界函数（MO3）：按块调用，只许改本块物理面的窗口 ----
 
 def _same_blocks(one, other):
-    """两份多块流场逐块逐位相同。"""
+    """两份流场逐块逐位相同（库交出的字典，一块或多块）。"""
     return one.keys() == other.keys() and all(_same(one[name], other[name]) for name in one)
 
 
@@ -719,7 +729,7 @@ def test_the_cut_layer_has_one_writer(tmp_path):
     它那份由程序从低侧同步过来（没同步的话高侧那份还是来流值）。"""
     case = _load(tmp_path, _multiblock_config(tmp_path / "out"), "case")
     fields = oj.run(case, boundary=_cut_layer_rule(2.0, 3.0))
-    left, right = (np.asarray(fields[name]) for name in ("blk-i0j0k0", "blk-i1j0k0"))
+    left, right = (np.asarray(fields[key]) for key in ("iblk0", "iblk1"))    # 按 zone 在文件里的顺序
     on_far = (slice(None), slice(None), -1)        # j+ 远面的边界点层，每块的 (变量, k)
     support.same_bits(left[on_far + (-1,)], right[on_far + (0,)])   # 两份逐位相同
     assert (left[0, :, -1, -1] == 2.0).all()       # 低侧写的 2；高侧写的 3 没生效
@@ -833,13 +843,13 @@ def test_a_zero_source_is_no_source_and_each_call_takes_its_own(tmp_path):
     two = {"time.end_time": 2 * DT}
     case = _load(tmp_path, _config(tmp_path / "out", **two), "case")
     plain = oj.run(case)
-    assert _same(oj.run(case, source=ZERO), plain)
+    assert _same_blocks(oj.run(case, source=ZERO), plain)
     plus, minus = _constant_source([0, 0, 0, 0, 1.0]), _constant_source([0, 0, 0, 0, -1.0])
     a, b = oj.run(case, source=plus), oj.run(case, source=minus)
-    assert not _same(a, plain) and not _same(a, b), "两种源项的结果要不同，也要和不传不同"
-    assert _same(oj.run(case, source=minus), b)        # 同一个 case 再来一遍，各取各的值
-    assert _same(oj.run(case), plain)
-    assert _same(oj.run(case, source=plus), a)
+    assert not _same_blocks(a, plain) and not _same_blocks(a, b), "两种源项的结果要不同，也要和不传不同"
+    assert _same_blocks(oj.run(case, source=minus), b)     # 同一个 case 再来一遍，各取各的值
+    assert _same_blocks(oj.run(case), plain)
+    assert _same_blocks(oj.run(case, source=plus), a)
 
 
 def test_a_body_force_in_a_periodic_box_matches_the_analytic_solution(tmp_path):
@@ -854,7 +864,7 @@ def test_a_body_force_in_a_periodic_box_matches_the_analytic_solution(tmp_path):
         trace = list(oj.steps(case, source=_body_force(g, work)))
         assert [step for step, _, _ in trace] == list(range(1, 11))
         for step, tau, field in trace:
-            rho, u, v, w, temp = np.asarray(field)
+            rho, u, v, w, temp = np.asarray(_one(field))
             np.testing.assert_allclose(rho, 1.0, rtol=0, atol=1e-13)
             np.testing.assert_allclose(u, g * tau, rtol=0, atol=1e-13)
             np.testing.assert_allclose(v, 0.0, rtol=0, atol=1e-13)
@@ -877,7 +887,7 @@ def test_five_constant_sources_add_up_linearly(tmp_path):
     case = oj.load(_still_fluid(tmp_path, _box_config(tmp_path, "five"), "five"))
     cv = case.state.case["params"].Cv
     step, tau, field = list(oj.steps(case, source=_constant_source(rates)))[-1]
-    f = np.asarray(field)
+    f = np.asarray(_one(field))
     q = np.stack([f[0], f[0] * f[1], f[0] * f[2], f[0] * f[3], _energy(cv)(f)])
     q0 = np.array([1.0, 0.0, 0.0, 0.0, cv])
     expected = np.broadcast_to((q0 + tau * rates)[:, None, None, None], q.shape)
@@ -896,9 +906,9 @@ def test_a_source_is_refused_on_a_multiblock_mesh_but_taken_on_one_zone(tmp_path
                                          "boundary.inflow_profile": None})
     alone = oj.load(_write(tmp_path, solo, "one"), zone="second")
     solo_plain = oj.run(alone)
-    assert _same(oj.run(alone, source=ZERO), solo_plain)
+    assert _same_blocks(oj.run(alone, source=ZERO), solo_plain)
     touched = oj.run(alone, source=_constant_source([0, 0, 0, 0, 1.0]))   # 看得见的源项：
-    assert not _same(touched, solo_plain)                                 # 没有被单块路径悄悄忽略
+    assert not _same_blocks(touched, solo_plain)                          # 没有被单块路径悄悄忽略
 
 
 def test_a_source_reads_what_the_boundary_function_wrote(tmp_path):
@@ -917,9 +927,9 @@ def test_a_source_reads_what_the_boundary_function_wrote(tmp_path):
     bound = oj.run(case, boundary=_density_under("j-"))
     plain = oj.run(case)
     inner = (slice(2, -2), slice(6, -6), slice(20, -20))         # 离四面边界都远一些的内点
-    gain = (_energy(cv)(both) - _energy(cv)(bound))[inner]
+    gain = (_energy(cv)(_one(both)) - _energy(cv)(_one(bound)))[inner]
     np.testing.assert_allclose(gain, 2.0 * c * tau, rtol=1e-3, atol=0)
-    assert _same(oj.run(case, source=reads), plain)
+    assert _same_blocks(oj.run(case, source=reads), plain)
 
 
 def test_a_wrong_shape_or_a_non_callable_source_is_reported(tmp_path):
@@ -958,7 +968,7 @@ def test_a_source_in_an_fp32_case_keeps_the_precision_and_gives_it_back(tmp_path
     assert config.precision_name() == "float64"
     _, tau, field = next(stream)                     # 第二步走完，生成器结束
     assert config.precision_name() == "float64"
-    f = np.asarray(field)
+    f = np.asarray(_one(field))
     assert f.dtype == np.float32
     np.testing.assert_allclose(f[1], g * tau, rtol=1e-5, atol=0)
     bad = _box_config(tmp_path, "bad", **{"time.end_time": 2e-3})
@@ -1004,12 +1014,12 @@ def test_a_restart_picks_up_the_same_or_a_new_source(tmp_path):
     assert [s for s, _, _ in again] == [4, 5, 6] == [s for s, _, _ in whole[3:]]
     assert [t for _, t, _ in again] == pytest.approx([t for _, t, _ in whole[3:]])
     for (_, _, mine), (_, _, solo) in zip(again, whole[3:]):
-        support.compare(solo, mine, "同源续算")
+        support.compare(_one(solo), _one(mine), "同源续算")
 
     energy = _energy(cv)
-    f3 = np.asarray(saved[2])
+    f3 = np.asarray(_one(saved[2]))
     for step, tau, field in continued(g2):              # 换力以后的每一步，第一步也在内
-        f = np.asarray(field)
+        f = np.asarray(_one(field))
         spent = tau - saved[1]
         np.testing.assert_allclose(f[1], f3[1] + g2 * spent, rtol=0, atol=1e-13)
         np.testing.assert_allclose(energy(f) - energy(f3),     # ρE≈178.6，舍入约 1e-13

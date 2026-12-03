@@ -180,8 +180,8 @@ def test_single_block_cgns_with_plain_inflow_mounts_and_runs(tmp_path, monkeypat
         path.write_text(json.dumps(cfg), encoding="utf-8")
         return oj.load(path)
 
-    plain = np.asarray(oj.run(load("plain")))
-    touched = np.asarray(oj.run(load("script", "demo.py")))
+    plain = np.asarray(oj.run(load("plain"))["iblk0"])
+    touched = np.asarray(oj.run(load("script", "demo.py"))["iblk0"])
     assert touched.shape == plain.shape == (5, 40, 40, 100)
     gap = np.abs(touched - plain)
     assert gap[0, 0, 0, 0] > 1e-6                # 注入点（k=j=i=4 是内区第一个点）

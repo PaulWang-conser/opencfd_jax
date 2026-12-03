@@ -16,7 +16,7 @@ boundary = wall_jets.jets(
     wall_jets.pressure_jet(case, wall_jets.circle(3.5, 1.5, 0.8), p0_ratio=0.3, mach=1.0, direction=(0, 1, 0)),
     # 速度入口：矩形区 x ∈ [6, 7)、z ∈ [1, 2)，v = a·u∞·sin(kx·(x−xb)/(xe−xb))·sin(kz·(z−zb)/(ze−zb))
     wall_jets.sine_jet(case, a=0.05, xb=6.0, xe=7.0, zb=1.0, ze=2.0, kx=math.pi, kz=math.pi))
-field = oj.run(case, boundary=boundary)
+fields = oj.run(case, boundary=boundary)   # {"iblk0": 流场, "iblk1": 流场, …}，按块的顺序，单块、多块一样
 ```
 
 - **速度入口** `sine_jet(case, a, xb, xe, zb, ze, kx, kz)`：切向速度 0，温度取 `temperature`（缺省来流温度），

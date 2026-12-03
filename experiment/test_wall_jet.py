@@ -230,9 +230,11 @@ def test_multiblock_matches_the_whole_block(tmp_path, form, viscous):
     assert [step for step, _, _ in whole] == [step for step, _, _ in pieces] == list(range(1, STEPS + 1))
     masks = [("全域", None), ("接口邻域", step7.near_interfaces(start.built, start.note, layers=LAP)),
              ("物理边界带", step7.physical_band(start.built, start.note))]
-    for (step, _, field), (_, _, blocks) in zip(whole, pieces):
+    for (step, _, single), (_, _, blocks) in zip(whole, pieces):
+        assert list(single) == ["iblk0"] and list(blocks) == ["iblk0", "iblk1"]     # 按块的顺序
+        field = single["iblk0"]
         assert np.all(np.isfinite(field))
-        back = support.reassemble(start.note, blocks)
+        back = support.reassemble(start.note, support.by_zone(start.note, blocks))
         for name, mask in masks:
             support.compare(field, back, f"{form} {'黏性' if viscous else '无粘'} 第 {step} 步的末态 {name}",
                             mask=mask)

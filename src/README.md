@@ -422,12 +422,13 @@ uv pip install --python D:/Desktop/ocfd2jax/.venv/Scripts/python.exe --no-deps -
 | 入口 | 做什么 |
 | --- | --- |
 | `oj.load("input.json")` | 读配置，连带读网格，返回一个对象。配置可以给 `input.json` 的路径，也可以直接给同样结构的字典，相对路径按当前目录解析。配置写错了抛 `ConfigError` 或 `SetupError`，消息就是命令行写的那一行去掉开头的类别。多 zone 的网格按 1.4 走多块路径，校验和命令行同一套 |
-| `oj.run(case)` | 从头算到尾，返回最终的流场。单块是一个 NumPy 数组，形状 `(5, nk, nj, ni)`，依次是 ρ、u、v、w、T；多块按 zone 名交出每块的数组（如 `{"blk-4": …}`）。都只有内区。一步都没走时返回起点的流场 |
+| `oj.run(case)` | 从头算到尾，返回最终的流场：`{"iblk0": 数组, "iblk1": 数组, …}`，按块的顺序，单块、多块一样。每个数组是 NumPy 数组，形状 `(5, nk, nj, ni)`，依次是 ρ、u、v、w、T，只有内区。一步都没走时返回起点的流场 |
 | `oj.steps(case)` | 一步一步算，每算完一步交出 `(步号, 时间, 流场)`。流场同 `run`。交出去的流场已经换成了原始变量，留住它不受下一步的影响 |
 
 `run` 和 `steps` 都可以再传一个 `boundary=`，单块还可以再传一个 `source=`（源项函数，见下面"源项
 函数"）。检查点、诊断、续算都照 `input.json`，和命令行一样；边界函数和源项函数都不传时，库交出
-来的流场和命令行存下的检查点在同一台设备上逐位相同（单块是 `b0`，多块是各块的 `b0`、`b1`、…）。
+来的流场和命令行存下的检查点在同一台设备上逐位相同（库交出的 `iblk0`、`iblk1`… 就是检查点里的
+`b0`、`b1`…，顺序相同）。
 
 精度是按算例设的全局开关。`run` 算完或抛错以后，库把它还成你调用前的设置；`steps` 每交出
 一步以前也先还回去，下一次 `next` 再重新设上。所以取到一步之后，你自己的 JAX 运算用的还是
@@ -446,12 +447,12 @@ def my_boundary(q, info):
 
 
 case = oj.load("opencfd_jax/src/input.json")     # 读配置，连带网格
-plain = oj.run(case)                             # 最终流场，(5, nk, nj, ni)，依次是 ρ、u、v、w、T
-touched = oj.run(case, boundary=my_boundary)
+plain = oj.run(case)["iblk0"]                    # 流场是 {"iblk0": 数组}，取这一块：(5, nk, nj, ni)，ρ、u、v、w、T
+touched = oj.run(case, boundary=my_boundary)["iblk0"]
 print(np.abs(touched - plain).max())             # 3.9e-05
 
-for step, t, field in oj.steps(case, boundary=my_boundary):
-    ...                                          # 每一步的流场
+for step, t, fields in oj.steps(case, boundary=my_boundary):
+    ...                                          # 每一步的流场 {"iblk0": 数组}
 ```
 
 这个例子是可以检查的：`src/input.json` 的网格、粘性 CD8、`dt = 1e-4` 走一步，挂上 `my_boundary` 和
@@ -482,8 +483,8 @@ case = oj.load({
     "time": {"dt": 0.0001, "end_time": 0.0001},
     "output": {"dir": "output", "kstep_show": 1, "kstep_save": 1},
 })
-plain = oj.run(case)                                   # 不改边界
-touched = oj.run(case, boundary=my_boundary)           # 改了边界
+plain = oj.run(case)["iblk0"]                          # 不改边界
+touched = oj.run(case, boundary=my_boundary)["iblk0"]   # 改了边界
 print(abs(touched - plain).max())                      # 3.9e-05
 ```
 
@@ -527,7 +528,7 @@ def my_source(q, info):
     return du
 
 
-forced = oj.run(case, source=my_source)
+forced = oj.run(case, source=my_source)["iblk0"]
 print(np.abs(forced[1] - plain[1]).max())           # 1.0e-04，就是 G·dt
 ```
 
@@ -567,7 +568,7 @@ boundary = wall_jets.jets(
                            p0_ratio=0.3, mach=1.0, direction=(0, 1, 0)),
     # 速度入口：矩形区里的法向速度 a·u∞·sin(kx·(x−xb)/(xe−xb))·sin(kz·(z−zb)/(ze−zb))
     wall_jets.sine_jet(case, a=0.05, xb=6.0, xe=7.0, zb=1.0, ze=2.0, kx=math.pi, kz=math.pi))
-field = oj.run(case, boundary=boundary)
+fields = oj.run(case, boundary=boundary)           # {"iblk0": 流场, "iblk1": 流场, …}，按块的顺序
 ```
 
 区域按物理坐标给（x 流向、z 展向）。压力入口的区域用函数规定位置：`circle`、`rectangle`，或者自己写一个
@@ -591,7 +592,7 @@ def profile_source(profile):
 
 profile = np.zeros((5, case.info.nj))
 profile[4, :] = 1e-2                                 # 全场常数能量源 1e-2
-heated = oj.run(case, source=profile_source(profile))   # 中心点的 ρE 比不传多 1e-6，就是 1e-2·dt
+heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 ρE 比不传多 1e-6，就是 1e-2·dt
 ```
 
 **多块的边界函数。** 每次准备（每个 RK 阶段一次，整步结束以后还有一次末态准备）每个块各

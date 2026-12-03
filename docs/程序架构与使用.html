@@ -137,12 +137,13 @@ case = oj.load({
     "time": {"dt": 0.0001, "end_time": 0.0001},
     "output": {"dir": "output", "kstep_show": 1, "kstep_save": 1},
 })
-field = oj.run(case)
+fields = oj.run(case)                # {"iblk0": 流场, "iblk1": 流场, …}，按块的顺序
+field = fields["iblk0"]              # 这个算例只有一块，字典里只有 iblk0
 print(field.shape, field.dtype)      # (5, 40, 40, 100) float64</code></pre>
 <p>这就是全部：配置是一个字典，结构和 <code>input.json</code> 相同；<code>oj.load</code> 读配置、读网格、校验；<code>oj.run</code> 从头算到尾，把最终的流场交回来。要改边界、要加源项（第 2 节），再给 <code>oj.run</code> 传 <code>boundary=</code>、<code>source=</code>。</p>
 
 <h3>拿回来的是什么</h3>
-<p>一个 NumPy 数组，形状 <code>(5, nk, nj, ni)</code>：第一根轴依次是 ρ、u、v、w、T，后面三根是 k、j、i，<b>只有内区</b>，没有鬼胞。多块网格按 zone 名给每块一个同样的数组（第 5 节）。</p>
+<p>一个字典 <code>{"iblk0": 数组, "iblk1": 数组, …}</code>，按块的顺序，单块、多块一样（单块只有 <code>iblk0</code>）。每个数组形状 <code>(5, nk, nj, ni)</code>：第一根轴依次是 ρ、u、v、w、T，后面三根是 k、j、i，<b>只有内区</b>，没有鬼胞。多块见第 5 节。</p>
 
 <h3>跑的时候会看到什么</h3>
 <pre><code>case=external_flow grid=100x40x40 (ni/nj/nk) scheme=WENO7 viscous=True vis-order=CD8 precision=float64 Re=1000.0 Ama=0.1 Ref_T=288.15 Pr=0.7 metrics=on dt-mode=fixed(0.0001) out-prefix=testcgnstest config=dict
@@ -173,8 +174,8 @@ def my_boundary(q, info):
 
 
 case = oj.load({...})                          # 同第 1 节
-plain = oj.run(case)                           # 不改边界
-touched = oj.run(case, boundary=my_boundary)   # 改了边界
+plain = oj.run(case)["iblk0"]                  # 不改边界（这个算例只有一块）
+touched = oj.run(case, boundary=my_boundary)["iblk0"]   # 改了边界
 print(abs(touched - plain).max())              # 3.9e-05</code></pre>
 <p>这个例子可以检查：两份流场相比，内区最大的差是 3.9e-5；密度差得最多的地方在紧挨入口的第二列（i = 1），入口那一列（i = 0）的密度不变，因为入口面每个子步都按剖面重写；从第 14 列起只剩舍入误差。什么也不改的函数（<code>lambda q, info: q</code>）和不传逐位相同。</p>
 
@@ -270,8 +271,8 @@ def my_source(q, info):
     return du
 
 
-plain = oj.run(case)                             # 不改边界、不加源项（第 1 节的单步 case）
-forced = oj.run(case, source=my_source)
+plain = oj.run(case)["iblk0"]                    # 不改边界、不加源项（第 1 节的单步 case）
+forced = oj.run(case, source=my_source)["iblk0"]
 print(np.abs(forced[1] - plain[1]).max())        # 1.0e-04，就是 G·dt</code></pre>
 <ul>
   <li>签名固定 <code>source(q, info)</code>，返回和 <code>q</code> <b>形状完全相同</b>的数组 <code>(5, nk+8, nj+8, ni+8)</code>，依次是 ρ、ρu、ρv、ρw、ρE 每单位无量纲时间的增量：逐点加在已经做完度量换算的右端项上，步长由 RK 自己乘，有量纲的数据先在脚本里换成这套无量纲。<code>q</code> 是本子步边界处理以后的状态，边界函数刚写的值读得到。</li>
@@ -284,8 +285,8 @@ print(np.abs(forced[1] - plain[1]).max())        # 1.0e-04，就是 G·dt</code>
 <section id="steps">
 <h2>3 一步一步算，接着算</h2>
 <p><code>oj.steps</code> 一步一步算，每算完一步交出 <code>(步号, 时间, 流场)</code>：</p>
-<pre><code>for step, t, field in oj.steps(case, boundary=my_boundary):
-    print(step, t, field.shape)      # 每一步的流场，留住它不受下一步的影响</code></pre>
+<pre><code>for step, t, fields in oj.steps(case, boundary=my_boundary):
+    print(step, t, fields["iblk0"].shape)   # 每一步的流场 {"iblk0": 流场}，留住它不受下一步的影响</code></pre>
 <p>交出去的流场已经换成了原始变量，是独立的一份，可以放心存下来。一步都没走（起点已经在终点）时什么都不交出，<code>oj.run</code> 返回起点的流场。</p>
 
 <h3>从检查点接着算</h3>
@@ -294,11 +295,11 @@ print(np.abs(forced[1] - plain[1]).max())        # 1.0e-04，就是 G·dt</code>
     ...,
     "time": {"dt": 0.0001, "end_time": 0.0004, "restart": "output/testcgnstest-istep-00000002.npz"},
 })
-field = oj.run(resumed)                  # 走第 3、4 步</code></pre>
+fields = oj.run(resumed)                 # 走第 3、4 步，交回 {"iblk0": 流场}</code></pre>
 <p>步号和时间从检查点接着算，其余配置以这一次为准。启动时核对网格：算例名，每个 zone 的名字和顶点数；对不上报配置错误。</p>
 
 <h3>逐站换剖面</h3>
-<p>只依赖壁法向坐标的剖面（比如 Maeder 算例的强迫项，一个 <code>(5, nj)</code> 的数组）这样铺到整块。下面沿用第 1 节的单步 <code>case</code>，和它交回来的 <code>field</code> 比：</p>
+<p>只依赖壁法向坐标的剖面（比如 Maeder 算例的强迫项，一个 <code>(5, nj)</code> 的数组）这样铺到整块。下面沿用第 1 节的单步 <code>case</code>，和它交回来的 <code>iblk0</code> 那一块比：</p>
 <pre><code>def profile_source(profile):
     """profile 是 (5, nj) 的 NumPy 数组。"""
     def source(q, info):
@@ -311,7 +312,7 @@ field = oj.run(resumed)                  # 走第 3、4 步</code></pre>
 
 profile = np.zeros((5, case.info.nj))
 profile[4, :] = 1e-2                                   # 全场常数能量源 1e-2
-heated = oj.run(case, source=profile_source(profile)) # 中心点的 ρE 比 field 多 1e-6，就是 1e-2·dt</code></pre>
+heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 ρE 比 iblk0 那一块多 1e-6，就是 1e-2·dt</code></pre>
 <p>逐站推进的写法：每一站用带 <code>time.restart</code> 的配置重新 <code>oj.load</code>，传这一站的剖面调用 <code>oj.steps</code>，累计的 <code>end_time</code> 要晚于检查点的时间。三件事要记着：</p>
 <ul>
   <li>每重新调用一次 <code>oj.run</code> 或 <code>oj.steps</code>，程序重新准备、重新追踪一次，编译能不能复用没有保证。实测（GPU、FP64、WENO7、CD8，192×180×144 约 500 万个点）新调用的第一步 18 到 20 秒，之后每步 0.86 秒。取步开始后改脚本里的剖面变量不生效，要换就重新调用。</li>
@@ -391,13 +392,15 @@ case = oj.load({
 fields = oj.run(case)
 for name, field in fields.items():
     print(name, field.shape)</code></pre>
-<p><code>run</code> 和 <code>steps</code> 按 zone 名交出每块的流场：</p>
-<pre><code>blk-4 (5, 50, 50, 76)
-blk-5 (5, 50, 50, 104)
-blk-7 (5, 50, 50, 32)
-blk-6-split-1 (5, 50, 43, 91)
-blk-6-split-2 (5, 50, 8, 91)</code></pre>
-<p>每块都只有内区；相邻两块共用的那一层顶点各有一份，两份在阈值内一致（不逐位相同，差在 1e-16 量级）。要把它们拼回整块，用 <code>opencfd_jax.src.io.assemble(旁记, 各块流场)</code>。边界函数照第 2 节写，交给 <code>run</code> 或 <code>steps</code> 就行，每次准备每块各调用一次（整步结束以后还有一次末态准备）。</p>
+<p><code>run</code> 和 <code>steps</code> 按块的顺序交出每块的流场，键是 <code>iblk0</code>、<code>iblk1</code>…：</p>
+<pre><code>iblk0 (5, 50, 50, 76)        # blk-4
+iblk1 (5, 50, 50, 104)       # blk-5
+iblk2 (5, 50, 50, 32)        # blk-7
+iblk3 (5, 50, 43, 91)        # blk-6-split-1
+iblk4 (5, 50, 8, 91)         # blk-6-split-2</code></pre>
+<p>每块都只有内区；相邻两块共用的那一层顶点各有一份，两份在阈值内一致（不逐位相同，差在 1e-16 量级）。要把它们拼回整块，先把键从 <code>iblk0…</code> 换成旁记里按同样顺序记的 zone 名，再用 <code>opencfd_jax.src.io.assemble(旁记, 各块流场)</code>：
+<pre><code>pieces = {entry["name"]: fields[f"iblk{index}"] for index, entry in enumerate(旁记["blocks"])}
+whole = opencfd_jax.src.io.assemble(旁记, pieces)</code></pre>边界函数照第 2 节写，交给 <code>run</code> 或 <code>steps</code> 就行，每次准备每块各调用一次（整步结束以后还有一次末态准备）。</p>
 <p>这张网格的入口是 <code>BCFarfield</code>，所以不写 <code>inflow_profile</code>。网格里有 <code>BCInflow</code> 面时才写，行数是整块 j 方向的点数。</p>
 
 <h3>参考尺度怎么取</h3>

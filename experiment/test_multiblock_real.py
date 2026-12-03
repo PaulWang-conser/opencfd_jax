@@ -341,9 +341,10 @@ def test_a_boundary_function_gives_the_same_result_as_the_whole_block(
     assert [step for step, _, _ in whole] == [step for step, _, _ in pieces] == list(range(1, STEPS + 1))
     assert [t for _, t, _ in whole] == [t for _, t, _ in pieces]
     masks = _masks(start.built, start.note)
-    for (step, _, field), (_, _, blocks) in zip(whole, pieces):
-        _assert_written(which, field, blocks, start.built, start.note, x, x_shock)
-        back = support.reassemble(start.note, blocks)
+    for (step, _, single), (_, _, blocks) in zip(whole, pieces):
+        field, zones = single["iblk0"], support.by_zone(start.note, blocks)   # 库按块的顺序交 iblk0、iblk1…
+        _assert_written(which, field, zones, start.built, start.note, x, x_shock)
+        back = support.reassemble(start.note, zones)
         for name, mask in masks:
             support.compare(field, back, f"{which} {order} 第 {step} 步的末态 {name}", mask=mask)
 
@@ -351,7 +352,7 @@ def test_a_boundary_function_gives_the_same_result_as_the_whole_block(
         wrong = (_farfield_shock(start.params.Cv, x_shock, only_at=121) if which == "farfield"
                  else _wall_jet(V_JET, I_JET, by_position=False))
         last = list(oj.steps(multi, boundary=wrong))[-1][2]
-        back = support.reassemble(start.note, last)
+        back = support.reassemble(start.note, support.by_zone(start.note, last))
         layer = np.zeros(back.shape[1:], dtype=bool)  # 远场在最上面一层，壁面在最下面一层
         layer[:, -1 if which == "farfield" else 0, :] = True
-        assert _caught_at(whole[-1][2], back, layer), f"{which} 写错的变体"
+        assert _caught_at(whole[-1][2]["iblk0"], back, layer), f"{which} 写错的变体"

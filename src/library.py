@@ -4,7 +4,8 @@ jisen 2026-11-27 定的：在自己的 Python 里 ``import oj``，读 ``input.js
 边界函数，算完把流场拿回来。2026-11-29 起配置也可以不写成文件，直接把同样结构的字典交给
 ``load``，整个流程都写在脚本里。单块和多块网格都能算，边界函数都能传（不带时间，签名固定
 ``boundary(q, info)``，时间以后加在 ``info.t`` 上，不用改用户写过的函数）；多块按块调用，
-``run``/``steps`` 按 zone 名交出各块的流场。2026-11-30 起单块还可以传源项函数 ``source(q, info)``，
+``run``/``steps`` 交出 ``{"iblk0": 流场, "iblk1": 流场, …}``，按块的顺序，单块、多块一样。
+2026-11-30 起单块还可以传源项函数 ``source(q, info)``，
 五个守恒变量的增量逐点加进右端项；多块暂不收（jisen 定，先只做单块）。精度按算例设、用完
 就还：交出结果的间隙和抛错时，调用者的全局精度不变。
 
@@ -73,18 +74,17 @@ def load(config, zone=None):
 
 
 def _field(started, cons):
-    """交出去的流场：只有内区的原始变量 ρ、u、v、w、T，形状 ``(5, nk, nj, ni)``。单块是一个数组，
-    多块按 zone 名交出每块的数组。"""
-    fields = {block.name: io.primitive_field(cons[block.name], block.grid, started.params)
-              for block in started.blocks}
-    return fields[started.blocks[0].name] if len(started.blocks) == 1 else fields
+    """交出去的流场：``{"iblk0": 数组, "iblk1": 数组, …}``，按块的顺序，单块、多块一样（jisen 2026-12-03
+    定）。每块是只有内区的原始变量 ρ、u、v、w、T，形状 ``(5, nk, nj, ni)``。"""
+    return {f"iblk{index}": io.primitive_field(cons[block.name], block.grid, started.params)
+            for index, block in enumerate(started.blocks)}
 
 
 def run(case, boundary=None, *, source=None):
     """从头算到尾（``input.json`` 里给了 ``time.restart`` 就从那张检查点接着算），返回最终的流场。
 
-    单块返回原始变量 ρ、u、v、w、T 的数组，形状 ``(5, nk, nj, ni)``；多块按 zone 名交出
-    每块同样形状的数组（如 ``{"blk-4": …}``）。都只有内区，都是 NumPy 数组。检查点照
+    流场是 ``{"iblk0": 数组, "iblk1": 数组, …}``，按块的顺序，单块、多块一样。每块是原始变量
+    ρ、u、v、w、T 的数组，形状 ``(5, nk, nj, ni)``，只有内区，是 NumPy 数组。检查点照
     ``input.json`` 的设置写。一步都没走（起点已经在终点）时返回起点的流场。
 
     ``source`` 见 :func:`steps`，只收单块。
@@ -100,8 +100,8 @@ def run(case, boundary=None, *, source=None):
 def steps(case, boundary=None, *, source=None):
     """一步一步地算，每算完一步交出 ``(步号, 时间, 这一步的流场)``。
 
-    流场同 :func:`run`：单块是一个数组，多块是 {zone 名: 流场}。交出去以前就换成了原始
-    变量，所以留住它不受下一步的影响。
+    流场同 :func:`run`：``{"iblk0": 流场, "iblk1": 流场, …}``，按块的顺序。交出去以前就换成了
+    原始变量，所以留住它不受下一步的影响。
 
     ``source`` 是自己写的源项函数 ``source(q, info)``，单块专用（多块网格给了就抛
     ``SetupError``）。每个 RK 阶段在常规边界处理和无粘、黏性项算完以后调用一次；``q`` 是那时的

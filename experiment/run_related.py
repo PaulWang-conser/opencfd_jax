@@ -13,8 +13,8 @@
   reader      读 CGNS、拓扑校验、切网格和拼整块的工具（mesh_cgns.py、multiblock.py 的
               build_topology、Grid/ 下的工具）。不跑求解器，最快。
   config      配置解析、命令行入口和报错（runtime_config.py、main.py 的参数部分）。
-  library     import oj 的 load、run、steps，边界函数、源项函数和特殊边界脚本（library.py、oj.py），
-              examples/ETDNS 的流程（平均模块、初始场、推进脚本）。含 jisen 的五块网格。
+  library     import oj 的 load、run、steps，边界函数、源项函数和特殊边界脚本（library.py、oj.py）。
+              含 jisen 的五块网格。
   multiblock  多块求解：装配、交换、粘性、存盘续算、其他格式和精度（multiblock.py）。
   single      单块路径：网格、边界、格式、粘性、内置算例，和格式、物理的单元测试（格式的精度阶、
               Sod 和 Taylor–Green 的解析解、守恒、粘性的收敛阶、边界带的模板等）；本地 tests/ 下
@@ -45,7 +45,7 @@ GROUPS = {
                           "step6_meshes assemble_single freestream_inlet"),
     "config": _experiment("step3_config step3_5_axes step8_config tails_a case_spec cfl_report "
                           "run_related"),
-    "library": _experiment("library specificboundary multiblock_real wall_jet etdns"),
+    "library": _experiment("library specificboundary multiblock_real wall_jet"),
     "multiblock": _experiment("step6_blocks step6_config step6_exchange step6_run step6_acceptance "
                               "step7_config step7_exchange step7_linear step7_step step7_acceptance "
                               "step8_format step8_restart outlet_ghost multiblock_schemes"),

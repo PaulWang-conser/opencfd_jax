@@ -68,6 +68,13 @@ def reassemble(note: dict, pieces: dict) -> np.ndarray:
     return io.assemble(note, pieces)
 
 
+def by_zone(note: dict, fields: dict) -> dict:
+    """把库交出的流场换成 ``{zone 名: 数组}``，给 ``reassemble`` 用。
+
+    库按块的顺序交 ``{"iblk0": 数组, "iblk1": 数组, …}``；块名取旁记里按同样顺序记的 zone 名。"""
+    return {entry["name"]: fields[f"iblk{index}"] for index, entry in enumerate(note["blocks"])}
+
+
 def topology(preset: str):
     """读入预设网格并做拓扑校验，每个预设只做一次。"""
     if preset not in _TOPOLOGIES:
