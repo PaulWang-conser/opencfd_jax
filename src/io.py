@@ -309,6 +309,32 @@ def check_mesh(meta, case, zones, blocks=None) -> tuple[list, list]:
     return problems, unchecked
 
 
+def _check_one_block(meta, case, block, listed):
+    """多块的运行只有一块时，核单块检查点记的网格身份（V1.0 计划 Step 3.5）。
+
+    带块清单的按清单核块名和尺寸；``_meta`` 里还记着 zone 和尺寸的（入口合并以后写的那一段单块
+    检查点）两样都核，清单和 ``_meta`` 对不上先报文件自己不自洽。没有清单的（更早的单块检查点，
+    或只有 ``cons_0..4``）按 ``_meta`` 里的网格核（或旧的 ``N``）。
+    """
+    from .errors import SetupError
+    zone, size = block.name, (block.grid.ni, block.grid.nj, block.grid.nk)
+    recorded = meta.get("mesh")
+    old_style = isinstance(recorded, dict) and isinstance(recorded.get("size"), list)
+    if not listed:
+        return check_mesh(meta, case, [(zone, size)])
+    name = listed["blocks"][0].get("name")
+    meta_zone = recorded.get("zone") if old_style else None
+    if meta_zone is not None and name != (meta_zone or "b0"):
+        raise SetupError("cannot restart from the checkpoint: the block list names the block "
+                         f"{name!r} but _meta records the zone {meta_zone!r}")
+    problems, unchecked = check_mesh(meta, case, [(zone, size)], listed["blocks"])
+    if old_style:
+        more, missing = check_mesh(meta, case, [(zone, size)])
+        problems += [item for item in more if item not in problems]
+        unchecked += [item for item in missing if item not in unchecked]
+    return problems, unchecked
+
+
 def restore_run(args, blocks, params, *, single, mesh=None):
     """读检查点，核对网格，给出续算的起点、时间和步号。单块和多块共用。
 
@@ -316,8 +342,11 @@ def restore_run(args, blocks, params, *, single, mesh=None):
     运行：检查点必须只有一个数组，按 ``_meta`` 里记的网格核对——``mesh`` 是这次的网格（格式、文件、
     zone、尺寸，内置网格的 zone 是空串）；清单里记了块名、``_meta`` 里记了 zone 名（内置网格是空串，清单里
     记 ``b0``）而对不上时，这张检查点是改坏的。多块运行的检查点不止一个数组，按块清单核对块名和尺寸。
-    单块现在也写一块的清单，核对网格时不看它。每块以自己的 ``cons0`` 为底，只把内区换成检查点的原始
-    变量换算出的守恒量。
+    单块现在也写一块的清单，核对网格时不看它（新式的一块 CGNS 检查点除外：``_meta`` 里只有格式和
+    文件，至少核格式）。每块以自己的 ``cons0`` 为底，只把内区换成检查点的原始变量换算出的守恒量。
+
+    多块的运行只有一块时（一块的 CGNS 网格走多块的装配，V1.0 计划 Step 3.5），单块检查点的新旧写法
+    都能续，核对见 :func:`_check_one_block`。
 
     报错分两类。``ConfigError``：这一次的输出会覆盖这张检查点、网格对不上。``SetupError``：检查点
     读不了、给反了、自己前后不一致、场放不进这一次的内区。先核对网格，再看场放不放得进。返回
@@ -330,12 +359,12 @@ def restore_run(args, blocks, params, *, single, mesh=None):
         step, t = restart_clock(meta)
     except CheckpointError as exc:
         raise SetupError(f"cannot restart from the checkpoint: {exc}") from exc
-    if single and len(fields) != 1:
-        raise SetupError("cannot restart from the checkpoint: it is a multi-block checkpoint, a "
-                         "single-block run can only restart from a single-block checkpoint")
-    if not single and len(fields) == 1:
+    if len(fields) == 1 and len(blocks) > 1:
         raise SetupError("cannot restart from the checkpoint: it is a single-block checkpoint, "
                          "a multi-block run can only restart from a multi-block checkpoint")
+    if len(fields) != 1 and len(blocks) == 1:
+        raise SetupError("cannot restart from the checkpoint: it is a multi-block checkpoint, a "
+                         "single-block run can only restart from a single-block checkpoint")
     prefix = getattr(args, "out_prefix", None) or args.case
     clash = clobber_step(args.restart, args.out_dir, prefix, step)
     if clash is not None:
@@ -355,6 +384,13 @@ def restore_run(args, blocks, params, *, single, mesh=None):
             raise SetupError("cannot restart from the checkpoint: the block list names the block "
                              f"{listed_name!r} but _meta records the zone {meta_zone!r}")
         problems, unchecked = check_mesh(meta, args.case, [(zone, sizes[0])])
+        if (listed and meta_zone is None and isinstance(recorded, dict)
+                and recorded.get("format") != ("builtin" if zone is None else "cgns")):
+            # 新式的一块 CGNS 检查点（身份只在清单里，_meta 里只有格式和文件）：至少核格式
+            problems.append(f"mesh format differs: the checkpoint has {recorded.get('format')!r}, "
+                            f"this run has {'builtin' if zone is None else 'cgns'!r}")
+    elif len(blocks) == 1:
+        problems, unchecked = _check_one_block(meta, args.case, blocks[0], listed)
     else:
         problems, unchecked = check_mesh(
             meta, args.case, [(block.name, size) for block, size in zip(blocks, sizes)],
@@ -366,7 +402,7 @@ def restore_run(args, blocks, params, *, single, mesh=None):
     for block, field in zip(blocks, fields):
         dtype = np.asarray(block.cons0).dtype
         field_dtype = field.dtype
-        if single:
+        if single or len(blocks) == 1:
             inner = tuple(s.stop - s.start for s in block.grid.inner()[1:])
             if tuple(field.shape[1:]) != inner:
                 raise SetupError(

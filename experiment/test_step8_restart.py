@@ -13,7 +13,10 @@
   6. JSON 的 ``time.restart`` 相对路径按 JSON 所在目录解析；文件不存在在配置阶段报错；
   7. 多块续算（U4）：粘性 CD8 的 t3、box27 和关闭粘性的 x2，续算那一步的各阶段量与不中断的
      第二步在阈值内一致；正式入口“跑一步再续一步”；拦住块数、名字、尺寸的改变；单块的
-     检查点给多块运行、坏文件，都报初始化错误。
+     检查点给多块运行、坏文件，都报初始化错误；
+  8. 一块的 CGNS 运行（走多块的装配）续单块的检查点（V1.0 计划 Step 3.5）：新式、入口合并
+     以后写的、更早的、最早的四种写法恢复出的场逐位相同；别的网格、清单和 ``_meta`` 对不上、
+     内置网格的检查点都拦住，反过来内置网格的运行也拦住新式的 CGNS 检查点。
 
 验收只做 float64。比法见方案 KTD10：阈值用 ``step6_support.compare`` 的两个数。
 """
@@ -695,6 +698,131 @@ def test_restart_refuses_to_overwrite_its_own_checkpoint(tmp_path):
         main.run(_restarting(args, restart=str(renamed)))
     assert renamed.read_bytes() == before
     assert sorted(p.name for p in tmp_path.glob("*.npz")) == [renamed.name]
+
+
+# ---- 一块的 CGNS 运行（走多块的装配）续单块的检查点：新旧写法都认（V1.0 计划 Step 3.5） ----
+
+MESH_OF_SOURCE = {"format": "cgns", "file": str(support.SOURCE)}
+
+
+def _one_block_run():
+    """参考网格只有一个 zone：按多块的装配装出来，只有一块（blk-1）。场在内区加一个密度鼓包，
+    续出来的内区要和它换算的守恒量逐位相同。"""
+    from opencfd_jax.src.cases import physical_params
+    args = support.external_flow_args(support.SOURCE)
+    topology = multiblock.build_topology(mesh_cgns.read_cgns_zones(support.SOURCE))
+    blocks = multiblock.build_blocks(topology, args, None).blocks
+    cons = np.asarray(blocks[0].cons0).copy()
+    cons[blocks[0].grid.inner()] += 0.05               # grid.inner() 是三根空间轴，五个分量一起
+    field = io.primitive_field(cons, blocks[0].grid, physical_params(args))
+    return args, blocks, physical_params(args), field
+
+
+def _one_block_files(tmp_path, args, block, params, field):
+    """同一份场的四种单块检查点：新式（清单记名字和尺寸，``_meta`` 只有格式和文件）、入口合并
+    以后写的（清单加 ``_meta`` 里的 zone 和尺寸）、更早的（没有清单）、最早的（``cons_0..4``）。"""
+    grid, size = block.grid, [block.grid.ni, block.grid.nj, block.grid.nk]
+    listing = {"blocks": [{"name": block.name, "size": size}]}
+    files = {}
+    io.save_checkpoint(str(tmp_path / "new.npz"), {"b0": field},
+                       io.checkpoint_meta(args, params, 3 * DT, 3, DT, viscous=False, mesh=MESH_OF_SOURCE),
+                       blocks=listing)
+    old_meta = io.checkpoint_meta(args, params, 3 * DT, 3, DT, viscous=False,
+                                  mesh=dict(MESH_OF_SOURCE, zone=block.name, size=size), ni=grid.ni)
+    io.save_checkpoint(str(tmp_path / "listed.npz"), {"b0": field}, old_meta, blocks=listing)
+    io.save_checkpoint(str(tmp_path / "bare.npz"), {"b0": field}, old_meta)
+    inner = io.conservative_of(field, params)
+    io.save_npz(str(tmp_path / "legacy.npz"), {f"cons_{i}": inner[i] for i in range(5)},
+                {"t": 3 * DT, "step": 3, "dt": DT, "case": args.case, "N": grid.ni})
+    return files, old_meta
+
+
+def _restore_one_block(args, blocks, params, path):
+    return io.restore_run(_restarting(args, restart=str(path)), blocks, params, single=False,
+                          mesh=MESH_OF_SOURCE)
+
+
+@needs_source
+@pytest.mark.parametrize("style", ["new", "listed", "bare", "legacy"])
+def test_a_one_block_multiblock_run_restarts_from_every_single_block_checkpoint(tmp_path, style):
+    """一块的 CGNS 运行走多块的装配，单块检查点的四种写法都能续：恢复出的内区逐位相同，时间和
+    步号接上；最早的和更早的那两种记的项不全，照旧提示没核对到。"""
+    args, blocks, params, field = _one_block_run()
+    _one_block_files(tmp_path, args, blocks[0], params, field)
+    start, t, step, messages = _restore_one_block(args, blocks, params, tmp_path / f"{style}.npz")
+    assert (t, step) == (3 * DT, 3)
+    support.same_bits(np.asarray(start[blocks[0].name])[blocks[0].grid.inner()],
+                      io.conservative_of(field, params))
+    assert bool(messages) == (style == "legacy"), messages
+
+
+@needs_source
+def test_a_one_block_multiblock_run_rejects_checkpoints_of_other_meshes(tmp_path):
+    """两个数组的检查点、清单和 ``_meta`` 对不上、别的名字或尺寸、没有清单但记着别的 zone，都拦住。"""
+    args, blocks, params, field = _one_block_run()
+    block, grid = blocks[0], blocks[0].grid
+    size = [grid.ni, grid.nj, grid.nk]
+    _, old_meta = _one_block_files(tmp_path, args, block, params, field)
+    new_meta = io.checkpoint_meta(args, params, 3 * DT, 3, DT, viscous=False, mesh=MESH_OF_SOURCE)
+    save = lambda name, meta, blocks_list, fields=None: io.save_checkpoint(  # noqa: E731
+        str(tmp_path / name), {"b0": field} if fields is None else fields, meta, blocks=blocks_list)
+
+    save("two.npz", new_meta, {"blocks": [{"name": block.name, "size": size},
+                                           {"name": "blk-extra", "size": size}]},
+         {"b0": field, "b1": field})
+    with pytest.raises(SetupError, match="multi-block checkpoint"):
+        _restore_one_block(args, blocks, params, tmp_path / "two.npz")
+    save("odd.npz", old_meta, {"blocks": [{"name": "blk-other", "size": size}]})
+    with pytest.raises(SetupError, match="the block list names the block 'blk-other' but _meta records "
+                                         "the zone"):
+        _restore_one_block(args, blocks, params, tmp_path / "odd.npz")
+    for name, listed_size, arrays, words in (
+            ("blk-other", size, {"b0": field}, "block names"),
+            (block.name, [grid.ni - 1, grid.nj, grid.nk], {"b0": field[:, :, :, :-1]}, "block sizes")):
+        save("other.npz", new_meta, {"blocks": [{"name": name, "size": listed_size}]}, arrays)
+        with pytest.raises(runtime_config.ConfigError, match=words):
+            _restore_one_block(args, blocks, params, tmp_path / "other.npz")
+    save("bare-other.npz", dict(old_meta, mesh=dict(old_meta["mesh"], zone="blk-other")), None)
+    with pytest.raises(runtime_config.ConfigError, match="zone name differs"):
+        _restore_one_block(args, blocks, params, tmp_path / "bare-other.npz")
+
+
+@needs_source
+def test_a_builtin_checkpoint_is_refused_by_a_cgns_run_even_when_the_zone_is_called_b0(tmp_path):
+    """同名的内置/CGNS 错配：zone 恰好也叫 ``b0`` 时清单的名字对得上，靠格式那一项拦住。"""
+    from opencfd_jax.src.cases import physical_params
+    mesh = tmp_path / "b0.cgns"
+    from Grid.make_cgns_fixture import build_multizone
+    build_multizone(mesh, [support.block("b0", 8, 7, 7, bcs=support.outer_bcs(
+        8, 7, 7, low=("Ilo", "BCOutflow"), high=("Ihi", "BCOutflow")))])
+    args = support.external_flow_args(mesh)
+    params = physical_params(args)
+    blocks = multiblock.build_blocks(multiblock.build_topology(mesh_cgns.read_cgns_zones(mesh)), args, None).blocks
+    grid = blocks[0].grid
+    meta = io.checkpoint_meta(args, params, DT, 1, DT, viscous=False, ni=grid.ni,
+                              mesh={"format": "builtin", "file": "", "zone": "",
+                                    "size": [grid.ni, grid.nj, grid.nk]})
+    path = tmp_path / "builtin.npz"
+    io.save_checkpoint(str(path), {"b0": io.primitive_field(blocks[0].cons0, grid, params)},
+                       meta, blocks={"blocks": [{"name": "b0",
+                                                 "size": [grid.ni, grid.nj, grid.nk]}]})
+    with pytest.raises(runtime_config.ConfigError, match="mesh format differs"):
+        io.restore_run(_restarting(args, restart=str(path)), blocks, params, single=False,
+                       mesh={"format": "cgns", "file": str(mesh)})
+
+
+def test_a_builtin_run_rejects_a_new_style_cgns_checkpoint(tmp_path):
+    """反过来：内置网格的运行拿到新式的一块 CGNS 检查点（身份只在清单里），``_meta`` 的格式对不上，
+    报配置错误。"""
+    state = init.prepare(_builtin("sod", tmp_path))
+    blocks, grid, params = multiblock.build_single(state).blocks, state.desc.grid, state.case["params"]
+    args = _builtin("sod", tmp_path, "--restart", str(tmp_path / "cgns.npz"))
+    io.save_checkpoint(args.restart, {"b0": io.primitive_field(state.cons0, grid, params)},
+                       io.checkpoint_meta(args, params, DT, 1, DT, viscous=False,
+                                          mesh={"format": "cgns", "file": "elsewhere.cgns"}),
+                       blocks={"blocks": [{"name": "b0", "size": [grid.ni, grid.nj, grid.nk]}]})
+    with pytest.raises(runtime_config.ConfigError, match="mesh format differs"):
+        io.restore_run(args, blocks, params, single=True, mesh=main._mesh_meta(args, grid))
 
 
 def test_multiblock_restart_refuses_to_overwrite_its_own_checkpoint(tmp_path):
