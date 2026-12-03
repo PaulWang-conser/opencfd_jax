@@ -50,7 +50,7 @@ from types import SimpleNamespace
 
 def build_special_boundary(case):
     """固定赋值：回调不读上一步留下的任何东西。"""
-    def bc_apply(q):
+    def bc_apply(q, info):
         return q.at[0, 4, 4, 4].set(2.0)
     return SimpleNamespace(name="fixed", bc_apply=bc_apply)
 '''
@@ -63,7 +63,7 @@ def build_special_boundary(case):
 
     sod 的出口保持鬼层原值。k、j 取内区的第一层：放在周期面的鬼层里会被周期拷贝冲掉。
     """
-    def bc_apply(q):
+    def bc_apply(q, info):
         history = q[0, 4, 4, -1]
         q = q.at[0, 4, 4, -1].set(history + 1.0)
         return q.at[0, 4, 4, -5].set(history + 2.0)

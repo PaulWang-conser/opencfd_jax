@@ -20,7 +20,7 @@
 
 槽道三点压力外推、平板两点压力外推及入口/顶部 Dirichlet 也在此实现；
 算例模块保留兼容入口，并通过 :class:`BoundaryExecution` 接入主循环。
-这样通用填充只有一份实现，特殊边界也只有一个明确的 case 侧入口。
+这样通用填充只有一份实现，特殊边界只有回调这一个入口。
 
 边界带（DIF_BOUND 面通量、粘性单侧导数）的设计与核对笔记已移到
 ``docs/boundary_scheme_notes.md``；本模块不承接那部分历史材料。
@@ -30,10 +30,9 @@
 - 新增**通用**边界：在 ``_GENERIC_AXIS_FILLERS`` 注册计算 i/j/k 三个填充函数，
   并把类型加入 ``GENERIC_KINDS``；六侧 ``FaceBoundary`` 会按面得到对应 kind。
   同一轴两侧可以不同 kind；轴级 ``bcs`` 只保留代表值，不再决定整轴填充。
-- 新增**case 特殊**边界：在 case 侧显式提供带 ``name``、``faces``、``apply``
-  的 ``special_boundary`` 对象，并把 ``apply`` 同时设为 ``bc_apply``；
-  ``mesh_data.from_case`` 和 ``validate_special_sides`` 在 JIT 前校验六侧、
-  回调与轴级 bcs 一致。``plate`` / ``channel`` 是同一入口的两个内置实现。
+- 库的边界函数和特殊边界脚本：都挂到 generic 执行器的 ``callback`` 上，在常规处理之后调用
+  （``multiblock.attach_boundaries``、``multiblock.attach_script_boundaries``，单块和多块
+  走同一段）。``plate`` / ``channel`` 的回调由算例自己给。
 """
 
 from collections.abc import Mapping as MappingABC
@@ -96,20 +95,22 @@ class MeshInfo:
 
     ni, nj, nk     内区的点数
     lap            鬼胞的层数
-    coords         {"x", "y", "z"}：内区各点的物理坐标，形状 (nk, nj, ni)
+    coords         {"x", "y", "z"}：内区各点的物理坐标，形状 (nk, nj, ni)；内置网格没有
+                   坐标，是 None
     faces          {面: 边条的类别}，面是 "i-"、"i+"、"j-"、"j+"、"k-"、"k+"；多块的接口
                    面记作 "interface"，它旁边的鬼胞由交换写，边界函数改了不生效
     inner          内区
     ghosts(side)   side 外面的 lap 层鬼胞
     edge(side)     紧挨着 side 的那一层内点
-    position       本块在等价整块里的窗口 ((k0,k1),(j0,j1),(i0,i1))，左闭右开；单块、或
-                   网格旁记没有记位置时是 None
+    position       本块在等价整块里的窗口 ((k0,k1),(j0,j1),(i0,i1))，左闭右开；单块是整块
+                   的窗口，多块的网格旁记没有记位置时是 None
     """
 
     def __init__(self, grid, coords, faces, position=None):
         self.ni, self.nj, self.nk = grid.ni, grid.nj, grid.nk
         self.lap = LAP
-        self.coords = {name: np.asarray(value) for name, value in zip("xyz", coords.values())}
+        self.coords = (None if coords is None else
+                       {name: np.asarray(value) for name, value in zip("xyz", coords.values())})
         self.faces = {face.side: face.kind for face in faces}
         self.inner = tuple(slice(LAP, LAP + n) for n in (self.nk, self.nj, self.ni))
         self.position = position
@@ -678,11 +679,12 @@ def fill_ev_faces(f, faces, grid):
 class BoundaryExecution:
     """JIT 前冻结的边界执行配置（描述、轴级 bcs 与 case 回调同源）。
 
-    mode: ``generic`` / ``channel`` / ``plate`` / ``custom``。
-    callback: case 提供的 ``bc_apply``；generic 必须为 None。
+    mode: ``generic`` / ``channel`` / ``plate``。
+    callback: ``prepare`` 的最后一步。``generic`` 上是库的边界函数或特殊边界脚本挂上来的
+    回调（只收 ``q`` 一个参数）；``channel`` / ``plate`` 是算例自己的 ``bc_apply``。没有
+    回调时是 ``None``。
     faces: 六侧只读描述，用于校验和文档化。
-    channel_bc / plate: 特殊边界的参数包或几何/剖面字典；custom 由 case
-    通过 ``special_boundary`` 对象提供 ``name``、``faces`` 和 ``bc_apply``。
+    channel_bc / plate: 特殊边界的参数包或几何/剖面字典。
     """
 
     mode: str
@@ -691,7 +693,6 @@ class BoundaryExecution:
     faces: Tuple[Any, ...] = ()
     channel_bc: Any = None
     plate: Any = None
-    mixed_outflow: Tuple[Any, ...] = ()
     grid: Any = None
     farfield: Any = None
     inflow: Any = None
@@ -722,13 +723,6 @@ class BoundaryExecution:
                            grid_extent(self.grid, 1), grid_extent(self.grid, 2),
                            farfield=self.farfield)
         return q if self.callback is None else self.callback(q)
-
-    def fill_mixed_outflow(self, q, axis=None):
-        """清零指定方向普通出口的粘性通量鬼层。"""
-        for face in self.mixed_outflow:
-            if axis is None or face.axis == axis:
-                q = _fill_ev_face(q, face, self.grid)
-        return q
 
 
 def _as_float(value, name):
@@ -784,43 +778,6 @@ def _require_callback(case, label):
             f"{label} needs a callable case['bc_apply'] callback; "
             f"got {callback!r}")
     return callback
-
-
-def validate_special_sides(faces, bcs):
-    """校验 case 特殊边界的六侧结构与方向限制，并返回原元组。
-
-    六侧 faces 是权威描述；轴级 ``bcs`` 只是低侧代表值（供旧调用方读取），
-    **不再**要求逐面 kind 与之一致——CGNS 的同轴异类正负面
-    （如 i- 出流、i+ 远场）是合法配置，曾在此被误拒（终审 P2）。
-    """
-    if len(faces) != 6 or tuple(f.side for f in faces) != SIX_SIDES:
-        raise ValueError(
-            f"special_boundary.faces must give the six sides in the order {SIX_SIDES}")
-    for axis, bc in enumerate(bcs):
-        axis_faces = [f for f in faces if f.axis == axis]
-        callback_faces = [f for f in axis_faces
-                          if f.executor in ("callback", "callback+halo")]
-        if callback_faces and bc not in (INFLOW, PLATE):
-            raise ValueError(
-                f"special_boundary axis={axis} has callback faces, the axis-level bcs must be "
-                f"INFLOW/PLATE (no-op placeholders), got {bc!r}")
-        if not callback_faces and bc not in (PERIODIC, OUTFLOW, NONREFLECTING,
-                                             FARFIELD, WALL, INFLOW):
-            # WALL 无回调面是合法组合（通用 WALL 的状态鬼层由 fill_faces 清零、
-            # Ev 侧另有规则；Poiseuille 派生六侧曾在此被误拒——2026-11-23 Astra 复审）。
-            # INFLOW 无回调面也是合法组合：CGNS 的普通入口按剖面写边界点和鬼胞
-            # （executor=halo，轴级代表值取低侧的 inflow），脚本回调在常规处理之后
-            # 调用，两者共存——2026-11-29 放开（第 4 轮审查必须改 5）
-            raise ValueError(
-                f"special_boundary axis={axis} has no callback faces, the axis-level bcs can only "
-                f"be "
-                f"PERIODIC/OUTFLOW/NONREFLECTING/FARFIELD/WALL/INFLOW, got {bc!r}")
-        if bc == WALL and axis != 1:
-            raise ValueError("special_boundary WALL only supports the computational j direction")
-    for face in faces:
-        if face.kind == WALL and face.axis != 1:
-            raise ValueError("special_boundary WALL only supports the computational j direction")
-    return faces
 
 
 def _check_faces(faces, kinds, executors, label):
@@ -896,10 +853,8 @@ def build_execution(case: MappingABC, desc=None) -> BoundaryExecution:
     callback = case.get("bc_apply")
     has_plate = case.get("plate") is not None
     has_channel = case.get("channel_bc") is not None
-    has_special = case.get("special_boundary") is not None
-    if sum(x is not None for x in (case.get("plate"), case.get("channel_bc"),
-                                   case.get("special_boundary"))) > 1:
-        raise ValueError("case carries more than one special boundary marker at the same time, the "
+    if has_plate and has_channel:
+        raise ValueError("case carries the plate and the channel markers at the same time, the "
                          "execution policy cannot be determined")
 
     if has_channel:
@@ -958,35 +913,11 @@ def build_execution(case: MappingABC, desc=None) -> BoundaryExecution:
                                  farfield=farfield, band=band, inflow=inflow,
                                  phys=phys)
 
-    if has_special:
-        callback = _require_callback(case, "special_boundary")
-        special = case["special_boundary"]
-        if not isinstance(getattr(special, "name", None), str):
-            raise ValueError("special_boundary needs a string name")
-        marker_faces = tuple(getattr(special, "faces", ()))
-        if not marker_faces:
-            # faces 可选：缺省继承按算例派生的六侧描述（2026-11-23 ⑥ 入口；
-            # 脚本只写 bc_apply 时不必抄六侧——给出时仍须逐侧一致）
-            marker_faces = tuple(faces.values())
-        validate_special_sides(marker_faces, bcs)
-        if marker_faces != tuple(faces.values()):
-            raise ValueError("special_boundary.faces does not match the constructed six-side "
-                             "description")
-        mixed_outflow = tuple(f for f in marker_faces if f.executor == "halo" and
-                              bcs[f.axis] in (INFLOW, PLATE)
-                              and f.kind in (OUTFLOW, NONREFLECTING))
-        needs_farfield = any(f.kind == FARFIELD for f in marker_faces)
-        farfield = _farfield_state(case) if needs_farfield else None
-        return BoundaryExecution("custom", bcs, callback, marker_faces,
-                                 mixed_outflow=mixed_outflow, grid=desc.grid,
-                                 farfield=farfield, band=band, inflow=inflow,
-                                 phys=phys)
-
     if callback is not None:
         raise ValueError(
-            "case provides bc_apply but has no channel_bc / plate special boundary marker; "
-            "an unknown special boundary must be chosen explicitly on the case side and its "
-            "six-side description completed")
+            "case provides bc_apply but has neither a channel_bc nor a plate marker; the built-in "
+            "cases carry their own callback, and any other callback is attached to the execution "
+            "(library boundary function or special boundary script), not set on the case")
     _check_generic_faces(faces.values())
     needs_farfield = any(f.kind == FARFIELD for f in faces.values())
     farfield = _farfield_state(case) if needs_farfield else None

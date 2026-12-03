@@ -12,7 +12,7 @@ import pytest
 
 from opencfd_jax.src.boundary import (FARFIELD, LAP, PERIODIC, WALL,
                                       BoundaryExecution, build_execution,
-                                      fill_ev_axis, fill_faces, fill_halos,
+                                      fill_ev_axis, fill_halos,
                                       zero_nonperiodic_ghosts)
 from opencfd_jax.src.cases import build_case
 from opencfd_jax.src.fields import Grid
@@ -143,7 +143,9 @@ def test_default_cgns_farfield_is_plus_x_free_stream(tmp_path):
                                np.asarray(expected), rtol=1e-14, atol=0.0)
 
 
-def test_prepare_runs_special_boundary_after_general_ghosts():
+def test_the_callback_runs_after_the_general_ghosts():
+    """回调在常规处理之后（库的边界函数和特殊边界脚本都挂在这个位置）：它执行时远场的边界点
+    已经赋值、鬼层已经清零；回调写的值留在最后。"""
     grid = Grid(4, 5, 6)
     faces = (
         FaceBoundary("i-", 0, PERIODIC, "halo", False),
@@ -159,7 +161,7 @@ def test_prepare_runs_special_boundary_after_general_ghosts():
         seen.append(float(np.asarray(q[0, 0, LAP + grid.nj, 0])))
         return q.at[..., LAP + grid.nj:, :].set(99.0)
 
-    execution = BoundaryExecution("custom", (PERIODIC, WALL, PERIODIC),
+    execution = BoundaryExecution("generic", (PERIODIC, WALL, PERIODIC),
                                   special, faces, grid=grid, farfield=FAR)
     q = execution.prepare(grid.alloc())
     assert seen == [0.0]              # 回调执行时远场鬼层是 0（边界点已单独赋值）
@@ -167,32 +169,6 @@ def test_prepare_runs_special_boundary_after_general_ghosts():
     ni, nj, nk = grid.ni, grid.nj, grid.nk
     assert jnp.all(q[:, LAP:LAP + nk, LAP + nj - 1, LAP:LAP + ni]
                    == FAR.reshape(5, 1, 1))
-
-
-def test_callback_face_gets_general_outflow_before_special():
-    """callback 面也按 kind 先清零普通鬼层，再由特殊回调覆盖。"""
-    grid = Grid(4, 5, 6)
-    faces = (
-        FaceBoundary("i-", 0, "outflow", "callback", False),
-        FaceBoundary("i+", 0, "outflow", "halo", False),
-        FaceBoundary("j-", 1, PERIODIC, "halo", False),
-        FaceBoundary("j+", 1, PERIODIC, "halo", False),
-        FaceBoundary("k-", 2, PERIODIC, "halo", False),
-        FaceBoundary("k+", 2, PERIODIC, "halo", False),
-    )
-    seen = []
-
-    def special(q):
-        seen.append(float(np.asarray(q[0, 0, 0, LAP - 1])))
-        return q.at[..., :LAP].set(88.0)
-
-    execution = BoundaryExecution("custom", ("outflow", PERIODIC, PERIODIC),
-                                  special, faces, grid=grid)
-    q = grid.alloc().at[:, :, :, LAP].set(7.0)
-    q = execution.prepare(q)
-    assert seen == [0.0]             # OUTFLOW 保留初始鬼层，随后由回调覆盖
-    assert jnp.all(q[..., LAP] == 7.0)
-    assert jnp.all(q[..., :LAP] == 88.0)
 
 
 def test_poiseuille_cgns_bcfarfield_builds_a_farfield_state(tmp_path):

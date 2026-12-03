@@ -142,8 +142,7 @@ def dif_bound_for_axis(dif_bound, axis, dif_axis_map=(0, 1, 2)):
 
 def viscous_fluxes(cons, grid, params, bcs, axes=(0,), dx=None, order=6, metrics=None,
                    dif_bound=None, zero_state_ghosts=False, dif_axis_map=(0, 1, 2),
-                   boundary_execution=None, farfield=None, faces=None,
-                   fill_state_halos=True):
+                   farfield=None, faces=None, fill_state_halos=True):
     """粘性通量 Ev，是 viscous_rhs 的前半段。cons 为含鬼胞尺寸但鬼胞未填的守恒量；
     内部先填鬼胞（``fill_state_halos=False`` 表示调用方已在 prepare 中准备好状态）。
 
@@ -293,12 +292,8 @@ def viscous_fluxes(cons, grid, params, bcs, axes=(0,), dx=None, order=6, metrics
     fluxes = []
     for axis in axes:
         Ev_stack = jnp.stack(ev_by_axis[axis])      # (4, z, y, x)
-        mixed_axis = (boundary_execution is not None and
-                      any(f.axis == axis for f in boundary_execution.mixed_outflow))
         if faces is not None:
             Ev_stack = fill_ev_faces(Ev_stack, faces, grid)
-        elif mixed_axis:
-            Ev_stack = boundary_execution.fill_mixed_outflow(Ev_stack, axis)
         else:
             Ev_stack = fill_ev_axis(Ev_stack, axis, bcs[axis], nxi_by_axis[axis],
                                     is_ev=True)
@@ -351,8 +346,7 @@ def viscous_divergence(fluxes, grid, axes=(0,), dx=None, order=6, metrics=None,
 
 def viscous_rhs(cons, grid, params, bcs, axes=(0,), dx=None, order=6, metrics=None,
                 dif_bound=None, zero_state_ghosts=False, dif_axis_map=(0, 1, 2),
-                boundary_execution=None, farfield=None, faces=None,
-                fill_state_halos=True):
+                farfield=None, faces=None, fill_state_halos=True):
     """粘性 RHS。cons 为含鬼胞尺寸但鬼胞未填的守恒量；内部先填鬼胞。
 
     dx: 按计算 i/j/k 排列的三元组（代码名为 dx/dy/dz）。返回与 cons 同 shape 的 du（鬼胞区为 0）。
@@ -378,7 +372,7 @@ def viscous_rhs(cons, grid, params, bcs, axes=(0,), dx=None, order=6, metrics=No
         viscous_fluxes(cons, grid, params, bcs, axes=axes, dx=dx, order=order,
                        metrics=metrics, dif_bound=dif_bound,
                        zero_state_ghosts=zero_state_ghosts, dif_axis_map=dif_axis_map,
-                       boundary_execution=boundary_execution, farfield=farfield,
+                       farfield=farfield,
                        faces=faces, fill_state_halos=fill_state_halos),
         grid, axes=axes, dx=dx, order=order, metrics=metrics, dif_bound=dif_bound,
         dif_axis_map=dif_axis_map, dtype=cons.dtype)

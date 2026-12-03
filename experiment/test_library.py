@@ -513,9 +513,10 @@ from types import SimpleNamespace
 
 
 def build_special_boundary(case):
-    """多块脚本：case["blocks"] 是 {块名: MeshInfo}；只改等价整块 i 起点 0 那块的
-    k- 周期鬼胞，值里带上块数（2），验证块清单真的给到了脚本。"""
+    """多块脚本：case["blocks"] 是 {"iblk0": 网格信息, "iblk1": 网格信息, …}（断言写在工厂里）；
+    只改等价整块 i 起点 0 那块的 k- 周期鬼胞，值里带上块数（2），验证块清单真的给到了脚本。"""
     count = len(case["blocks"])
+    assert sorted(case["blocks"]) == [f"iblk{index}" for index in range(count)], sorted(case["blocks"])
 
     def bc_apply(q, info):
         if info.position[2][0] == 0:
@@ -635,6 +636,15 @@ def test_a_script_and_a_boundary_function_do_the_same_thing(tmp_path, monkeypatc
     cfg["specificboundary"] = _with_script(tmp_path, SAME_RULE_SCRIPT, monkeypatch, "same_rule.py")
     via_script = oj.run(_load(tmp_path, cfg, "script"))
     assert _same_blocks(via_function, via_script)
+
+
+def test_declaring_faces_is_a_migration_error(tmp_path, monkeypatch):
+    """faces 退出了契约（面类型、执行器和差分带由网格和算例定）：还声明非空的 faces 就报错。"""
+    with_faces = SAME_RULE_SCRIPT.replace('name="same_rule",', 'name="same_rule", faces=(1,) * 6,')
+    cfg = _multiblock_config(tmp_path / "out")
+    cfg["specificboundary"] = _with_script(tmp_path, with_faces, monkeypatch, "faces.py")
+    with pytest.raises(SetupError, match="declares faces"):
+        oj.run(_load(tmp_path, cfg, "case"))
 
 
 def test_a_block_with_only_interfaces_never_calls_the_boundary_function():

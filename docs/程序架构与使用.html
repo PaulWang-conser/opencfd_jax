@@ -189,7 +189,7 @@ print(abs(touched - plain).max())              # 3.9e-05</code></pre>
 <tr><td><code>info.inner</code></td><td>内区的位置</td></tr>
 <tr><td><code>info.ghosts(面)</code></td><td>那个面外面四层鬼胞的位置</td></tr>
 <tr><td><code>info.edge(面)</code></td><td>紧挨着那个面的一层内点，也就是边界点</td></tr>
-<tr><td><code>info.position</code></td><td>多块：本块在等价整块里的窗口 <code>((k0,k1),(j0,j1),(i0,i1))</code>。单块、或旁记没记位置时是 <code>None</code></td></tr>
+<tr><td><code>info.position</code></td><td>本块在等价整块里的窗口 <code>((k0,k1),(j0,j1),(i0,i1))</code>：单块是整块的窗口；多块的旁记没记位置时是 <code>None</code></td></tr>
 </table>
 <p><code>inner</code>、<code>ghosts</code>、<code>edge</code> 给的都是三根空间轴上的切片，直接用在 <code>q</code> 上：<code>q[0, *info.ghosts("i-")]</code>。<code>coords</code> 没有鬼胞，用普通的下标取，比如远场那层边界点的 x 是 <code>info.coords["x"][:, info.nj - 1, :]</code>。</p>
 
@@ -428,9 +428,10 @@ whole = opencfd_jax.src.io.assemble(旁记, pieces)</code></pre>边界函数照�
 
 
 def build_special_boundary(case):
-    """把 i- 侧四层鬼胞里的密度固定成 2。"""
+    """case 是 {"blocks": {"iblk0": 网格信息, "iblk1": 网格信息, …}, "params": 物性}。"""
 
-    def bc_apply(q):
+    def bc_apply(q, info):
+        """q 是本块带鬼胞的守恒量，info 是本块的网格信息；把 i- 侧四层鬼胞里的密度固定成 2。"""
         return q.at[0, :, :, :4].set(2.0)
 
     return SimpleNamespace(name="demo", bc_apply=bc_apply)</code></pre>
@@ -438,19 +439,17 @@ def build_special_boundary(case):
 <p>三、其余照常运行。</p>
 <h3>约定</h3>
 <ul>
-  <li>入口固定是 <code>build_special_boundary(case)</code>。它返回一个对象，<code>name</code> 是字符串，<code>bc_apply</code> 是回调。</li>
-  <li>回调拿到的是带鬼胞的守恒量数组，返回同样形状的数组。里面只能做数组运算。</li>
+  <li>入口固定是 <code>build_special_boundary(case)</code>。<code>case</code> 是 <code>{"blocks": {"iblk0": 网格信息, "iblk1": 网格信息, …}, "params": 物性}</code>，块按顺序编号，网格信息和库的 <code>info</code> 是同一种。它返回一个带 <code>bc_apply</code> 的对象，<code>name</code> 可给可不给。</li>
+  <li>回调写成 <code>bc_apply(q, info)</code>，每个块、每个子步各调用一次，<code>q</code> 和 <code>info</code> 都是本块的。<code>q</code> 是带鬼胞的守恒量数组，返回同样形状的数组。里面只能做数组运算。单块和多块是同一份写法。</li>
+  <li>旧的单参写法 <code>bc_apply(q)</code> 拒绝：拿不到 <code>info</code> 就分不清块。返回对象里的 <code>faces</code> 已经退出契约（面类型、执行器和差分带由网格和算例决定），还声明非空的 <code>faces</code> 报迁移错。</li>
   <li>脚本和 <code>plate</code>、<code>channel</code> 算例互斥。配 CGNS 网格的 <code>external_flow</code> 能挂，单块多块都可以；内置的 <code>sod</code>、<code>tg</code> 照旧能挂。</li>
   <li>带脚本的运行能续算，但不保证和不中断的运行在阈值内一致，启动时会提示一句。</li>
   <li>脚本以求解器进程的权限运行。<code>src/special_boundaries/</code> 里只能放自己看过、信得过的脚本。</li>
 </ul>
-<h3>多块上怎么写</h3>
-<p>多块按块调用，写法多一个参数：</p>
+<h3>权限</h3>
 <ul>
-  <li><code>build_special_boundary(case)</code> 拿到的 <code>case</code> 里多一个 <code>"blocks"</code>，是 <code>{块名: 网格信息}</code>，网格信息和库的 <code>info</code> 是同一种；另有一个 <code>"params"</code>，是物性。</li>
-  <li>回调要写成 <code>bc_apply(q, info)</code>。每个块、每个子步各调用一次，<code>q</code> 和 <code>info</code> 都是本块的。</li>
-  <li>权限和库的边界函数相同：只许改本块物理面的窗口。单参的 <code>bc_apply(q)</code>、返回形状不对，在多块上都拒绝。</li>
-  <li>没有物理面的块不调回调。</li>
+  <li>多块上权限和库的边界函数相同：只许改本块物理面的窗口，窗口外的改动丢弃（单块的写权从 Step 3.5 的下一小步起也这样收）。</li>
+  <li>返回形状不对报错，消息里带块名。没有物理面的块不调回调。</li>
 </ul>
 </section>
 

@@ -81,7 +81,7 @@ def viscous_stage(state, prepared):
         dx=desc.dxs, order=multiblock.CD_ORDER[state.args.vis_order], metrics=desc.metrics,
         dif_bound=execution.band if execution.band is not None else desc.dif_bound,
         zero_state_ghosts=False, dif_axis_map=desc.dif_axis_map,
-        boundary_execution=execution, farfield=execution.farfield, faces=execution.faces,
+        farfield=execution.farfield, faces=execution.faces,
         fill_state_halos=False))
 
 

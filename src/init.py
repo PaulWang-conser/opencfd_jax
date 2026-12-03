@@ -8,7 +8,7 @@
 """
 
 import importlib.util
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -45,8 +45,8 @@ def load_script(args):
 
     文件名、后缀、目录逃逸、缺文件、缺入口都报 ``SetupError``，消息带出处：
     ``specificboundary（命令行 --specificboundary，JSON specificboundary）：原因``。
-    单块（:func:`attach_specificboundary`）和多块（``multiblock.attach_script_boundaries``）
-    共用；与哪些算例互斥由两边各自查。
+    挂载（单块的 :func:`attach_specificboundary`、多块的 ``multiblock.attach_script_boundaries``）
+    都从这儿取入口；与哪些算例互斥在挂载时查。
 
     信任边界：文件名校验不提供执行隔离——脚本由 ``exec_module`` 以求解器
     进程权限执行，**必须**由运行者信任并部署到 ``SPECIAL_BOUNDARY_DIR``；
@@ -111,19 +111,18 @@ def call_script(entry, case, args) -> object:
     return special
 
 
-def attach_specificboundary(args, case) -> None:
-    """按 ``args.specificboundary`` 加载特殊边界脚本并挂到 case（JIT 前）。
+def attach_specificboundary(args, state) -> InitState:
+    """按 ``args.specificboundary`` 把特殊边界脚本装到单块的执行器上（JIT 前）。
 
-    脚本契约（4.n）：入口 ``build_special_boundary(case)`` 返回带
-    ``name``/``bc_apply`` 的对象（``faces`` 可选，缺省继承已解析六侧）。
-    加载和入口调用在 :func:`load_script` / :func:`call_script`（多块共用）；与
-    plate、channel 互斥在这里查（external_flow 从 2026-11-28 起不再互斥，多块
-    和单块一致）。报错的消息带出处：
+    和多块走同一个 :func:`multiblock.attach_script_boundaries`：脚本的 ``bc_apply(q, info)``
+    每个子步在常规处理之后调用，``info`` 是这一块的网格信息（内置网格没有坐标，
+    ``info.coords`` 是 ``None``）。面类型、执行器和差分带由算例定，脚本只给边界状态。与
+    ``plate``、``channel`` 算例互斥在这里查。报错的消息带出处：
     ``specificboundary（命令行 --specificboundary，JSON specificboundary）：原因``。
     """
     name = getattr(args, "specificboundary", None)
     if not name:
-        return
+        return state
 
     def fail(text: str) -> None:
         from . import runtime_config          # main 引用本模块，用到时再导入
@@ -131,13 +130,13 @@ def attach_specificboundary(args, case) -> None:
             getattr(args, "config_sources", None), "specificboundary", text))
 
     case_name = str(getattr(args, "case", "") or "").strip().lower()
-    if (case.get("plate") is not None or case.get("channel_bc") is not None
+    if (state.case.get("plate") is not None or state.case.get("channel_bc") is not None
             or case_name in ("plate", "channel")):
         fail("mutually exclusive with the plate/channel special boundary"
              f" (case={getattr(args, 'case', None)!r})")
-    special = call_script(load_script(args), case, args)
-    case["special_boundary"] = special
-    case["bc_apply"] = special.bc_apply
+    from . import multiblock                  # 运行期导入：它挂脚本时用到本模块的加载
+    built = multiblock.attach_script_boundaries(multiblock.build_single(state), None, args)
+    return replace(state, execution=built.blocks[0].execution)
 
 
 def state_of(case, args) -> InitState:
@@ -154,8 +153,6 @@ def state_of(case, args) -> InitState:
 
 
 def prepare(args) -> InitState:
-    """设置精度，装配算例、网格描述、边界执行配置和初场。"""
+    """设置精度，装配算例、网格描述、边界执行配置和初场；有特殊边界脚本就装上。"""
     configure_precision(args)
-    case = build_case(args)
-    attach_specificboundary(args, case)
-    return state_of(case, args)
+    return attach_specificboundary(args, state_of(build_case(args), args))

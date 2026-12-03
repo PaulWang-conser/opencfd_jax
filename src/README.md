@@ -283,9 +283,10 @@ JSON 能给，命令行没有对应的选项；出口的开关另有命令行 `-
 
 
    def build_special_boundary(case):
-       """把 i- 侧四层鬼胞里的密度固定成 2。"""
+       """case 是 {"blocks": {"iblk0": 网格信息, "iblk1": 网格信息, …}, "params": 物性}。"""
 
-       def bc_apply(q):
+       def bc_apply(q, info):
+           """q 是本块带鬼胞的守恒量，info 是本块的网格信息；把 i- 侧四层鬼胞里的密度固定成 2。"""
            return q.at[0, :, :, :4].set(2.0)
 
        return SimpleNamespace(name="demo", bc_apply=bc_apply)
@@ -296,13 +297,19 @@ JSON 能给，命令行没有对应的选项；出口的开关另有命令行 `-
 
 3. 其余照常。用 `sod`、`tg` 时网格是程序内置的长方体，点数用 `--ni`、`--nj`、`--nk` 给。
 
-脚本的约定：
+脚本的约定（2026-12-03 起，V1.0 计划 Step 3.5；单块和多块是同一份）：
 
-- 入口固定是 `build_special_boundary(case)`。它返回一个对象，`name` 是字符串，`bc_apply` 是回调。
-- 回调拿到的是带鬼胞的守恒量数组，形状 `(5, nk+8, nj+8, ni+8)`，三根空间轴依次是 k、j、i。
-  它返回同样形状的数组。里面只能做数组的运算：不能读写文件，不能按数值分支。
+- 入口固定是 `build_special_boundary(case)`。`case` 是 `{"blocks": {"iblk0": 网格信息,
+  "iblk1": 网格信息, …}, "params": 物性}`：块按顺序编号，和库交出的流场一个编法；网格信息和 1.5
+  的 `info` 是同一种（内置网格没有坐标，`coords` 是 `None`；`position` 是整块的窗口）。它返回
+  一个带 `bc_apply` 的对象；`name` 可给可不给。
+- 回调写成 `bc_apply(q, info)`，每个块每个子步各调用一次，`q` 和 `info` 都是本块的。`q` 是带
+  鬼胞的守恒量数组，形状 `(5, nk+8, nj+8, ni+8)`，三根空间轴依次是 k、j、i；它返回同样形状的
+  数组。里面只能做数组的运算：不能读写文件，不能按数值分支。
 - 回调在每个 RK 子步的常规处理之后调用。常规处理各管一层（入口写边界点和鬼胞，壁面写壁面点，
   远场写最外面一层内点，出口和周期不写），回调只改它要改的地方。
+- 旧的单参写法 `bc_apply(q)` 拒绝：拿不到 `info` 就分不清块。返回对象的 `faces` 已经退出契约
+  （面类型、执行器和差分带由网格和算例决定），还声明非空的 `faces` 报迁移错。
 - 脚本的配置写错了（名字带路径、脚本不存在、缺入口函数）报一行：
   `init error: specificboundary (CLI --specificboundary, JSON specificboundary): 原因`。
 
@@ -313,14 +320,11 @@ JSON 能给，命令行没有对应的选项；出口的开关另有命令行 `-
 
 - 脚本和 `plate`、`channel` 算例互斥。配 CGNS 网格（`external_flow`）也能挂脚本，
   单块和多块都可以；要在单块 CGNS 网格上用函数式的写法，用 1.5 的边界函数。
-  内置网格的 `sod`、`tg` 照旧能挂；`poiseuille` 配 CGNS 网格也能挂上，但没有验收过。
-- 多块的脚本按块调用：`build_special_boundary(case)` 拿到的 `case` 里多一个
-  `"blocks"`（`{块名: 网格信息}`，和 1.5 的 `info` 同一种）和 `"params"`；
-  `bc_apply` 要写成 `bc_apply(q, info)`，每个块每个子步各调用一次，`q` 和 `info`
-  都是本块的。权限和 1.5 的边界函数相同：只许改本块物理面的窗口（面上边界点一层 +
-  外面的鬼胞），窗口外的改动丢弃，接口槽旁边的鬼胞永远不在窗口里。返回形状不对、
-  单参的 `bc_apply(q)` 在多块上都拒绝。没有物理面的块不调回调。脚本和 1.5 的边界函数
-  不能同时用（配置里有脚本时 `boundary=` 不收）。
+  内置网格的 `sod`、`tg` 照旧能挂。
+- 权限和 1.5 的边界函数相同：多块上只许改本块物理面的窗口（面上边界点一层 +
+  外面的鬼胞），窗口外的改动丢弃，接口槽旁边的鬼胞永远不在窗口里（单块的写权从
+  Step 3.5 的下一小步起也这样收）。返回形状不对报错，消息里带块名。没有物理面的块
+  不调回调。脚本和 1.5 的边界函数不能同时用（配置里有脚本时 `boundary=` 不收）。
 - 带脚本的运行能续算，但不保证和不中断的运行在阈值内一致，启动时会提示一句。
 - 脚本以求解器进程的权限运行。`src/special_boundaries/` 里只能放自己看过、信得过的脚本。
 
@@ -599,8 +603,8 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 调用一次，没有物理面的块不调用；
 `info` 按块给：`ni/nj/nk`、`coords`、`inner`、
 `ghosts`、`edge` 是本块的；`faces` 六面齐全，和邻居相接的面记作 `"interface"`；
-`position` 是本块在等价整块里的窗口（`((k0,k1),(j0,j1),(i0,i1))`，网格旁记没有记位置时
-是 `None`）。
+`position` 是本块在等价整块里的窗口（`((k0,k1),(j0,j1),(i0,i1))`；单块是整块的窗口，
+多块的网格旁记没有记位置时是 `None`）。
 
 权限是**本块物理面的读写窗口**：面上边界点一层 + 外面的鬼胞（块内周期面也算本块的
 物理面）。函数返回后，程序只把窗口里的改动合并进状态，窗口外的改动丢弃——改了等于
@@ -1086,7 +1090,7 @@ JSON（旁记），记着源网格、
 * 拒绝“有回调但无专属标记”“多个专属标记同时存在”“固定六侧与 bcs 矛盾”
   “通用 WALL 不在计算 j 方向”等组合，未知组合直接报错，不静默改成出流；
 * 返回 `BoundaryExecution(mode, bcs, callback, faces, inflow, band, ...)`，`mode` 为
-  `generic` / `channel` / `plate` / `custom`。
+  `generic` / `channel` / `plate`；库的边界函数和特殊边界脚本后来挂到 generic 的 `callback` 上。
 
 ### 7.2.1 三层分工：鬼层、边界点、特殊回调
 
@@ -1096,7 +1100,7 @@ JSON（旁记），记着源网格、
 | --- | --- | --- |
 | 1. 边界点 | `write_faces` | INFLOW 写边界点 + 四层鬼层（同一剖面）；WALL 写壁面点；FARFIELD 写最后一层内点；壁面和远场只写横向内区；OUTFLOW/PERIODIC 不赋值 |
 | 2. 鬼层 | `fill_faces` | 周期复制对侧内区；INFLOW 和出口保持已有值；壁面与远场清零 |
-| 3. 特殊回调 | 算例 `bc_apply` | 只在常规赋值之后改局部区域（加射流、改壁面点…），继承该面的 band，自己不设 band |
+| 3. 回调 | 库的边界函数、特殊边界脚本、算例自己的 `bc_apply` | 只在常规赋值之后改局部区域（加射流、改壁面点…），继承该面的 band，自己不设 band |
 
 三段顺序是 **写边界点 → 填鬼层 → 特殊回调**；回调最后写，避免其结果被常规填充重写。
 
@@ -1127,33 +1131,11 @@ JSON（旁记），记着源网格、
   走不到这两种。
 
 
-运行时用脚本文件挂接特殊边界的做法见 1.3 的“特殊边界脚本”。下面是直接在算例字典上
-挂接的写法，给改程序的人看：case 侧显式提供一个对象，并把它的 `apply` 设为
-`case["bc_apply"]`：
-
-```python
-from types import SimpleNamespace
-
-special = SimpleNamespace(
-    name="my-boundary",
-    faces=(FaceBoundary(...), ...),  # 必须是 i-/i+/j-/j+/k-/k+ 六侧
-    apply=my_apply,                  # 纯 JAX 可追踪函数
-)
-case["special_boundary"] = special
-case["bc_apply"] = special.apply
-```
-
-约束：回调面所在轴的轴级 `bcs` 必须是 `INFLOW`/`PLATE`（no-op 占位）；同轴另一侧
-可设为 `OUTFLOW` halo。常规层只写该面 kind 允许的东西（INFLOW 写边界点+鬼层，壁面写
-壁面点，远场写最后一层内点，出口/周期不赋值），鬼层按 kind 填：周期复制、入口保持、
-出口保持、壁面与远场清零；特殊回调在之后覆盖它接管的局部区域
-（例如在远场首层加激波）。鬼层由 `fill_faces` 处理，回调不需要也不应该自己清；
-粘性 Ev 鬼层按面填充（周期复制，入口、出口、壁面和远场清零）；非周期鬼层清零对应当前原版参考初始化口径。
-没有回调的轴只能是 `PERIODIC`/`OUTFLOW`/`WALL`/`FARFIELD`，其 halo 面的
-`kind` 必须等于轴级 `bcs`；`WALL` 仍只允许计算 j 方向。`special_boundary` 不能与
-`plate`/`channel_bc` 同时出现。当前这是**显式导入**入口，不做动态注册；回调只允许
-数组运算，不得把 I/O 放进 JIT。槽道三点压力外推和平板两点外推在 `boundary.py` 中
-分别保留原有公式。
+特殊边界只有回调这一个入口。运行时用脚本文件挂接见 1.3 的“特殊边界脚本”；走库时把函数交给
+`run` / `steps`（1.5 节）。两者都由 `multiblock.attach_boundaries` / `attach_script_boundaries`
+挂到 generic 执行器的 `callback` 上，单块和多块是同一段；`channel` / `plate` 的回调由算例字典的
+`bc_apply` 给。回调只允许数组运算，不得把 I/O 放进 JIT。槽道三点压力外推和平板两点外推在
+`boundary.py` 中分别保留原有公式。
 
 ***
 

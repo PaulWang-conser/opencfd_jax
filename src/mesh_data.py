@@ -25,7 +25,7 @@ from .axes import (AXIS_NAMES, DIMENSION_NAMES, SIDES, grid_extent,
                    normalize_side, side_axis)
 from .fields import (INFLOW, LAP, NONREFLECTING, OUTFLOW, PERIODIC, PLATE, WALL,
                      Grid)
-from .boundary import dif_band, validate_special_sides
+from .boundary import dif_band
 from .mesh import METRIC_KEYS
 
 # 描述的边界种类；farfield 既用于通用轴级边界，也用于平板顶面回调。
@@ -342,32 +342,9 @@ def from_case(case: Mapping) -> BlockMesh:
 
     plate_marker = case.get("plate")
     channel_marker = case.get("channel_bc")
-    special_marker = case.get("special_boundary")
-    if sum(x is not None for x in (plate_marker, channel_marker, special_marker)) > 1:
-        raise ValueError("case can select only one kind of special boundary: plate / channel_bc / "
-                         "special_boundary")
-    if special_marker is not None:
-        if not callable(case.get("bc_apply")):
-            raise ValueError(
-                "special_boundary needs a callable case['bc_apply'] callback; "
-                f"got {case.get('bc_apply')!r}")
-        if not isinstance(getattr(special_marker, "name", None), str):
-            raise ValueError("special_boundary needs a string name")
-        raw_faces = tuple(getattr(special_marker, "faces", ()))
-        if not raw_faces:
-            # faces 可选：优先继承已解析的 case["faces"]（CGNS 路径的六侧
-            # 带异类正负面/壁温/逐侧带标志，_generic_faces 会丢——Astra 复审），
-            # 无则按 bcs 派生
-            faces = tuple(case["faces"]) if case.get("faces") else _generic_faces(
-                bcs, dif_bound, dif_axis_map)
-        else:
-            if len(raw_faces) != 6 or tuple(f.side for f in raw_faces) != SIDES:
-                raise ValueError(
-                    f"special_boundary.faces must give the six sides in the order {SIDES}")
-            if not all(isinstance(f, FaceBoundary) for f in raw_faces):
-                raise ValueError("special_boundary.faces must be FaceBoundary instances")
-            faces = validate_special_sides(raw_faces, bcs)
-    elif plate_marker is not None:
+    if plate_marker is not None and channel_marker is not None:
+        raise ValueError("case can select only one kind of special boundary: plate / channel_bc")
+    if plate_marker is not None:
         if not callable(case.get("bc_apply")):
             raise ValueError(
                 "plate special boundary needs a callable case['bc_apply'] callback; "

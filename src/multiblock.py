@@ -1051,9 +1051,23 @@ def _window_kji(window):
     return ((k0, k1), (j0, j1), (i0, i1))
 
 
+def single_info(grid, coords, faces) -> MeshInfo:
+    """给单块造 ``MeshInfo``：六侧的边条、内区坐标（内置网格没有坐标，``coords`` 是 ``None``）、
+    整块的窗口。库交出去的 ``case.info``（:func:`runner.prepare`）和挂回调用的
+    （``_block_info``）是同一个。"""
+    return MeshInfo(grid, coords, tuple(faces),
+                    position=_window_kji(((0, 0, 0), (grid.ni, grid.nj, grid.nk))))
+
+
 def _block_info(topology, block) -> MeshInfo:
     """按块构造 ``MeshInfo``：六面的边条（接口面记 ``interface``）、内区坐标、等价整块
-    窗口。库的边界函数（:func:`attach_boundaries`）和特殊边界脚本共用。"""
+    窗口。库的边界函数（:func:`attach_boundaries`）和特殊边界脚本共用。
+
+    ``topology`` 给出时是多块：边条取自拓扑，窗口取自旁记（没记位置时是 ``None``），坐标取
+    含鬼胞的 ``block.coords`` 的内区。``topology`` 是 ``None`` 时是单块（一块、没有接口）：
+    边条取自块自己的 ``faces``，坐标本来就是内区的，窗口是整块（:func:`single_info`）。"""
+    if topology is None:
+        return single_info(block.grid, block.coords, block.faces)
     faces = tuple(SimpleNamespace(side=side, kind=kind)
                   for side, kind in _face_kinds(topology, block.name).items())
     inner = tuple(slice(LAP, LAP + n)
@@ -1069,13 +1083,15 @@ def _rights(topology, block, info):
     的高侧那块（切口是它的 "-" 接口面，它在等价整块里靠后）多裁一层：切口层不在
     窗口里。切口层上每个点两块各存一份，归低侧那块管（统一写入者，jisen 2026-11-29
     定）；高侧那份由程序按 :func:`build_sync_tables` 的表同步过来，回调在高侧改切口
-    层等于没改。
+    层等于没改。``topology`` 是 ``None``（单块，没有切口）时只有前两层。
     """
     shape = tuple(n + 2 * LAP for n in (block.grid.nk, block.grid.nj, block.grid.ni))
     mask = np.zeros(shape, dtype=bool)
     for face in block.faces:
         mask[info.edge(face.side)] = True
         mask[info.ghosts(face.side)] = True
+    if topology is None:
+        return mask
     for side in SIDES:
         face = topology.faces[(block.name, side)]
         if (face.kind == INTERFACE and side.endswith("-")
@@ -1094,52 +1110,80 @@ def _merge(q_new, q_old, mask):
 
 
 def _attach(built: BlockSet, topology: Topology, callbacks) -> BlockSet:
-    """把逐块的回调装进各自的执行器，配上普通切口层的同步表。
+    """把逐块的回调装进各自的执行器，配上普通切口层的同步表（``topology`` 是 ``None`` 的
+    单块没有切口，也就没有同步表）。
 
     缓存换成空的：挂了回调的块集是另一套块，不能和原来的共用编好的求解函数（编译
     缓存按参考尺度和格式等取键，不看回调）。
     """
     blocks = tuple(replace(block, execution=replace(block.execution, callback=callback))
                    for block, callback in zip(built.blocks, callbacks))
-    return replace(built, blocks=blocks, sync_tables=build_sync_tables(topology, blocks), kernels={})
+    return replace(built, blocks=blocks,
+                   sync_tables=() if topology is None else build_sync_tables(topology, blocks),
+                   kernels={})
 
 
-def attach_boundaries(built: BlockSet, topology: Topology, boundary) -> BlockSet:
+def _windowed(function, mask):
+    """给回调套上窗口：只有 ``mask`` 里的改动生效（:func:`_merge`）。``mask`` 是 ``None`` 就不套：
+    单块的写权这一步还没收（V1.0 计划 Step 3.5 ②b 起单块也裁）。"""
+    if mask is None:
+        return function
+    return lambda q: _merge(function(q), q, mask)
+
+
+def _rights_of(topology, block, info):
+    """这一块的写权掩码；单块（``topology`` 是 ``None``）这一步不裁，给 ``None``。"""
+    return None if topology is None else _rights(topology, block, info)
+
+
+def attach_boundaries(built: BlockSet, topology, boundary) -> BlockSet:
     """把库的边界函数装进每块：每块一次 ``boundary(q, info)``，返回后只保留物理面窗口
     里的改动。
 
     窗口见 :func:`_rights`。``info`` 是按块构造的 :class:`boundary.MeshInfo`（六面的
     边条里接口面记 ``interface``，``position`` 是等价整块里的窗口）。要在
-    ``compile_blocks`` 之前调用：执行器带着回调编译进求解函数。
+    ``compile_blocks`` 之前调用：执行器带着回调编译进求解函数。``topology`` 给出时是
+    多块；``None`` 是单块（:func:`build_single` 装出来的一块、没有接口），单块的 ``info``
+    是整块的窗口。单块和多块走的是这一段。
     """
     callbacks = []
     for block in built.blocks:
         info = _block_info(topology, block)
-        mask = _rights(topology, block, info)
-        callbacks.append(lambda q, _info=info, _mask=mask: _merge(boundary(q, _info), q, _mask))
+        callbacks.append(_windowed(lambda q, _info=info: boundary(q, _info),
+                                   _rights_of(topology, block, info)))
     return _attach(built, topology, callbacks)
 
 
-def attach_script_boundaries(built: BlockSet, topology: Topology, args) -> BlockSet:
-    """把配置的特殊边界脚本装进每块（MO4）：``build_special_boundary(case)`` 拿到
-    ``case["blocks"]``（{块名: MeshInfo}，另有 ``params``），返回对象的 ``bc_apply(q, info)``
-    每块每子步调用一次，返回后只保留物理面窗口里的改动——权限和库的边界函数相同。
+def attach_script_boundaries(built: BlockSet, topology, args) -> BlockSet:
+    """把配置的特殊边界脚本装进每块：``build_special_boundary(case)`` 拿到
+    ``{"blocks": {"iblk0": 网格信息, "iblk1": 网格信息, …}, "params": 物性}``——块按顺序编号，
+    和库交出的流场一个编法（jisen 2026-12-03 定）；返回对象的 ``bc_apply(q, info)`` 每块每
+    子步调用一次，权限和库的边界函数相同。``name`` 可给可不给；还声明了非空的 ``faces`` 就报
+    迁移错——面类型、执行器和差分带由网格和算例决定，脚本只给边界状态。
 
-    ``bc_apply`` 要能以两个位置参数调用：``bc_apply(q)``（单参）在多块上拒绝，拿不到
-    ``info`` 就分不清块。没有物理面的块 ``faces`` 为空，``solve_step`` 不调它的
-    ``prepare``，回调自然一次也不跑。加载、文件名校验、错误包装沿用单块的
-    ``init.load_script`` / ``init.call_script``。要在 ``compile_blocks`` 之前调用。
+    ``bc_apply`` 要能以两个位置参数调用：单参的 ``bc_apply(q)``（Step 3.5 以前的写法）拒绝，
+    拿不到 ``info`` 就分不清块。没有物理面的块 ``faces`` 为空，``solve_step`` 不调它的
+    ``prepare``，回调自然一次也不跑。加载、文件名校验、错误包装是 ``init.load_script`` /
+    ``init.call_script``。要在 ``compile_blocks`` 之前调用。``topology`` 是 ``None`` 时是单块
+    （:func:`init.attach_specificboundary` 从这儿走），写权和库的边界函数一样。
     """
     from .init import call_script, load_script       # 运行期导入：init 不依赖本模块
-    params = physical_params(args)
-    blocks_info = {block.name: _block_info(topology, block) for block in built.blocks}
-    special = call_script(load_script(args), {"blocks": blocks_info, "params": params}, args)
+    name = getattr(args, "specificboundary", None)
+    infos = [_block_info(topology, block) for block in built.blocks]
+    special = call_script(load_script(args),
+                          {"blocks": {f"iblk{index}": info for index, info in enumerate(infos)},
+                           "params": physical_params(args)}, args)
     apply_one = special.bc_apply
+    if getattr(special, "faces", ()):
+        raise SetupError(runtime_config.blame(
+            getattr(args, "config_sources", None), "specificboundary",
+            f"the special boundary script {name} still declares faces; faces have left the script "
+            "contract, the mesh and the case decide the six sides: remove faces from what "
+            "build_special_boundary returns"))
     needs_info = SetupError(
-        "a multi-block special boundary script must define bc_apply(q, info): q is the "
-        "conserved variables of this block, info is the mesh information of this block (without "
-        "info the blocks cannot be told apart); the single-argument form only works on a single "
-        "block")
+        "a special boundary script must define bc_apply(q, info): q is the conserved variables of "
+        "this block, info is the mesh information of this block (the single-argument form "
+        "bc_apply(q) is no longer accepted)")
     try:
         signature = inspect.signature(apply_one)
     except (TypeError, ValueError):
@@ -1149,21 +1193,21 @@ def attach_script_boundaries(built: BlockSet, topology: Topology, args) -> Block
             signature.bind(None, None)            # 能以两个位置参数调用
         except TypeError:
             raise needs_info from None
-    name = getattr(args, "specificboundary", None)
-    callbacks = []
-    for block in built.blocks:
-        info = blocks_info[block.name]
-        mask = _rights(topology, block, info)
 
-        def callback(q, _info=info, _mask=mask, _apply=apply_one, _block=block.name):
-            out = _apply(q, _info)
+    def checked(block, info):
+        """调脚本的 ``bc_apply``；返回的形状不对就带着块名报错。"""
+        def call(q):
+            out = apply_one(q, info)
             if getattr(out, "shape", None) != q.shape:
                 raise SetupError(
-                    f"bc_apply of special boundary script {name} on block {_block} did not "
+                    f"bc_apply of special boundary script {name} on block {block.name} did not "
                     f"return an array of the same shape {q.shape} as q, got "
                     f"{getattr(out, 'shape', out)!r}")
-            return _merge(out, q, _mask)
-        callbacks.append(callback)
+            return out
+        return call
+
+    callbacks = [_windowed(checked(block, info), _rights_of(topology, block, info))
+                 for block, info in zip(built.blocks, infos)]
     return _attach(built, topology, callbacks)
 
 
@@ -1266,14 +1310,13 @@ class BlockKernels:
     ``vis_order`` 不是 ``None`` 时粘性打开，每块多两个函数，阶数是 ``vis_order``
     （CD6 是 6，CD8 是 8）。``flux`` 由状态算粘性通量 ``Ev``，直接调 :func:`viscous_fluxes`：
     ``cons``、``grid``、``bcs``、``axes``、``dx``、``metrics``、``dif_bound``、``dif_axis_map``、
-    ``farfield``、``faces``、``zero_state_ghosts``、``fill_state_halos`` 与上表相同，另有三项：
+    ``farfield``、``faces``、``zero_state_ghosts``、``fill_state_halos`` 与上表相同，另有两项：
 
     ====================  ==========================================================
     实参                  取自
     ====================  ==========================================================
     params                block.execution.phys
     order                 ``vis_order``
-    boundary_execution    block.execution
     ====================  ==========================================================
 
     ``divergence`` 对交换过的 ``Ev`` 求导，直接调 :func:`viscous_divergence`：
@@ -1320,7 +1363,7 @@ def flux_kernel(block, order):
         q, block.grid, execution.phys, bcs=execution.bcs, axes=block.axes,
         dx=block.dxs, order=order, metrics=block.metrics,
         dif_bound=execution.band, zero_state_ghosts=False,
-        dif_axis_map=block.dif_axis_map, boundary_execution=execution,
+        dif_axis_map=block.dif_axis_map,
         farfield=execution.farfield, faces=block.faces, fill_state_halos=False))
 
 

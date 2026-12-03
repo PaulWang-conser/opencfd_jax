@@ -26,7 +26,6 @@ import numpy as np
 from . import config, init, io, mesh_cgns, multiblock, runtime_config
 from .advance import StartedRun
 from .advance import run as advance
-from .boundary import MeshInfo
 from .cases import physical_params
 from .errors import RuntimeExecutionError, SetupError
 from .solver import cfl_report, convective_cfl, flux_scales_for, largest_cfl
@@ -88,7 +87,8 @@ def prepare(args, selection) -> Case:
         return Case(args=args, state=None, info=None, setup=selection)
     state = prepare_state(args)
     desc = state.desc
-    info = MeshInfo(desc.grid, desc.coords, desc.faces) if desc.coords is not None else None
+    info = (multiblock.single_info(desc.grid, desc.coords, desc.faces)
+            if desc.coords is not None else None)
     return Case(args=args, state=state, info=info)
 
 
@@ -135,7 +135,8 @@ def _warn_forced_viscous(args, case, effective_viscous):
 # ---- 库的边界函数、源项 ----
 
 def _with_boundary(case, boundary):
-    """把库的边界函数装进边界执行器（常规的边界处理之后调用），返回带着它的算例状态。"""
+    """把库的边界函数装进边界执行器（常规的边界处理之后调用），返回带着它的算例状态。
+    和多块走同一个 ``multiblock.attach_boundaries``（``topology`` 是 ``None`` 就是单块）。"""
     if boundary is None:
         return case.state
     if not callable(boundary):
@@ -144,8 +145,8 @@ def _with_boundary(case, boundary):
         raise SetupError("the special boundary script in the config and the library boundary "
                          "function cannot be used together: remove specificboundary, "
                          "or do not pass boundary")
-    execution = replace(case.state.execution, callback=lambda q: boundary(q, case.info))
-    return replace(case.state, execution=execution)
+    built = multiblock.attach_boundaries(multiblock.build_single(case.state), None, boundary)
+    return replace(case.state, execution=built.blocks[0].execution)
 
 
 def _single_state(case, boundary, source):

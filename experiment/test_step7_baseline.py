@@ -126,10 +126,10 @@ def cases() -> dict:
                     axes=desc.axes, dx=desc.dxs, metrics=desc.metrics,
                     dif_axis_map=desc.dif_axis_map)
         out[f"{name}_faces_cd8"] = (item.prepared, dict(
-            base, order=8, dif_bound=execution.band, boundary_execution=execution,
+            base, order=8, dif_bound=execution.band,
             farfield=execution.farfield, faces=execution.faces, fill_state_halos=False))
         out[f"{name}_faces_fill_cd6"] = (item.start, dict(
-            base, order=6, dif_bound=execution.band, boundary_execution=execution,
+            base, order=6, dif_bound=execution.band,
             farfield=execution.farfield, faces=execution.faces, fill_state_halos=True))
         out[f"{name}_compare_cd8"] = (item.prepared, dict(
             base, order=8, farfield=execution.farfield, faces=execution.faces,
@@ -143,7 +143,7 @@ def cases() -> dict:
                 dif_axis_map=desc.dif_axis_map)
     out["small_faces_axes01_cd8"] = (small.prepared, dict(
         base, order=8, axes=(0, 1), dif_bound=execution.band,
-        boundary_execution=execution, farfield=execution.farfield, faces=execution.faces,
+        farfield=execution.farfield, faces=execution.faces,
         fill_state_halos=False))
     out["small_bcs_zero_ghosts_cd8"] = (small.start, dict(
         base, order=8, fill_state_halos=True, zero_state_ghosts=True))

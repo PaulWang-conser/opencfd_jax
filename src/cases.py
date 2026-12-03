@@ -226,7 +226,6 @@ class CaseSpec(MutableMapping):
     farfield: Any = None
     plate: Any = None                        # builtin plate 的私有参数包
     channel_bc: Any = None                   # channel 兼容边界（内部库）
-    special_boundary: Any = None             # specificboundary 挂载点
     needs_viscous: bool = False              # 算例声明强制粘性（main 统一判定）
     viscous_convention_note: str = ""       # 粘性口径告警（算例自带说明）
     scheme_invis: Any = None
