@@ -9,14 +9,13 @@
 ```
 命令行参数
    ↓
-cases.py：建立网格、物性、初值、边界和源项
+runner.py：选网格（单块还是多块）、建算例（cases.py）、装配、启动信息、续算、预热
    ↓
 multiblock.py：右端项 L(Q) = 无粘项 + 粘性项 + 源项，单块和多块共用一套
    ↓
 advance.py + solver.py：显式固定 dt + SSP-RK3 时间推进
    ↓
-   ↓
-io.py：只保存物理内区的守恒量 NPZ
+io.py：只保存物理内区的原始变量 NPZ
 ```
 
 
@@ -53,11 +52,14 @@ output/sod-istep-00000100.npz
 （单块只有 `b0`，多块是 `b0`、`b1`……），形状 `(5, nk, nj, ni)`：第一根轴依次是原始变量
 ρ、u、v、w、T，空间轴按 `(k, j, i)` 排，i 最快；只有内区，各块用自己的形状。另有
 `_meta`，记时间、步号、步长、算例、格式、物性，以及粘性开关、粘性导数的阶数、精度和
-网格（格式、文件、zone 的名字和尺寸）。多块再带一份块清单 `_blocks`：等价单块的全局
-顶点数，每块的 zone 名和尺寸；网格旁边有旁记并且与网格对得上时，还记各块的起止下标。
+网格（格式、文件、zone 的名字和尺寸）。另带一份块清单 `_blocks`：多块记等价单块的全局
+顶点数、每块的 zone 名和尺寸，网格旁边有旁记并且与网格对得上时，还记各块的起止下标
+（多块的 `_meta.mesh` 只有格式和文件，块名、尺寸都在 `_blocks` 里）；单块只有一项，记
+zone 名（内置网格记 `b0`）和尺寸。
 
 读回用 `io.load_checkpoint(path)`，把各块的数组拼回等价单块的内区用 `io.assemble`。
-这一步之前写的单块检查点（键是 `cons_0` 到 `cons_4`，值是守恒量）读得出来，也能续算。
+更早的单块检查点（键是 `cons_0` 到 `cons_4`，值是守恒量）和没有块清单的单块检查点
+都读得出来，也能续算。
 
 续算用 `--restart 检查点`，JSON 里是 `time.restart`。步号和时间从检查点接着算，保存和
 显示按累计的步号触发；其余配置以这一次为准。启动时只核对网格（算例名，每个 zone 的
@@ -680,21 +682,22 @@ heated = oj.run(case, source=profile_source(profile))   # 中心点的 ρE 比�
 
 ## 3. 完整计算流程：每一步在哪个文件
 
-主入口是 `main.py` 的 `main()`，初始化集中在 `init.py` 的 `prepare()`，推进循环在 `advance.py` 的 `run()`（单块和多块共用），诊断和存盘各自由 `main.py`、`multiblock.py` 的 `advance()` 给。实际执行顺序如下。
+主入口是 `main.py` 的 `main()`。选网格、建算例、启动集中在 `runner.py`（`select_mesh`、`prepare`、`start`；单块的初始化是 `init.py` 的 `prepare()`），推进循环在 `advance.py` 的 `run()`，诊断和存盘都在这个循环里。单块和多块走的是同这三个函数，命令行和库（`oj.load`、`oj.run`、`oj.steps`）也是。实际执行顺序如下。
 
 
 
 | 步骤 | 做什么             | 文件和关键函数                            | 处理方式                                            |
 | -- | --------------- | ---------------------------------- | ----------------------------------------------- |
-| 1  | 读取命令行并设置精度      | `main.py::main`、`init.py::prepare`、`config.py` | 默认开启 JAX x64；`--fp32` 时关闭；精度在数组创建前设置 |
-| 2  | 装配算例            | `init.py::prepare`、`cases.py::build_case` | 创建 `Grid`、`PhysParams`、初始守恒量、边界类型、求解方向、步长和源项    |
-| 3  | 读取外部网格（仅 CGNS 需要时） | `mesh_cgns.py` | `poiseuille` 读 CGNS/HDF5，补鬼胞坐标并算曲线度量；旧 `.in`/场/OCFD 网格入口已删除 |
-| 4  | 装配求解函数            | `main.py::single_kernels` → `multiblock.py::build_single`、`compile_blocks` | 单块装成“一块、没有接口”的块集，和多块用同一套 jit 函数：物理准备、无粘、粘性的两段、源项 |
-| 5  | 确定时间步长          | `advance.py::run`                    | 只接受显式固定 `dt`；不再有 CFL 自适应或 `compute_dt` |
-| 6  | 执行一个 SSP-RK3 整步 | `multiblock.py::solve_step`（单块经 `main.py::single_stepper` 整个编成一个 jit）       | 三个阶段各做准备、算右端项、组合状态；整步末尾再做一次准备，交给下一步 |
-| 8  | 打印诊断            | `ana.py::diagnostic_line`          | 输出时间、步数、耗时、内区平均 `rho*E` 和全场 NaN 标志              |
-| 9  | 保存结果            | `io.py::save_checkpoint`          | 每块一个数组的原始变量 ρ、u、v、w、T（只有内区）加 `_meta`（时间、步号、步长、算例、格式、物性、粘性开关、阶数、精度、网格）写入 NPZ |
-| 10 | 重复推进            | `advance.py::run`                     | 回到步骤 5，直到达到终止时间                                      |
+| 1  | 读取命令行，核对输入文件，建输出目录 | `main.py::main`、`runtime_config.py` | 配置错误、初始化错误各只往 stderr 写一行，退出码 2 |
+| 2  | 判断走单块还是多块        | `runner.py::select_mesh`（`multiblock.py::enter`） | 给了 CGNS 网格、没有给 `--cgns-zone`、文件里不止一个 zone 就走多块：先做放行校验（读坐标以前），再读入全部 zone 的坐标和边条，然后做拓扑校验 |
+| 3  | 建算例            | `runner.py::prepare` → `init.py::prepare`、`cases.py::build_case`、`mesh_cgns.py` | 先设精度（默认 JAX x64，`--fp32` 时关闭；在建任何数组以前），再创建 `Grid`、`PhysParams`、初始守恒量、边界类型、求解方向、步长和源项。CGNS 网格在这里读（`poiseuille`、`external_flow`）：补鬼胞坐标、算曲线度量；旧 `.in`/场/OCFD 网格入口已删除。多块这时只带着校验过的拓扑 |
+| 4  | 装配求解函数，打印启动信息  | `runner.py::start`。单块：`runner.py::single_kernels` → `multiblock.py::build_single`、`compile_blocks`，整步编成一个 jit；多块：先设精度，`multiblock.py::build_blocks`、挂回调、`compile_blocks` | 单块装成“一块、没有接口”的块集，和多块用同一套 jit 函数：物理准备、无粘、粘性的两段、源项。编译粒度不同：单块整步一个 jit，多块逐块逐段 |
+| 5  | 续算、报告 CFL、预热   | `runner.py::start`、`io.py::restore_run` | 给了 `--restart` 就读检查点、核对网格，把各块的内区换成检查点的场；CFL 按起点算，只报告，不改步长；预热是从实际起点空走一整步，结果丢掉，编译都在这一步完成 |
+| 6  | 确定时间步长          | `advance.py::run`                    | 只接受显式固定 `dt`；不再有 CFL 自适应或 `compute_dt` |
+| 7  | 执行一个 SSP-RK3 整步 | `multiblock.py::solve_step`（单块经 `runner.py::single_stepper` 整个编成一个 jit）       | 三个阶段各做准备、算右端项、组合状态；整步末尾再做一次准备，交给下一步 |
+| 8  | 打印诊断            | `ana.py::diagnostic_line`          | 输出时间、步数、耗时、内区平均 `rho*E` 和全场 NaN 标志。单块每个显示步一行；多块每块一行，同一步各块共用一个耗时              |
+| 9  | 保存结果            | `io.py::save_checkpoint`          | 每块一个数组的原始变量 ρ、u、v、w、T（只有内区）加 `_meta`（时间、步号、步长、算例、格式、物性、粘性开关、阶数、精度、网格）和块清单 `_blocks` 写入 NPZ |
+| 10 | 重复推进            | `advance.py::run`                     | 回到第 6 步，直到达到终止时间                                      |
 
 报错分三种。
 
@@ -718,10 +721,10 @@ heated = oj.run(case, source=profile_source(profile))   # 中心点的 ρE 比�
 进入计算以后的错误是 `errors.RuntimeExecutionError`，保留 traceback 和原始异常链，
 消息的开头是阶段：`runtime error (building RHS)`、`(RHS warm-up)`、`(time stepping)`、
 `(saving checkpoint)`，
-后面跟 `case/step/t/dt/grid` 和原始异常；存盘的那一条多一项输出路径。单块和多块都在进循环
-以前先用起点状态空跑一整步，编译都在这一步完成，算 RHS 预热。
+后面跟 `case/step/t/dt/grid` 和原始异常；存盘的那一条多一项输出路径。单块和多块都在续算、
+报告 CFL 以后，从实际起点空走一整步，结果丢掉：编译都在这一步完成，算 RHS 预热。
 
-下面展开最耗计算量的第 5～7 步。
+下面展开最耗计算量的第 6～7 步。
 
 
 
@@ -756,7 +759,7 @@ Q(n+1) = 1/3 Qn + 2/3 [Q** + dt L(Q**)]
 
 ### 4.3 每个 RK 阶段的右端项组装顺序
 
-文件：`multiblock.py`（`BlockKernels`、`solve_step`）；单块由 `main.py::single_kernels` 装成一块的块集（`build_single`），多块由 `build_blocks` 装。两条路径是同一份代码，单块没有接口，交换表是空的。
+文件：`multiblock.py`（`BlockKernels`、`solve_step`）；单块由 `runner.py::single_kernels` 装成一块的块集（`build_single`），多块由 `build_blocks` 装。两条路径是同一份代码，单块没有接口，交换表是空的。
 
 顺序固定为：
 
@@ -908,7 +911,7 @@ du = -(F_right - F_left) / h
 | 平板下壁 / 顶部 | `plate.py` / `boundary.py` | 下壁只写壁面点（ρ 两点外推 + 无滑移 + ρ Cv Tw）；顶部远场只写最后一层内点，鬼层清零 + 该侧单侧带 |
 | 通用体积力     | `cases.py::apply_forcing` | 动量源 `rho*G`，可选能量做功源 `rho*u*G`        |
 | 槽道专用体积力   | `channel.py::body_force`  | 按 `ChannelBC.F` 生成源项；是否做功由 `work` 控制 |
-| 库的源项函数（单块） | `library.py::_single_state` → `multiblock.py::build_single`（`Block.sources`） | `source(q, info)` 返回五个守恒量的增量，每个 RK 阶段在无粘、黏性、`apply_forcing` 之后逐点相加；形状必须和 `q` 相同，库显式查；多块不收（见 1.5） |
+| 库的源项函数（单块） | `runner.py::_single_state` → `multiblock.py::build_single`（`Block.sources`） | `source(q, info)` 返回五个守恒量的增量，每个 RK 阶段在无粘、黏性、`apply_forcing` 之后逐点相加；形状必须和 `q` 相同，库显式查；多块不收（见 1.5） |
 
 与原码 channel 逐项对拍时使用 `--forcing-work off`，因为原码对应内核只添加动量源。正式 `main.py` 的默认值为 `on`。
 `forcing_work` 管的是 `apply_forcing` 的做功项，不管用户回调的第五分量。
@@ -925,7 +928,9 @@ du = -(F_right - F_left) / h
   执行来源（`halo` / `callback` / `callback+halo`）和该侧的边界带开关；
 * `dif_bound`、`dif_axis_map`：保留原码六标志与 JAX 轴映射（平板仍是 `(0,2,1)`）；
   但**执行用的带不再读这六个标志**，改由各面的 kind 派生（见 7.2）；
-* `metrics`、`coords`：只有算例真的提供时才引用；没有就保持 `None`，不伪造。
+* `metrics`、`coords`：只有算例真的提供时才引用；没有就保持 `None`，不伪造；
+* `zone`：读 CGNS 网格时记下的所选 zone 原名，内置网格是 `None`。检查点 `_meta.mesh.zone`
+  从这里取，启动和存盘不再打开网格文件。
 
 描述现在由 `boundary.build_execution` 转成唯一一份 `BoundaryExecution`，求解函数
 （`multiblock.compile_blocks`）用它决定轴级 `bcs` 与 case 回调；描述不写回算例字典，避免出现
@@ -958,7 +963,7 @@ SIDS 字面是"全部外推"，与此不同；零梯度出流用 `outflow` 加 `
 ### 7.1.2 多块 CGNS 接入（第 6、7 步）
 
 文件：`multiblock.py`。给了 CGNS 网格、没有给 `--cgns-zone`、文件里不止一个 zone 时，
-`main.run` 把运行交给多块路径；其余情况照旧走单块。多块路径只认一种网格：
+`runner.select_mesh` 判定走多块路径；其余情况照旧走单块。多块路径只认一种网格：
 
 - 一个 `CGNSBase_t`，所有 zone 都是三维 `Structured`；
 - 块与块之间用 `GridConnectivity1to1_t` 相接，`Transform` 是 `(1,2,3)`（缺省即是），
@@ -1004,7 +1009,7 @@ SIDS 字面是"全部外推"，与此不同；零梯度出流用 `outflow` 加 `
 鬼胞，各块算无粘右端项，最后用准备之前的阶段态做 RK 组合。整步结束后全块再做一次
 带交换的准备。接口旁的坐标和度量在装配时就换好：切口旁取供体的内区值。单块走的是
 同一个 `solve_step`（`build_single` 装成一块、交换表为空），整步整个编成一个 jit
-（`whole_step`，`main.single_stepper` 就用它）。
+（`whole_step`，`runner.single_stepper` 就用它）。
 
 粘性打开时，算完无粘右端项以后多出三步：各块用同一份准备且交换过的状态算自己的粘性
 通量 `Ev`（`viscous.viscous_fluxes`；三个计算方向各四个分量，共 12 个平面，物理面和
@@ -1258,8 +1263,9 @@ python -m opencfd_jax.src.main --case plate `
 
 | 文件                 | 责任                                |
 | ------------------ | --------------------------------- |
-| `main.py` | 命令行、单块路径的准备（`start`）和推进时的诊断 / 存盘（`advance`，命令行和库共用）、把单块装进统一内核（`single_kernels`、`single_stepper`） |
-| `advance.py` | 推进循环（`run`）：取步长、走一步、按节奏诊断和存盘；单块和多块共用 |
+| `main.py` | 命令行：参数定义、输入文件检查、输出目录、启动出错时的退出方式；`run` 把选网格、建算例、启动、推进串起来 |
+| `runner.py` | 启动，命令行和库共用：`select_mesh`（判单块还是多块）、`prepare`（建算例，返回 `Case`）、`start`（装配、启动信息、续算、CFL、预热，返回 `StartedRun`）；单块的 `single_kernels`、`single_stepper` |
+| `advance.py` | 推进循环（`run`）和它拿到的 `StartedRun`：取步长、走一步、按节奏诊断和存盘；单块和多块共用 |
 | `library.py` | 库接口：`load`、`run`、`steps`，边界函数拿到的网格信息（1.5） |
 | `init.py`           | 初始化编排：解析配置、精度、网格、数组、初场和边界组装 |
 | `runtime_config.py`| `input.json` 读取 / 校验 / 合并 / 输出前缀（第 3 步） |
@@ -1279,7 +1285,7 @@ python -m opencfd_jax.src.main --case plate `
 | `mesh_data.py`     | 单块网格与六侧边界的只读描述（第 1 步）             |
 | `infile.py`        | 原码 in 文件键值解析（内部库；无正式入口）              |
 | `ana.py`           | 平均总能量、NaN 检查和诊断行                  |
-| `io.py`            | NPZ 检查点读写、续算核对、原始量与守恒量的换算 |
+| `io.py`            | NPZ 检查点读写、续算的起点（`restore_run`：读检查点、核对网格、换内区）、原始量与守恒量的换算 |
 | `utils/exact_riemann.py` | Sod 的 Riemann 精确解，仅用于验证           |
 | `utils/clbl.py` | 可压层流边界层的逐站推进（CLBL 的转写），给算例算入口剖面 |
 | `utils/wall_jets.py` | 壁面射流的边界函数：速度入口 `sine_jet`、压力入口 `pressure_jet`（圆孔、矩形区），运行脚本里交给库的 `boundary=` |

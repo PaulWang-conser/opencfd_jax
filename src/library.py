@@ -8,38 +8,18 @@ jisen 2026-11-27 定的：在自己的 Python 里 ``import oj``，读 ``input.js
 五个守恒变量的增量逐点加进右端项；多块暂不收（jisen 定，先只做单块）。精度按算例设、用完
 就还：交出结果的间隙和抛错时，调用者的全局精度不变。
 
-命令行和库共用同一段准备与推进（单块 ``main.start``/``main.advance``，多块
-``multiblock.start``/``multiblock.advance``）：打印、存盘、续算都一样，所以边界函数和源项函数都
-不传时，两边在同一台设备上逐位相同。配置错误和初始化错误的消息和命令行的一个字不改，只是不写
-一行再退出，而是抛 ``ConfigError``、``SetupError``；运行期错误照旧是 ``RuntimeExecutionError``。
-``oj.py`` 只从这儿转出 ``load``、``run``、``steps`` 三个名字。
+命令行和库共用同一段准备与推进（``runner.prepare``、``runner.start``、``runner.advance``）：打印、
+存盘、续算都一样，所以边界函数和源项函数都不传时，两边在同一台设备上逐位相同。配置错误和
+初始化错误的消息和命令行的一个字不改，只是不写一行再退出，而是抛 ``ConfigError``、
+``SetupError``；运行期错误照旧是 ``RuntimeExecutionError``。``oj.py`` 只从这儿转出 ``load``、
+``run``、``steps`` 三个名字。
 """
 
 import os
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
 
-import jax.numpy as jnp
-import numpy as np
-
-from . import config, init, io, main, multiblock, runtime_config
-from .boundary import MeshInfo
+from . import config, init, io, main, runner, runtime_config
 from .errors import SetupError
-
-
-@dataclass(frozen=True)
-class Case:
-    """``load`` 的返回值：解析好的参数 ``args``、建好的算例 ``state``、网格信息 ``info``。
-
-    多块网格：``state`` 和 ``info`` 都是 None，``setup`` 里是校验过的拓扑和参考尺度
-    （``MultiSetup``），``run``/``steps`` 直接拿它算，也收边界函数（按块调用，权限见
-    ``multiblock._rights``）。
-    """
-
-    args: object
-    state: object
-    info: object
-    setup: object = None
 
 
 @contextmanager
@@ -63,15 +43,15 @@ def _precision_for(args):
         restore()
 
 
-def load(config, zone=None) -> Case:
+def load(config, zone=None):
     """读配置，连带读网格，返回一个可以拿去算的对象。
 
     ``config`` 是 ``input.json`` 的路径，或者一个结构和它相同的字典——配置直接写在脚本里，
     不用另存文件。字典里的相对路径按当前目录解析（文件按文件所在的目录）。
 
-    多 zone 的文件走多块路径：``enter`` 的放行校验和拓扑校验与命令行同一套，``Case.setup``
-    里带着拓扑。只算其中一个 zone 时给 ``zone``，和命令行的 ``--cgns-zone`` 一样走单块路径。
-    配置有错时抛 ``ConfigError`` 或 ``SetupError``，消息和命令行的一样，带出处。
+    多 zone 的文件走多块路径：``runner.select_mesh`` 的放行校验和拓扑校验与命令行同一套，
+    ``case.setup`` 里带着拓扑。只算其中一个 zone 时给 ``zone``，和命令行的 ``--cgns-zone`` 一样
+    走单块路径。配置有错时抛 ``ConfigError`` 或 ``SetupError``，消息和命令行的一样，带出处。
     """
     if isinstance(config, (str, os.PathLike)):       # 路径对象原样交给它：它按 __fspath__ 解析
         parsed = runtime_config.load_config(config)
@@ -84,70 +64,20 @@ def load(config, zone=None) -> Case:
     if not args.mesh:
         raise SetupError("the first version only handles CGNS meshes: input.json must give "
                          "mesh.file")
-    setup = multiblock.enter(args)          # 入口判定与放行校验，和命令行同一套
+    selection = runner.select_mesh(args)    # 入口判定与放行校验，和命令行同一套
     main._make_out_dir(args.out_dir)
-    if setup is not None:
-        return Case(args=args, state=None, info=None, setup=setup)
+    if selection is not None:
+        return runner.prepare(args, selection)
     with _precision_for(args):
-        state = main.prepare_state(args)
-    return Case(args=args, state=state, info=MeshInfo(state.desc.grid, state.desc.coords,
-                                                      state.desc.faces))
+        return runner.prepare(args, selection)
 
 
-def _with_boundary(case, boundary):
-    """把库的边界函数装进边界执行器（常规的边界处理之后调用），返回带着它的算例状态。"""
-    if boundary is None:
-        return case.state
-    if not callable(boundary):
-        raise SetupError(f"boundary must be a function boundary(q, info), got {boundary!r}")
-    if getattr(case.args, "specificboundary", None):
-        raise SetupError("the special boundary script in the config and the library boundary "
-                         "function cannot be used together: remove specificboundary, "
-                         "or do not pass boundary")
-    execution = replace(case.state.execution, callback=lambda q: boundary(q, case.info))
-    return replace(case.state, execution=execution)
-
-
-def _single_state(case, boundary, source):
-    """单块的算例状态：先装边界函数，再装源项。
-
-    两步都从上一级的结果出发（sol 第 6 轮）：从原始的 ``case.state`` 另起一份装源项，会把刚装
-    的边界函数丢掉。源项装在 ``CaseSpec.source`` 上；公开的算例（``external_flow``、内置平板）
-    自己不带这一项，``apply_forcing`` 的均匀体积力照常生效。
-
-    用户的 ``source(q, info)`` 返回五个守恒变量的增量：形状必须和 ``q`` 相同，这里显式查——
-    能广播的形状（比如 ``(5, 1, nj+8, 1)``）JAX 会不声不响地加上去。返回值归一到 ``q.dtype``：
-    不让别的类型的数组把右端项提升精度，剖面在 FP32 算例里也按 FP32 加。形状不对在第一次
-    取步、右端项预热时抛 ``ValueError``，外面套着 ``RuntimeExecutionError``。
-    """
-    state = _with_boundary(case, boundary)
-    if source is None:
-        return state
-    if not callable(source):
-        raise SetupError(f"source must be a function source(q, info), got {source!r}")
-    info = case.info
-
-    def adapted(q):
-        got = jnp.asarray(source(q, info), dtype=q.dtype)
-        if got.shape != q.shape:
-            raise ValueError(
-                f"source(q, info) must return the conservative increment with the shape of q "
-                f"{tuple(q.shape)}, got {tuple(got.shape)}")
-        return got
-
-    return replace(state, case=replace(state.case, source=adapted))
-
-
-def _single_only(case, source):
-    """多块网格不收源项：``run`` 立刻报，``steps`` 在第一次取步时报。"""
-    if source is not None and case.setup is not None:
-        raise SetupError("source= is only supported on the single-block path")
-
-
-def _primitive_blocks(started, cons):
-    """多块的流场按 zone 名交出：每块的守恒量换成原始变量，只有内区。"""
-    return {block.name: io.primitive_field(cons[block.name], block.grid, started.params)
-            for block in started.built.blocks}
+def _field(started, cons):
+    """交出去的流场：只有内区的原始变量 ρ、u、v、w、T，形状 ``(5, nk, nj, ni)``。单块是一个数组，
+    多块按 zone 名交出每块的数组。"""
+    fields = {block.name: io.primitive_field(cons[block.name], block.grid, started.params)
+              for block in started.blocks}
+    return fields[started.blocks[0].name] if len(started.blocks) == 1 else fields
 
 
 def run(case, boundary=None, *, source=None):
@@ -160,18 +90,11 @@ def run(case, boundary=None, *, source=None):
     ``source`` 见 :func:`steps`，只收单块。
     """
     with _precision_for(case.args):
-        _single_only(case, source)
-        if case.setup is not None:
-            started = multiblock.start(case.args, case.setup, boundary=boundary)
-            cons = started.cons
-            for _, _, cons in multiblock.advance(started):
-                pass
-            return _primitive_blocks(started, cons)
-        started = main.start(case.args, _single_state(case, boundary, source))
+        started = runner.start(case, boundary=boundary, source=source)
         cons = started.cons
-        for _, _, cons in main.advance(started):
+        for _, _, cons in runner.advance(started):
             pass
-        return io.primitive_field(cons, started.grid, started.params)
+        return _field(started, cons)
 
 
 def steps(case, boundary=None, *, source=None):
@@ -199,8 +122,7 @@ def steps(case, boundary=None, *, source=None):
     精度、设成算例的，交出以前还原成刚记下的那个。调用者在两次取步之间改自己的精度，
     改动会被保留（不被生成器带回去）；生成器关闭或抛错时也还原到最近一次进入时的设置。
     """
-    stream = primitive = None
-    before = None
+    stream = before = None
 
     def _restore():
         if before is not None and config.precision_name() != before:
@@ -211,16 +133,9 @@ def steps(case, boundary=None, *, source=None):
             before = config.precision_name()      # 调用者当次进入时的精度
             init.configure_precision(case.args)
             if stream is None:                    # 第一次进来：建算例、准备推进
-                _single_only(case, source)
-                if case.setup is not None:
-                    started = multiblock.start(case.args, case.setup, boundary=boundary)
-                    stream = multiblock.advance(started)
-                    primitive = lambda cons, s=started: _primitive_blocks(s, cons)
-                else:
-                    started = main.start(case.args, _single_state(case, boundary, source))
-                    stream = main.advance(started)
-                    primitive = lambda cons, s=started: io.primitive_field(
-                        cons, s.grid, s.params)
+                started = runner.start(case, boundary=boundary, source=source)
+                stream = runner.advance(started)
+                primitive = lambda cons, s=started: _field(s, cons)
             try:
                 step, t, cons = next(stream)
             except StopIteration:

@@ -48,6 +48,11 @@ def test_cgns_and_builtin_poiseuille_one_step_match(tmp_path):
                 assert json.loads(A[key].tobytes())["N"] == 16
                 assert json.loads(B[key].tobytes())["N"] == 16
                 continue
+            if key == "_blocks":
+                # 两边都是一块的清单，尺寸相同；块名一个是网格的 zone 名，一个是 b0
+                [a], [b] = (json.loads(X[key].tobytes())["blocks"] for X in (A, B))
+                assert a["size"] == b["size"] == [16, 16, 8]
+                continue
             assert A[key].shape == B[key].shape
             # 两条路径是同一离散的两种写法：builtin 用均匀步长 dxs，CGNS 用
             # 坐标派生的度量（网格是均匀盒子，理论上等价）。能量方程是大量项

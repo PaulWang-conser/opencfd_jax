@@ -1,4 +1,4 @@
-"""正式运行入口（对应 OCFD_NS_Solver.cu 的 NS_solver_real 主循环）。
+"""正式运行入口（命令行；对应 OCFD_NS_Solver.cu 的 NS_solver_real 主循环）。
 
 用法（从工作区根目录运行，当前源码包路径为 opencfd_jax.src）：
     python -m opencfd_jax.src.main --case sod --ni 256 --scheme UP7 --end-time 0.2
@@ -6,47 +6,19 @@
     python -m opencfd_jax.src.main --case poiseuille --ni 32 --nj 64 --p-grad 0.1 \
         --Re 100 --end-time 2.0 --viscous
 
-主循环对齐原码：每步 dt_fn → RK3（+forcing）→ 每 Kstep_show 同步打印诊断
-（ana_residual/NAN）→ 每 Kstep_save 存 npz
-步一次（整步级，非每子步）。除打印/存盘步外不阻塞 host。
+这里只管命令行：参数定义、配置合并、输入文件检查、输出目录、启动出错时的退出方式。选网格、建算例、
+启动在 :mod:`runner`，推进循环在 :mod:`advance`；库接口（``library.py``）走的是同一个启动和推进，
+并用这里的 :func:`build_parser` 取参数定义和缺省值。
 """
 
 import argparse
 import os
 import sys
 
-from types import SimpleNamespace
-
-import jax.numpy as jnp
 import numpy as np
 
-from . import config, init, io, multiblock, runtime_config
-from .advance import run as advance_loop
-from .ana import diagnostic_line
-from .errors import RuntimeExecutionError, SetupError
-from .solver import cfl_report, convective_cfl, flux_scales_for
-
-
-def single_kernels(state):
-    """单块的求解函数：把算例装成“一块、没有接口”的块集，和多块用同一份内核（``multiblock.solve_step``）。
-
-    网格、步长、求解方向、度量和边界执行器都取自 ``state``；体积力和库的 ``source=`` 装在块上
-    （``multiblock.build_single``）。参考尺度按单块的规则自动算（直角网格是 ``None``，保留原来的
-    ε）；黏性按算例是否需要打开（``--viscous`` 或算例自己要黏性），阶数取 CD6 或 CD8。
-    走整步用 :func:`single_stepper`；要看三个阶段的量，把 ``{"b0": q}`` 交给 ``multiblock.solve_step``。
-    """
-    desc, grid = state.desc, state.desc.grid
-    viscous = state.args.viscous or state.case.get("needs_viscous", False)
-    order = multiblock.CD_ORDER[state.args.vis_order] if viscous else None
-    return multiblock.compile_blocks(
-        multiblock.build_single(state), flux_scales_for(grid, desc.dxs, desc.metrics),
-        order, state.args.scheme)
-
-
-def single_stepper(state):
-    """单块的整步：:func:`single_kernels` 的求解函数整个编成一个 jit、捐出输入的缓冲
-    （``multiblock.whole_step``）。"""
-    return multiblock.whole_step(single_kernels(state))
+from . import io, runner, runtime_config
+from .errors import SetupError
 
 
 def build_parser(explicit_only=False):
@@ -172,234 +144,24 @@ def resolve_cli(parsed):
     return config_path, explicit
 
 
-def _warn_forced_viscous(args, case, effective_viscous):
-    """算例声明强制粘性时，显式关闭要如实提示（按 case.needs_viscous，无 case 名）。"""
-    if (effective_viscous and not getattr(args, "viscous", False)
-            and case.get("needs_viscous", False)):
-        print(f"WARNING: {args.case} forces viscosity, the explicit viscous=false does not turn "
-              f"off the viscous terms")
-
-
 def _mesh_meta(args, grid):
-    """检查点 ``_meta`` 里的网格一项：格式、文件、所选 zone 的原名和尺寸。"""
-    size = [grid.ni, grid.nj, grid.nk]
-    if not getattr(args, "mesh", None):
-        return {"format": "builtin", "file": "", "zone": "", "size": size}
-    from . import mesh_cgns
-    return {"format": "cgns", "file": args.mesh,
-            "zone": mesh_cgns.zone_title(args.mesh, args.cgns_zone), "size": size}
-
-
-def _restart(args, state):
-    """读检查点，核对网格，给出续算的起点、时间和步号。
-
-    以初场 ``cons0`` 为底，只把内区换成检查点的原始变量换算出的守恒量；鬼胞留初场的，
-    再由物理准备按规则填。报错分两类。``ConfigError``：这一次的输出会覆盖这张检查点、
-    网格对不上。``SetupError``：检查点读不了、给反了、场放不进这一次的内区。
-    先核对网格，再看场放不放得进：新格式的检查点记了网格，换了网格报配置错误；旧检查点
-    没记的维度放不进，才报初始化错误。返回 (起点, t, step, 启动时要提示的事)。
-    """
-    grid, params = state.desc.grid, state.case["params"]
-    try:
-        meta, blocks, fields = io.load_checkpoint(args.restart, params)
-        step, t = io.restart_clock(meta)
-    except io.CheckpointError as exc:
-        raise SetupError(f"cannot restart from the checkpoint: {exc}") from exc
-    if blocks:
-        raise SetupError("cannot restart from the checkpoint: it is a multi-block checkpoint, a "
-                         "single-block run can only restart from a single-block checkpoint")
-    [field] = fields
-    prefix = getattr(args, "out_prefix", None) or args.case
-    clash = io.clobber_step(args.restart, args.out_dir, prefix, step)
-    if clash is not None:
-        raise runtime_config.ConfigError(
-            f"the restart checkpoint {args.restart} would be overwritten by the file this run "
-            f"writes at step {clash}"
-            " (the step number in its file name is larger than the one it records); use another "
-            "output directory, or move the checkpoint away")
-    mesh = _mesh_meta(args, grid)
-    problems, unchecked = io.check_mesh(
-        meta, args.case, [(mesh["zone"] or None, (grid.ni, grid.nj, grid.nk))])
-    if problems:
-        raise runtime_config.ConfigError(
-            "the restart checkpoint does not match the mesh of this run: " + "; ".join(problems))
-    inner = tuple(s.stop - s.start for s in grid.inner()[1:])
-    if tuple(field.shape[1:]) != inner:
-        raise SetupError(
-            "cannot restart from the checkpoint: the field does not fit the interior of this run, "
-            "the interior shapes differ, "
-            f"the checkpoint has {field.shape[1:]}, this run has {inner}")
-    messages = []
-    if unchecked:
-        messages.append("checkpoint does not record these items; not checked: "
-                        + ", ".join(unchecked))
-    note = io.legacy_case_note(meta, args.case)
-    if note:
-        messages.append(note)
-    dtype = np.asarray(state.cons0).dtype
-    if field.dtype != dtype:
-        messages.append(f"precision changed: the checkpoint is {field.dtype}, this run is {dtype}, "
-                        f"the restarted values will change accordingly")
-    start = np.array(state.cons0)
-    start[grid.inner()] = np.asarray(io.conservative_of(field.astype(dtype), params))
-    return start, float(t), int(step), messages
+    """检查点 ``_meta`` 里的网格一项，实现在 :func:`io.mesh_meta`。``examples/ETDNS`` 和
+    ``examples/LaminarSWBLI`` 的 ``make_initial_field.py`` 用的是这个名字。"""
+    return io.mesh_meta(args, grid)
 
 
 def run(args):
-    """执行一次完整计算：初始化状态、装配求解函数，然后推进、滤波、诊断并存盘。
+    """执行一次完整计算：选网格、建算例、启动，然后推进到 ``end_time``。
 
-    ``args`` 通常由 :func:`main` 的命令行解析器生成；从起点走完到 ``end_time`` 的
-    整步数（:func:`io.steps_to_end`）时停止。输出只写物理内区，不包含鬼胞。
-
-    单块路径分两段：:func:`start` 做准备，:func:`advance` 推进。库接口（``library.py``）
-    走的也是这两段。
+    ``args`` 通常由 :func:`main` 的命令行解析器生成；从起点走完到 ``end_time`` 的整步数
+    （:func:`io.steps_to_end`）时停止。输出只写物理内区，不包含鬼胞。单块和多块走同一个
+    :func:`runner.start` 和 :func:`runner.advance`；库接口（``library.py``）走的也是这两段。
     """
-    multi = multiblock.enter(args)        # 多块网格的入口判定与放行校验
-    if multi is not None:
-        return multiblock.run(args, multi)
-    for _ in advance(start(args)):
+    selection = runner.select_mesh(args)
+    if selection is None:
+        runner.check_output_intervals(args)     # 单块：输出间隔先查，再建算例（同合并以前的次序）
+    for _ in runner.advance(runner.start(runner.prepare(args, selection))):
         pass
-
-
-def prepare_state(args):
-    """建算例。
-
-    这一步出的任何异常都算初始化失败：读的是用户的文件，还执行用户的特殊边界脚本，抛什么
-    类型枚举不完。已经分好类的两类原样往上走。
-    """
-    try:
-        return init.prepare(args)
-    except (SetupError, runtime_config.ConfigError):
-        raise
-    except Exception as exc:
-        raise SetupError(
-            "initialization failed: "
-            f"case={args.case} "
-            f"mesh_format={getattr(args, 'mesh_format', None)} "
-            f"mesh={getattr(args, 'mesh', None)} "
-            f"original exception={type(exc).__name__}: {exc}") from exc
-
-
-def start(args, state=None) -> SimpleNamespace:
-    """单块路径的准备：从校验做到推进以前。
-
-    ``state`` 给出时不再建算例（库接口带着边界函数时这样用），其余和命令行同一段代码：装配
-    整步（:func:`single_stepper`）、预热、启动信息、续算的检查点、报告 CFL 数。返回推进要用的
-    东西：``args``、``state``、``stepper``，起点 ``cons``、``t``、``step``，还有 ``grid``、
-    ``params``、``prefix``、``effective_viscous``、``total_steps``（终点的步号）和 ``where``
-    （运行期错误里说明是哪个网格）。
-    """
-    for name in ("kstep_show", "kstep_save"):
-        if getattr(args, name, 0) <= 0:
-            raise runtime_config.ConfigError(runtime_config.blame(
-                getattr(args, "config_sources", None), name,
-                f"output interval {name} must be a positive number, got {getattr(args, name)}"))
-    if state is None:
-        state = prepare_state(args)
-    case = state.case
-    desc = state.desc
-    cons = state.cons0
-    gamma = 1.4
-    grid = desc.grid
-    params = case["params"]
-
-    try:
-        stepper = single_stepper(state)
-    except Exception as exc:
-        raise RuntimeExecutionError(
-            "runtime error (building RHS): "
-            f"case={args.case} step=0 t=0 dt={args.dt} "
-            f"grid={grid.ni}x{grid.nj}x{grid.nk} "
-            f"original exception={type(exc).__name__}: {exc}") from exc
-
-    if args.dt is None or not (np.isfinite(args.dt) and args.dt > 0.0):
-        raise runtime_config.ConfigError(runtime_config.blame(
-            getattr(args, "config_sources", None), "dt",
-            "a fixed dt must be given explicitly and be a positive finite number"))
-    _check_end_time(args)
-    dt_mode = f"fixed({args.dt})"
-    try:
-        stepper(jnp.array(cons), args.dt)      # 预热（整步的 jit 会捐出输入的缓冲，给它一份拷贝）
-    except Exception as exc:
-        raise RuntimeExecutionError(
-            "runtime error (RHS warm-up): "
-            f"case={args.case} step=0 t=0 dt={args.dt} "
-            f"grid={grid.ni}x{grid.nj}x{grid.nk} "
-            f"original exception={type(exc).__name__}: {exc}") from exc
-
-    effective_viscous = bool(args.viscous or case.get("needs_viscous", False))
-    prefix = getattr(args, "out_prefix", None) or args.case
-    print(f"case={args.case} grid={grid.ni}x{grid.nj}x{grid.nk} "
-          f"(ni/nj/nk) "
-          f"scheme={args.scheme} "
-          f"viscous={args.viscous}"
-          f"{'' if args.viscous == effective_viscous else '(effective)'}"
-          f" vis-order={args.vis_order} "
-          f"precision={config.precision_name()} "
-          f"Re={params.Re} Ama={params.Ama} Ref_T={params.Ref_T} Pr={params.Pr} "
-          f"metrics={'on' if desc.has_metrics else 'off(Ajac=1)'} "
-          f"dt-mode={dt_mode} out-prefix={prefix} "
-          f"config={runtime_config.config_origin(args)}")
-    _warn_forced_viscous(args, case, effective_viscous)
-    if effective_viscous and args.ref_t is None:
-        print("WARNING: Ref_T uses the default 288.15 K (air). Ref_T is the dimensional "
-              "reference temperature (T_REF of the original code); it only affects the "
-              "temperature curve of mu (mu(T=1)=1/Re does not depend on it); for comparison "
-              "against the original code, --ref-t must give the same value as the in file.")
-    if effective_viscous and case.get("viscous_convention_note"):
-        print(f"WARNING: {case['viscous_convention_note']}")
-
-    # 起点拷一份自己的：推进时整步的 jit 会把起点的缓冲捐出去，算例里存的那一份不能动它
-    # （库接口拿同一个算例反复算，每次都要用它）
-    cons, t, step = jnp.array(state.cons0), 0.0, 0
-    if getattr(args, "restart", None):            # 给了空字符串也算没给，从头算
-        cons, t, step, messages = _restart(args, state)
-        cons = jnp.array(cons)
-        print(f"restart: file={args.restart} step={step} t={t}")
-        for message in messages:
-            print(f"note: {message}")
-        if getattr(args, "specificboundary", None):
-            print("note: with a special boundary script attached, the restarted run is not "
-                  "guaranteed to agree within tolerance with an uninterrupted run")
-    # 续算以后才报告。算的是初场或检查点内区的状态（入口剖面和壁面点在首个右端项里才写）；
-    # 只报告，不改步长
-    print(cfl_report(convective_cfl(cons, grid, params, desc.metrics, desc.dxs, args.dt,
-                                    desc.axes)))
-
-    return SimpleNamespace(args=args, state=state, stepper=stepper, cons=cons, t=t, step=step,
-                           grid=grid, params=params, prefix=prefix,
-                           effective_viscous=effective_viscous,
-                           total_steps=step + io.steps_to_end(t, args.end_time, args.dt),
-                           where=f"grid={grid.ni}x{grid.nj}x{grid.nk}")
-
-
-def advance(started):
-    """推进循环，每算完一步交出 ``(step, t, cons)``。循环本身在 :mod:`advance`，单块和多块共用；
-    这里给出单块的走一步、诊断和存盘。
-
-    交出的 ``cons`` 带鬼胞，到下一步开始以前有效：整步的 jit 把输入的缓冲捐出去了，下一步
-    一开始它就不能再用。要留住这一步的流场，先拷走或者换成原始变量（库接口的 ``steps`` 就是
-    这么做的）。
-    """
-    args, grid, params = started.args, started.grid, started.params
-    # 整步一个 jit + donate 输入缓冲：省一次全场分配，也把 3 次 RHS dispatch 合成 1 次。
-    # 变 dt 时 dt 是参数，仍走同一编译体（不重新编译）。
-    return advance_loop(
-        started,
-        step_once=started.stepper,
-        diagnose=lambda cons, t, step, seconds: print(diagnostic_line(cons, grid, t, step, seconds)),
-        save=lambda path, cons, t, step, dt: io.save_checkpoint(
-            path, {"b0": io.primitive_field(cons, grid, params)},
-            meta=io.checkpoint_meta(args, params, t, step, dt, viscous=started.effective_viscous,
-                                    mesh=_mesh_meta(args, grid), ni=grid.ni)))
-
-
-def _check_end_time(args):
-    """end_time 和 dt 一样是运行必需的：有限、正。"""
-    if args.end_time is None or not (np.isfinite(args.end_time) and args.end_time > 0.0):
-        raise runtime_config.ConfigError(runtime_config.blame(
-            getattr(args, "config_sources", None), "end_time",
-            "end_time must be a positive finite number (time.end_time)"))
 
 
 def _validate_input_paths(args):
@@ -408,7 +170,7 @@ def _validate_input_paths(args):
     if args.dt is None or not (np.isfinite(args.dt) and args.dt > 0.0):
         raise runtime_config.ConfigError(runtime_config.blame(
             sources, "dt", "a fixed dt must be given explicitly and be a positive finite number"))
-    _check_end_time(args)
+    runner.check_end_time(args)
     if getattr(args, "mesh_format", None) == "cgns" \
             and not getattr(args, "mesh", None):
         raise runtime_config.ConfigError(runtime_config.blame(

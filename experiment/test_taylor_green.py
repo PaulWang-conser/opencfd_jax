@@ -21,7 +21,7 @@ config.enable_x64()
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
-from opencfd_jax.src import main  # noqa: E402
+from opencfd_jax.src import main, runner  # noqa: E402
 
 A = 1.0                       # u_max = 1
 T_END = 0.5
@@ -35,8 +35,8 @@ def test_taylor_green_decay(Re, tmp_path):
          "--Ama", "0.05", "--Re", str(Re), "--viscous", "--vis-order", "CD6",
          "--dt", "9e-4", "--end-time", str(T_END),
          "--kstep-show", "1000000", "--kstep-save", "1000000", "--out-dir", str(tmp_path)])
-    started = main.start(args)
-    grid, params = started.grid, started.params
+    started = runner.start(runner.prepare(args, runner.select_mesh(args)))
+    grid, params = started.blocks[0].grid, started.params
     nu = params.amu_C0 * 1.0 ** 1.5 / (params.Tsb + 1.0)      # T=1, rho=1
 
     def ke_mean(q):
@@ -45,12 +45,12 @@ def test_taylor_green_decay(Re, tmp_path):
         v = np.asarray(inner[2])
         return np.mean(0.5 * (u ** 2 + v ** 2))
 
-    ke0 = ke_mean(started.cons)
-    for _, t, cons in main.advance(started):
+    ke0 = ke_mean(started.cons["b0"])
+    for _, t, cons in runner.advance(started):
         pass
     assert t >= T_END - 1e-12, f"stopped at t={t}"
 
-    ke1 = ke_mean(cons)
+    ke1 = ke_mean(cons["b0"])
     ratio_num = ke1 / ke0
     ratio_exact = np.exp(-4.0 * nu * T_END)
     assert abs(ratio_num / ratio_exact - 1.0) < 0.03, \
@@ -61,6 +61,6 @@ def test_taylor_green_decay(Re, tmp_path):
     ix = (np.arange(N) + 0.5) * dx
     iy = (np.arange(N) + 0.5) * dx
     u_exact = A * np.cos(ix)[None, :] * np.sin(iy)[:, None] * np.exp(-2.0 * nu * T_END)
-    u_num = np.asarray(cons)[grid.inner()][1][0]
+    u_num = np.asarray(cons["b0"])[grid.inner()][1][0]
     l2 = np.sqrt(np.mean((u_num - u_exact) ** 2)) / A
     assert l2 < 0.03, f"u field L2 rel err = {l2:.4f}"

@@ -16,7 +16,7 @@ config.enable_x64()
 import numpy as np  # noqa: E402
 import pytest  # noqa: E402
 
-from opencfd_jax.src import main  # noqa: E402
+from opencfd_jax.src import main, runner  # noqa: E402
 from opencfd_jax.src.utils.exact_riemann import sod_exact  # noqa: E402
 
 GAMMA = 1.4
@@ -28,10 +28,10 @@ def test_sod_vs_exact(N, tmp_path):
         ["--case", "sod", "--ni", str(N), "--nj", "4", "--scheme", "UP7", "--dt", "1.3e-3",
          "--end-time", "0.2", "--kstep-show", "1000000", "--kstep-save", "1000000",
          "--out-dir", str(tmp_path)])
-    started = main.start(args)
-    for _, t, cons in main.advance(started):
+    started = runner.start(runner.prepare(args, runner.select_mesh(args)))
+    for _, t, cons in runner.advance(started):
         pass
-    rho_num = np.asarray(cons)[started.grid.inner()][0]       # (nk, nj, ni) 取 rho 分量
+    rho_num = np.asarray(cons["b0"])[started.blocks[0].grid.inner()][0]       # (nk, nj, ni) 取 rho 分量
     assert np.all(np.isfinite(rho_num))
     assert rho_num.max() < 1.3, f"max rho = {rho_num.max()}"
     assert rho_num.min() > 0.05, f"min rho = {rho_num.min()}"

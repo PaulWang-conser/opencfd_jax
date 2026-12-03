@@ -42,7 +42,7 @@ for path in (REPO, REPO / "experiment"):
 
 import oj  # noqa: E402
 import step6_support as support  # noqa: E402
-from opencfd_jax.src import io, library, main, mesh_cgns, runtime_config  # noqa: E402
+from opencfd_jax.src import io, library, main, mesh_cgns, runner, runtime_config  # noqa: E402
 from opencfd_jax.src.errors import RuntimeExecutionError, SetupError  # noqa: E402
 
 SOURCE = support.SOURCE                       # 100×40×40，i- 入口、i+ 出口、j- 壁面、j+ 远场、k 周期
@@ -974,7 +974,7 @@ def test_the_adapter_casts_the_increment_to_the_dtype_of_q(tmp_path):
     FP64 的 NumPy 数组，出来的增量是 FP32，不会把 FP32 算例的右端项提升成 FP64。"""
     case = _load(tmp_path, _config(tmp_path / "out"), "case")
     constant = lambda q, info: np.full(q.shape, 1.0)            # noqa: E731
-    adapted = library._single_state(case, None, constant).case["source"]
+    adapted = runner._single_state(case, None, constant).case["source"]
     out = adapted(jnp.zeros((5, 48, 48, 108), jnp.float32))
     assert np.asarray(out).dtype == np.float32 and np.all(np.asarray(out) == 1.0)
     assert np.asarray(adapted(jnp.zeros((5, 48, 48, 108)))).dtype == np.float64

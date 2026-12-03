@@ -3,8 +3,10 @@
 快速格式：未压缩 npz（numpy 原生、零依赖、顺序读取快）。度量缓存走这里。
 检查点每个保存步一个 NPZ：每块一个数组 ``b{块号}``，形状 (5, nk, nj, ni)，第一根轴
 依次是原始变量 ρ、u、v、w、T，只有内区，各块用自己的形状；另带 ``_meta``（JSON 的
-UTF-8 字节存成 uint8 数组），多块再带 ``_blocks``（块清单，编码与 ``_meta`` 相同）。
-原码的 dat 文件（网格、场、in 文件）由 ``mesh.py``、``infile.py`` 读。
+UTF-8 字节存成 uint8 数组）和 ``_blocks``（块清单，编码与 ``_meta`` 相同）：多块记每块的名字和
+尺寸，等价整块的顶点数、各块的起止下标要网格旁有旁记并且对得上才记（多块的 ``_meta.mesh``
+只有格式和文件）；单块只有一项，记名字和尺寸。入口合并以前写的单块检查点没有 ``_blocks``，读入口
+照样认。原码的 dat 文件（网格、场、in 文件）由 ``mesh.py``、``infile.py`` 读。
 """
 
 import json
@@ -88,7 +90,7 @@ def phys_from_meta(meta):
 
 
 def save_checkpoint(path, fields, meta=None, blocks=None):
-    """检查点：fields 是 {b{块号}: 数组}；多块另带块清单 ``_blocks``，编码与 ``_meta`` 相同。"""
+    """检查点：fields 是 {b{块号}: 数组}；给了 ``blocks`` 就另写块清单 ``_blocks``，编码与 ``_meta`` 相同。"""
     arrays = dict(fields)
     if blocks is not None:
         arrays["_blocks"] = _json_array(blocks)
@@ -103,7 +105,9 @@ def load_checkpoint(path, phys=None, inner=None):
     """读回检查点，返回 (meta, 块清单, 各块的数组)。
 
     各块的数组是按块号排的列表，每项是那一块的 (5, nk, nj, ni) 原始变量；单块的列表
-    只有一项，块清单是空字典。这一步之前写的单块检查点（``cons_0`` 到 ``cons_4``）在这里
+    只有一项。文件里没有块清单时（入口合并以前写的单块检查点），块清单是空字典；给了清单的，
+    至少要有一块，块数和数组一样多，尺寸逐块对得上。
+    更早的单块检查点（``cons_0`` 到 ``cons_4``）在这里
     换成原始变量：物性没给时，用它自己 ``_meta`` 里的 ``gamma`` 和 ``Ama`` 现搭一个。
     ``inner`` 给出时逐块核对形状，依次是各块内区的 (nk, nj, ni)；不同就报错，不做广播。
     """
@@ -137,6 +141,9 @@ def load_checkpoint(path, phys=None, inner=None):
             blocks = (json.loads(data["_blocks"].tobytes().decode("utf-8")) if listed else {})
             if not isinstance(blocks, dict):
                 raise CheckpointError(f"{path}: the block list is not an object")
+            if listed and not (isinstance(blocks.get("blocks"), list) and blocks["blocks"]):
+                # 给了清单却没有块：多块的续算会因此跳过块名和尺寸的核对（sol 第 13 轮）
+                raise CheckpointError(f"{path}: the block list has no blocks")
     except CheckpointError:
         raise
     except (OSError, ValueError, KeyError, TypeError, EOFError,
@@ -147,7 +154,7 @@ def load_checkpoint(path, phys=None, inner=None):
 
 
 def _check_shapes(path, blocks, fields, inner):
-    """数组都是 (5, nk, nj, ni)；多块的与块清单逐块对照；``inner`` 给出时与这一次的内区对照。"""
+    """数组都是 (5, nk, nj, ni)；有块清单的逐块对照块数和尺寸；``inner`` 给出时与这一次的内区对照。"""
     shapes = []
     for index, field in enumerate(fields):
         if field.ndim != 4 or field.shape[0] != 5:
@@ -302,6 +309,87 @@ def check_mesh(meta, case, zones, blocks=None) -> tuple[list, list]:
     return problems, unchecked
 
 
+def restore_run(args, blocks, params, *, single, mesh=None):
+    """读检查点，核对网格，给出续算的起点、时间和步号。单块和多块共用。
+
+    ``blocks`` 是这次运行有序的块（每块有 ``name``、``grid``、``cons0``）。``single`` 说明这次是单块
+    运行：检查点必须只有一个数组，按 ``_meta`` 里记的网格核对——``mesh`` 是这次的网格（格式、文件、
+    zone、尺寸，内置网格的 zone 是空串）；清单里记了块名、``_meta`` 里记了 zone 名（内置网格是空串，清单里
+    记 ``b0``）而对不上时，这张检查点是改坏的。多块运行的检查点不止一个数组，按块清单核对块名和尺寸。
+    单块现在也写一块的清单，核对网格时不看它。每块以自己的 ``cons0`` 为底，只把内区换成检查点的原始
+    变量换算出的守恒量。
+
+    报错分两类。``ConfigError``：这一次的输出会覆盖这张检查点、网格对不上。``SetupError``：检查点
+    读不了、给反了、自己前后不一致、场放不进这一次的内区。先核对网格，再看场放不放得进。返回
+    ({块名: 起点}, t, step, 启动时要提示的事)。
+    """
+    from . import runtime_config
+    from .errors import SetupError
+    try:
+        meta, listed, fields = load_checkpoint(args.restart, params)
+        step, t = restart_clock(meta)
+    except CheckpointError as exc:
+        raise SetupError(f"cannot restart from the checkpoint: {exc}") from exc
+    if single and len(fields) != 1:
+        raise SetupError("cannot restart from the checkpoint: it is a multi-block checkpoint, a "
+                         "single-block run can only restart from a single-block checkpoint")
+    if not single and len(fields) == 1:
+        raise SetupError("cannot restart from the checkpoint: it is a single-block checkpoint, "
+                         "a multi-block run can only restart from a multi-block checkpoint")
+    prefix = getattr(args, "out_prefix", None) or args.case
+    clash = clobber_step(args.restart, args.out_dir, prefix, step)
+    if clash is not None:
+        raise runtime_config.ConfigError(
+            f"the restart checkpoint {args.restart} would be overwritten by the file this run "
+            f"writes at step {clash}"
+            " (the step number in its file name is larger than the one it records); use another "
+            "output directory, or move the checkpoint away")
+    sizes = [(block.grid.ni, block.grid.nj, block.grid.nk) for block in blocks]
+    if single:
+        zone = (mesh or {}).get("zone") or None
+        recorded = meta.get("mesh")
+        listed_name = listed["blocks"][0].get("name") if listed else None
+        meta_zone = recorded.get("zone") if isinstance(recorded, dict) else None
+        # 清单和网格身份都记了才比：内置网格的 zone 是空串，清单里记 b0；旧文件缺一样就不比
+        if listed_name is not None and meta_zone is not None and listed_name != (meta_zone or "b0"):
+            raise SetupError("cannot restart from the checkpoint: the block list names the block "
+                             f"{listed_name!r} but _meta records the zone {meta_zone!r}")
+        problems, unchecked = check_mesh(meta, args.case, [(zone, sizes[0])])
+    else:
+        problems, unchecked = check_mesh(
+            meta, args.case, [(block.name, size) for block, size in zip(blocks, sizes)],
+            listed["blocks"])
+    if problems:
+        raise runtime_config.ConfigError(
+            "the restart checkpoint does not match the mesh of this run: " + "; ".join(problems))
+    start, changed, dtype, field_dtype = {}, [], None, None
+    for block, field in zip(blocks, fields):
+        dtype = np.asarray(block.cons0).dtype
+        field_dtype = field.dtype
+        if single:
+            inner = tuple(s.stop - s.start for s in block.grid.inner()[1:])
+            if tuple(field.shape[1:]) != inner:
+                raise SetupError(
+                    "cannot restart from the checkpoint: the field does not fit the interior of "
+                    "this run, the interior shapes differ, "
+                    f"the checkpoint has {field.shape[1:]}, this run has {inner}")
+        changed.append(field_dtype != dtype)
+        own = np.array(block.cons0)
+        own[block.grid.inner()] = np.asarray(conservative_of(field.astype(dtype), params))
+        start[block.name] = own
+    messages = []
+    if unchecked:
+        messages.append("checkpoint does not record these items; not checked: "
+                        + ", ".join(unchecked))
+    note = legacy_case_note(meta, args.case)
+    if note:
+        messages.append(note)
+    if any(changed):
+        messages.append(f"precision changed: the checkpoint is {field_dtype}, this run is {dtype}, "
+                        f"the restarted values will change accordingly")
+    return start, float(t), int(step), messages
+
+
 def checkpoint_meta(args, params, t, step, dt, viscous, mesh, ni=None):
     """检查点 ``_meta`` 的内容：原有的项不变，另加粘性开关、导数的阶数、精度和网格。
     单块给 ``ni``（记作 ``N``）；多块不给。"""
@@ -314,6 +402,18 @@ def checkpoint_meta(args, params, t, step, dt, viscous, mesh, ni=None):
     if ni is not None:
         meta["N"] = ni
     return meta
+
+
+def mesh_meta(args, grid, zone=None):
+    """检查点 ``_meta`` 里的网格一项：格式、文件、所选 zone 的原名和尺寸。``zone`` 是读网格时记下的
+    原名（单块，``BlockMesh.zone``）；没给时打开网格文件取（``main._mesh_meta`` 给两个示例用）。"""
+    size = [grid.ni, grid.nj, grid.nk]
+    if not getattr(args, "mesh", None):
+        return {"format": "builtin", "file": "", "zone": "", "size": size}
+    from . import mesh_cgns
+    if zone is None:
+        zone = mesh_cgns.zone_title(args.mesh, args.cgns_zone)
+    return {"format": "cgns", "file": args.mesh, "zone": zone, "size": size}
 
 
 def save_npz(path, fields: dict, meta: dict | None = None):

@@ -31,7 +31,7 @@ from opencfd_jax.src import config
 
 config.enable_x64()
 
-from opencfd_jax.src import init, io, main, multiblock, runtime_config, solver  # noqa: E402
+from opencfd_jax.src import init, io, main, multiblock, runner, runtime_config, solver  # noqa: E402
 from opencfd_jax.src.errors import RuntimeExecutionError, SetupError  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -277,6 +277,10 @@ def test_non_positive_output_interval_from_the_command_line(tmp_path, capsys):
                             "--out-dir", str(tmp_path / "out")))
     assert line == ("config error: kstep_save (CLI --kstep-save, JSON output.kstep_save): "
                     "output interval kstep_save must be a positive number, got 0 (from CLI)")
+    # 间隔先于建算例查：同一条命令再带一个不存在的特殊边界脚本，报的还是间隔（sol 第 13 轮）
+    line = one_line(startup(capsys, "--kstep-save", "0", "--specificboundary", "nope", "--dt", "1e-4",
+                            "--out-dir", str(tmp_path / "out")))
+    assert line.startswith("config error: kstep_save")
 
 
 # ---- 8. 多块：放行校验和配置 ----
@@ -378,7 +382,7 @@ def _single_args(out):
 
 
 def test_single_block_rhs_assembly_failure(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "single_stepper", _boom)
+    monkeypatch.setattr(runner, "single_kernels", _boom)
     with pytest.raises(RuntimeExecutionError) as info:
         main.run(_single_args(tmp_path / "out"))
     assert str(info.value) == ("runtime error (building RHS): case=sod step=0 t=0 dt=0.0001 "
@@ -387,10 +391,10 @@ def test_single_block_rhs_assembly_failure(tmp_path, monkeypatch):
 
 
 def test_single_block_rhs_warmup_failure(tmp_path, monkeypatch):
-    monkeypatch.setattr(main, "single_stepper", lambda state: _boom)
+    monkeypatch.setattr(multiblock, "whole_step", lambda kernels: _boom)
     with pytest.raises(RuntimeExecutionError) as info:
         main.run(_single_args(tmp_path / "out"))
-    assert str(info.value) == ("runtime error (RHS warm-up): case=sod step=0 t=0 dt=0.0001 "
+    assert str(info.value) == ("runtime error (RHS warm-up): case=sod step=0 t=0.0 dt=0.0001 "
                                "grid=16x8x4 original exception=RuntimeError: boom")
 
 
@@ -404,7 +408,7 @@ def test_single_block_time_stepping_failure(tmp_path, monkeypatch):
             raise RuntimeError("boom")
         return cons
 
-    monkeypatch.setattr(main, "single_stepper", lambda state: stepper)
+    monkeypatch.setattr(multiblock, "whole_step", lambda kernels: stepper)
     with pytest.raises(RuntimeExecutionError) as info:
         main.run(_single_args(tmp_path / "out"))
     assert str(info.value) == ("runtime error (time stepping): case=sod step=1 t=0.0 dt=0.0001 "
@@ -440,7 +444,7 @@ def test_multiblock_assembly_failure(tmp_path, monkeypatch):
     setup = multiblock.enter(args)
     monkeypatch.setattr(multiblock, "build_blocks", _boom)
     with pytest.raises(SetupError, match="^multi-block mesh assembly failed: boom") as info:
-        multiblock.run(args, setup)
+        runner.run(runner.prepare(args, setup))
     assert isinstance(info.value.__cause__, RuntimeError)
 
 
@@ -450,7 +454,7 @@ def test_multiblock_warmup_failure(tmp_path, monkeypatch):
     setup = multiblock.enter(args)
     monkeypatch.setattr(multiblock, "solve_step", _boom)
     with pytest.raises(RuntimeExecutionError) as info:
-        multiblock.run(args, setup)
+        runner.run(runner.prepare(args, setup))
     assert str(info.value) == ("runtime error (RHS warm-up): case=external_flow step=0 t=0.0 dt=0.0001 "
                                "blocks=2 original exception=RuntimeError: boom")
 
@@ -469,7 +473,7 @@ def test_multiblock_time_stepping_failure(tmp_path, monkeypatch):
 
     monkeypatch.setattr(multiblock, "solve_step", second_call_fails)
     with pytest.raises(RuntimeExecutionError) as info:
-        multiblock.run(args, setup)
+        runner.run(runner.prepare(args, setup))
     assert str(info.value) == ("runtime error (time stepping): case=external_flow step=1 t=0.0 dt=0.0001 "
                                "blocks=2 original exception=RuntimeError: boom")
     assert calls == [DT, DT]                     # 空跑的一步在前，用的是起点状态
@@ -482,7 +486,7 @@ def test_multiblock_save_failure(tmp_path, monkeypatch):
     monkeypatch.setattr(multiblock, "solve_step", _step_that_changes_nothing)
     monkeypatch.setattr(io, "save_checkpoint", _boom)
     with pytest.raises(RuntimeExecutionError) as info:
-        multiblock.run(args, setup)
+        runner.run(runner.prepare(args, setup))
     target = f"{out}/{io.checkpoint_name('x2', 1)}"
     assert str(info.value) == ("runtime error (saving checkpoint): case=external_flow step=1 t=0.0001 dt=0.0001 "
                                f"blocks=2 output path={target} original exception=RuntimeError: boom")

@@ -231,6 +231,7 @@ class CaseSpec(MutableMapping):
     viscous_convention_note: str = ""       # 粘性口径告警（算例自带说明）
     scheme_invis: Any = None
     scheme_vis: Any = None
+    zone: Any = None                        # 所选 zone 的原名（单块的 CGNS 网格）；内置网格是 None
 
     _FIELDS = None  # 占位，类级缓存见 keys()
 
@@ -372,7 +373,7 @@ def _build_poiseuille(args, params, nk):
                     metrics=block.metrics, coords=block.coords,
                     dif_bound=block.dif_bound,
                     dif_axis_map=block.dif_axis_map,
-                    farfield=farfield)
+                    farfield=farfield, zone=zone.name)
     ni = int(_dimension(args, "ni", 256))
     nj = int(_dimension(args, "nj", 64))
     grid = Grid(ni=ni, nj=nj, nk=nk)
@@ -493,7 +494,7 @@ def _build_external_flow(args, params, nk):
                     coords=block.coords, dif_bound=block.dif_bound,
                     dif_axis_map=block.dif_axis_map,
                     inflow=None if inlet is None else inlet.reshape(5, 1, grid.nj),
-                    farfield=stream)
+                    farfield=stream, zone=zone.name)
 
 
 def _build_plate(args, params, nk):

@@ -23,9 +23,9 @@
 并累加（第七步），最后加上各块的源项，用准备之前的阶段态做组合。**单块走的是同一个函数**：
 :func:`build_single` 把单块的算例装成一块、没有接口的块集，:func:`whole_step` 把整步编成一个
 jit（V1.0 计划 Step 3）；只有单块装出来的那一块带源项（体积力、库的 ``source=``）。
-推进循环（判停、截短、显示和存盘的节奏）在 :mod:`advance`，单块和多块共用；这里只留多块的
-``start`` / ``advance`` / ``run``。检查点每个保存步一个，每块一个数组、带一份块清单；给了
-``--restart`` 就从那张检查点接着算（第八步）。
+推进循环（判停、截短、显示和存盘的节奏）在 :mod:`advance`，启动（装配、回调、续算、预热）在
+:mod:`runner`，单块和多块各只一份；本模块只管拓扑、装配、交换和整步。检查点每个保存步一个，每块一个
+数组、带一份块清单（单块是一块的清单）；给了 ``--restart`` 就从那张检查点接着算（第八步）。
 """
 
 from __future__ import annotations
@@ -42,21 +42,18 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import boundary, config, init, io, mesh_cgns, runtime_config
-from .advance import run as advance_loop
-from .ana import diagnostic_line
+from . import boundary, mesh_cgns, runtime_config
 from .axes import AXIS_NAMES, SIDES, side_axis
 from .boundary import LAP, PERIODIC, MeshInfo
 from .cases import (apply_forcing, check_inlet_profile, external_flow_faces, free_stream,
                     inlet_profile, physical_params)
-from .errors import RuntimeExecutionError, SetupError
+from .errors import SetupError
 from .fields import INFLOW, Grid
 from .mesh import (COORD_KEYS, METRIC_KEYS, compute_metrics_from_coords,
                    pad_coords)
 from .mesh_cgns import (CgnsError, CgnsZone, bc_kind, check_extent, face_axes,
                         face_boundary, side_of_face)
-from .solver import (cfl_report, convective_cfl, inviscid_rhs, largest_cfl, rk3_q1,
-                     rk3_q2, rk3_q3, scales_from_sizes)
+from .solver import inviscid_rhs, rk3_q1, rk3_q2, rk3_q3, scales_from_sizes
 from .viscous import viscous_divergence, viscous_fluxes
 
 CUT, SELF = "cut", "self"             # 接口的类别：块间的普通切口、块内自连接（周期）
@@ -66,13 +63,8 @@ GEOMETRY_ATOL = 1e-12       # 几何容差的下限
 MIN_FACE_VERTICES = 7       # 物理面、块内周期面所在的轴：度量的单侧带
 MIN_DONOR_VERTICES = 5      # 普通切口的供体在法向
 MAX_VERTICES = 2**31 - 1    # 旁记里全局顶点数的上限：CGNS 的下标范围是 32 位整数
-CD_ORDER = {"CD6": 6, "CD8": 8}           # 粘性导数的阶数，单块（main.single_kernels）和多块共用；
+CD_ORDER = {"CD6": 6, "CD8": 8}           # 粘性导数的阶数，单块（runner.single_kernels）和多块共用；
                                           # runtime_config.VIS_ORDERS 是允许的名字，不是这张表
-# 粘性打开而参考温度取缺省值时的提示，与单块 main.run 打印的那一句逐字相同
-REF_T_WARNING = ("WARNING: Ref_T uses the default 288.15 K (air). Ref_T is the dimensional "
-                 "reference temperature (T_REF of the original code); it only affects the "
-                 "temperature curve of mu (mu(T=1)=1/Re does not depend on it); for comparison "
-                 "against the original code, --ref-t must give the same value as the in file.")
 
 
 @dataclass(frozen=True)
@@ -1607,167 +1599,6 @@ def _why_not_sizes(whole) -> str | None:
     return None
 
 
-def _restart(args, built, params):
-    """读多块的检查点，核对网格，给出续算的起点、时间和步号。
-
-    每块以自己的 ``cons0`` 为底，只把内区换成检查点的原始变量换算出的守恒量。报错分
-    两类，与单块相同。``ConfigError``：这一次的输出会覆盖这张检查点、网格对不上。
-    ``SetupError``：检查点读不了、给反了。返回 ({块名: 起点}, t, step, 启动时要提示的事)。
-    """
-    try:
-        meta, blocks, fields = io.load_checkpoint(args.restart, params)
-        step, t = io.restart_clock(meta)
-    except io.CheckpointError as exc:
-        raise SetupError(f"cannot restart from the checkpoint: {exc}") from exc
-    if not blocks:
-        raise SetupError("cannot restart from the checkpoint: it is a single-block checkpoint, "
-                         "a multi-block run can only restart from a multi-block checkpoint")
-    prefix = getattr(args, "out_prefix", None) or args.case
-    clash = io.clobber_step(args.restart, args.out_dir, prefix, step)
-    if clash is not None:
-        raise runtime_config.ConfigError(
-            f"the restart checkpoint {args.restart} would be overwritten by the file this run "
-            f"writes at step {clash} (the step number in its file name is larger than the one "
-            "it records); use another output directory, or move the checkpoint away")
-    zones = [(block.name, (block.grid.ni, block.grid.nj, block.grid.nk)) for block in built.blocks]
-    problems, unchecked = io.check_mesh(meta, args.case, zones, blocks["blocks"])
-    if problems:
-        raise runtime_config.ConfigError(
-            "the restart checkpoint does not match the mesh of this run: " + "; ".join(problems))
-    start, changed, dtype = {}, [], None
-    for block, field in zip(built.blocks, fields):
-        dtype = np.asarray(block.cons0).dtype
-        changed.append(field.dtype != dtype)
-        own = np.array(block.cons0)
-        own[block.grid.inner()] = np.asarray(io.conservative_of(field.astype(dtype), params))
-        start[block.name] = own
-    messages = []
-    if unchecked:
-        messages.append("checkpoint does not record these items; not checked: "
-                        + ", ".join(unchecked))
-    note = io.legacy_case_note(meta, args.case)
-    if note:
-        messages.append(note)
-    if any(changed):
-        messages.append(f"precision changed: the checkpoint is {field.dtype}, this run is "
-                        f"{dtype}, the restarted values will change accordingly")
-    return start, t, step, messages
-
-
-def start(args, setup: MultiSetup, boundary=None) -> SimpleNamespace:
-    """多块路径的准备：从装配做到推进以前。
-
-    命令行和库接口共用这一段：装配各块、编译、启动信息、续算的检查点、报告 CFL 数、
-    预热。精度在这里设置（建任何 JAX 数组以前）；放行校验（``enter``）在它之前，两边
-    都不受精度开关影响。``boundary`` 是库的边界函数（每块一次，只许改本块物理面的
-    窗口，见 :func:`attach_boundaries`），命令行不传。返回推进要用的东西：``args``、
-    ``built``（各块的装配）、``kernels``、``params``、起点 ``cons``（{块名: 守恒量}）、
-    ``t``、``step``，还有 ``prefix``、检查点的块清单 ``listing``、``total_steps``（终点的步号）
-    和 ``where``（运行期错误里说明是几块）。
-    """
-    init.configure_precision(args)
-    whole = _global_sizes(args.mesh)
-    try:
-        built = build_blocks(setup.topology, args, whole)
-        script = getattr(args, "specificboundary", None)
-        if script and boundary is not None:
-            raise SetupError("the special boundary script in the config and the library boundary "
-                             "function cannot be used together: remove specificboundary, or do "
-                             "not pass boundary")
-        if script:
-            built = attach_script_boundaries(built, setup.topology, args)
-        elif boundary is not None:
-            built = attach_boundaries(built, setup.topology, boundary)
-        # external_flow 不强制粘性，生效的粘性就是 args.viscous；导数的阶数与单块同一张表
-        vis_order = CD_ORDER[args.vis_order] if args.viscous else None
-        kernels = compile_blocks(built, setup.flux_scale, vis_order, args.scheme)
-    except mesh_cgns.CgnsError as exc:       # 交换表建完后的自检
-        raise SetupError(f"the multi-block mesh failed validation: {exc}") from exc
-    except runtime_config.ConfigError:
-        raise                                # 入口剖面的问题：照配置错误报
-    except SetupError:
-        raise                                # 特殊边界脚本加载、入口校验的错：原样报
-    except Exception as exc:
-        raise SetupError(f"multi-block mesh assembly failed: {exc}") from exc
-    params = physical_params(args)
-    prefix = getattr(args, "out_prefix", None) or args.case
-    listing = _block_list(built.blocks, _sidecar(args.mesh))
-    print(f"case={args.case} blocks={len(built.blocks)} scheme={args.scheme} "
-          f"viscous={vis_order is not None} precision={config.precision_name()} "
-          f"flux_scale={tuple(setup.flux_scale)} dt-mode=fixed({args.dt}) "
-          f"out-prefix={prefix} "
-          f"config={runtime_config.config_origin(args)}")
-    if vis_order is not None:
-        print(f"vis-order={args.vis_order} Re={params.Re} Ama={params.Ama} "
-              f"Ref_T={params.Ref_T} Pr={params.Pr}")
-        if args.ref_t is None:
-            print(REF_T_WARNING)
-
-    cons, t, step = {block.name: block.cons0 for block in built.blocks}, 0.0, 0
-    if getattr(args, "restart", None):            # 给了空字符串也算没给，从头算
-        cons, t, step, messages = _restart(args, built, params)
-        print(f"restart: file={args.restart} step={step} t={t}")
-        for message in messages:
-            print(f"note: {message}")
-        if getattr(args, "specificboundary", None):
-            print("note: with a special boundary script attached, the restarted run is not "
-                  "guaranteed to agree within tolerance with an uninterrupted run")
-    # 续算以后才报告。算的是初场或检查点内区的状态（入口剖面和壁面点在首个右
-    # 端项里才写）；每个方向先在各块里取最大，再跨块取最大。
-    # 只报告，不改步长
-    print(cfl_report(largest_cfl([
-        convective_cfl(cons[block.name], block.grid, params, block.metrics, block.dxs,
-                       args.dt, block.axes)
-        for block in built.blocks])))
-    # 进循环以前先用起点状态空跑一步、结果丢掉：所有编译都在这一步完成，编译出的错
-    # 和第一步跑出来的错分得开。solve_step 是纯函数，不改变 cons。
-    try:
-        solve_step(kernels, cons, args.dt)
-    except Exception as exc:
-        raise RuntimeExecutionError(
-            "runtime error (RHS warm-up): "
-            f"case={args.case} step=0 t={t} dt={args.dt} "
-            f"blocks={len(built.blocks)} "
-            f"original exception={type(exc).__name__}: {exc}") from exc
-    return SimpleNamespace(args=args, built=built, kernels=kernels, params=params,
-                           cons=cons, t=t, step=step, prefix=prefix, listing=listing,
-                           total_steps=step + io.steps_to_end(t, args.end_time, args.dt),
-                           where=f"blocks={len(built.blocks)}")
-
-
-def advance(started):
-    """多块的推进循环，每算完一步交出 ``(步号, 时间, {块名: 守恒量})``。
-
-    循环本身在 :mod:`advance`，单块和多块共用；这里给出多块的走一步、诊断和存盘：每个显示步
-    对每块各打印一行诊断，每个保存步存一个检查点（R30、R33、KTD10）——检查点里每块一个数组，
-    带一份块清单，``_meta`` 不写 ``N``。
-
-    交出的各块 ``cons`` 带鬼胞，到下一步开始以前有效：走一步的函数可能把输入的缓冲捐出去
-    （单块的整步 jit 捐，多块逐段调度不捐），下一步一开始它就不能再用。要留住这一步的流场，
-    先拷走或者换成原始变量（库接口的 ``steps`` 就是这么做的）。
-    """
-    args, built, kernels = started.args, started.built, started.kernels
-    params, listing = started.params, started.listing
-    return advance_loop(
-        started,
-        step_once=lambda cons, dt: solve_step(kernels, cons, dt).final,
-        diagnose=lambda cons, t, step, seconds: [
-            print(f"{block.name}: " + diagnostic_line(cons[block.name], block.grid, t, step, seconds))
-            for block in built.blocks],
-        save=lambda path, cons, t, step, dt: io.save_checkpoint(
-            path, {f"b{index}": io.primitive_field(cons[block.name], block.grid, params)
-                   for index, block in enumerate(built.blocks)},
-            meta=io.checkpoint_meta(args, params, t, step, dt, viscous=bool(args.viscous),
-                                    mesh={"format": "cgns", "file": args.mesh}),
-            blocks=listing))
-
-
-def run(args, setup: MultiSetup) -> None:
-    """多块运行：:func:`start` 做准备，:func:`advance` 推进，命令行和库共用这两段。"""
-    for _ in advance(start(args, setup)):
-        pass
-
-
 # ---- 入口判定与放行校验 ----
 
 # 多块模式只放行缺省值、显式给出就报错的参数；出处由 runtime_config.where 反查。
@@ -1881,11 +1712,11 @@ def reject_single_block_extras(args) -> None:
 def enter(args) -> MultiSetup | None:
     """入口判定与放行校验。返回 None 表示走单块路径。
 
-    ``main.run`` 在开头调用它，库接口的 ``load`` 也用它（校验同一套）。有网格、没有
-    ``--cgns-zone``、文件里不止一个 zone 时走多块路径。判定只用 zone 元数据：文件
-    打不开、只有一个 zone 时交给单块路径，它的报错与没有多块路径时相同；不止一个
+    ``runner.select_mesh`` 就是它：命令行（``main.run``）和库接口的 ``load`` 开头都走它（校验
+    同一套）。有网格、没有 ``--cgns-zone``、文件里不止一个 zone 时走多块路径。判定只用 zone
+    元数据：文件打不开、只有一个 zone 时交给单块路径，它的报错与没有多块路径时相同；不止一个
     zone 而其中有读不出来的，按多块网格的校验报错。放行校验在读取坐标之前完成。
-    精度不在这里设置（库的调用者有自己的全局精度），挪到了 ``start``——``enter``
+    精度不在这里设置（库的调用者有自己的全局精度），挪到了 ``runner.start``——``enter``
     往后的读网格和剖面校验都不受精度开关影响。
     """
     meta = None

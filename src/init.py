@@ -144,7 +144,7 @@ def state_of(case, args) -> InitState:
     """给已经装配好的算例配上描述、边界执行器和初场（:func:`prepare` 的后半段）。
 
     自己动手改过算例再走正式内核的场合用它（边界测试）：正式入口走 :func:`prepare`。
-    描述和执行器在这一刻定下来（快照），``main.single_kernels`` 用的就是这一份；以后再改
+    描述和执行器在这一刻定下来（快照），``runner.single_kernels`` 用的就是这一份；以后再改
     算例里的网格、步长、边界，要重调它。
     """
     desc = from_case(case)

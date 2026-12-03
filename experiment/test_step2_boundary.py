@@ -24,7 +24,7 @@ if str(_REPO_TAX) not in sys.path:
     sys.path.insert(0, str(_REPO_TAX))
 
 from opencfd_jax.src import boundary, cases, channel, fields, init, multiblock
-from opencfd_jax.src import mesh_data, plate, main, viscous
+from opencfd_jax.src import mesh_data, plate, runner, viscous
 from opencfd_jax.src.fields import (INFLOW, LAP, OUTFLOW, PERIODIC,
                                     PLATE, WALL, Grid)
 
@@ -46,7 +46,7 @@ def _plate_case():
 
 def _first_rhs(case, args, dt=1e-3):
     """正式内核下整步第 1 个阶段的右端项。"""
-    kernels = main.single_kernels(init.state_of(case, args))
+    kernels = runner.single_kernels(init.state_of(case, args))
     return jax.jit(
         lambda q: multiblock.solve_step(kernels, {"b0": q}, dt).du[0]["b0"])(case["cons0"])
 
@@ -321,7 +321,7 @@ def test_callback_order_through_the_kernels():
     case["bc_apply"] = wrapper
     args = argparse.Namespace(case="plate", scheme="UP7", vis_order="CD6",
                               viscous=False)
-    kernels = main.single_kernels(init.state_of(case, args))
+    kernels = runner.single_kernels(init.state_of(case, args))
     with jax.disable_jit():
         trace = multiblock.solve_step(kernels, {"b0": case["cons0"]}, 1e-3)
     # 关闭 JIT 后三个阶段和整步末尾的准备各真实执行一次，里面的特殊回调也就各跑一次。
@@ -439,7 +439,7 @@ def test_single_kernels_use_the_boundary_execution(monkeypatch):
         return real(self, q)
 
     monkeypatch.setattr(boundary.BoundaryExecution, "prepare", record)   # 要在编求解函数以前换
-    kernels = main.single_kernels(state)
+    kernels = runner.single_kernels(state)
     with jax.disable_jit():
         multiblock.solve_step(kernels, {"b0": plate_case["cons0"]}, 1e-3)
     assert len(seen) == 4
@@ -503,7 +503,7 @@ def test_case_side_special_boundary_is_explicit_and_stage_connected():
 
     args = argparse.Namespace(case="sod", scheme="UP7", vis_order="CD6",
                               viscous=False)
-    kernels = main.single_kernels(init.state_of(case, args))
+    kernels = runner.single_kernels(init.state_of(case, args))
     multiblock.solve_step(kernels, {"b0": case["cons0"]}, 1e-3)
     assert special.calls >= 1
 

@@ -31,7 +31,7 @@ from opencfd_jax.src import config
 
 config.enable_x64()
 
-from opencfd_jax.src import init, io, main, multiblock, runtime_config  # noqa: E402
+from opencfd_jax.src import init, io, main, mesh_cgns, multiblock, runner, runtime_config  # noqa: E402
 from opencfd_jax.src.errors import SetupError  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -82,6 +82,16 @@ def _restarting(args, **changes):
     return argparse.Namespace(**{**vars(args), **changes})
 
 
+def _single_restart(args, state):
+    """单块的续算起点：走共享的恢复函数 ``io.restore_run``——读盘、核对网格、以 cons0 为底换内区。
+    返回 (起点, t, step, 启动时要提示的事)。"""
+    blocks = multiblock.build_single(state).blocks
+    cons, t, step, messages = io.restore_run(
+        args, blocks, state.case["params"], single=True,
+        mesh=main._mesh_meta(args, state.desc.grid))
+    return cons["b0"], t, step, messages
+
+
 def _save(path, cons, args, state, step, t):
     """按新格式写一张单块检查点：``cons`` 是含鬼胞的整场。"""
     grid, params = state.desc.grid, state.case["params"]
@@ -126,10 +136,10 @@ def _rewritten(path, **changes):
 
 def _second_step(state, args, checkpoint):
     """不中断的第二步，与从 ``checkpoint`` 续出来的第二步。续算的起点走正式的恢复函数
-    ``main._restart``：读盘、核对网格、以 cons0 为底换内区。返回 (不中断, 续算)。"""
+    ``io.restore_run``：读盘、核对网格、以 cons0 为底换内区。返回 (不中断, 续算)。"""
     one = support.formal_step(state, state.cons0, args.dt)
     _save(checkpoint, one, args, state, 1, args.dt)
-    start, t, step, messages = main._restart(_restarting(args, restart=str(checkpoint)), state)
+    start, t, step, messages = _single_restart(_restarting(args, restart=str(checkpoint)), state)
     assert (t, step, messages) == (args.dt, 1, [])
     return (support.formal_step(state, one, args.dt),
             support.formal_step(state, start, args.dt))
@@ -172,7 +182,7 @@ def test_restart_step_matches_the_uninterrupted_stages(tmp_path):
     """续算那一步的三个阶段右端项、q1、q2、末态，与不中断的第二步在阈值内一致。
 
     不中断的一边第二步接在第一步含鬼胞的末态后面；续算的一边走写盘，再用正式的恢复
-    函数 ``main._restart`` 读盘、核对、回填。
+    函数 ``io.restore_run`` 读盘、核对、回填。
     """
     state = step7.reference()
     args = step7.viscous_args(step7.SOURCE)
@@ -180,7 +190,7 @@ def test_restart_step_matches_the_uninterrupted_stages(tmp_path):
     one = support.formal_step(state, state.cons0, DT)
     plain = support.formal_trace(state, one, DT)
     _save(tmp_path / "c.npz", one, args, state, 1, DT)
-    start, t, step, messages = main._restart(
+    start, t, step, messages = _single_restart(
         _restarting(args, restart=str(tmp_path / "c.npz")), state)
     assert (t, step, messages) == (DT, 1, [])
     again = support.formal_trace(state, start, DT)
@@ -200,6 +210,36 @@ def test_restart_step_matches_the_uninterrupted_run_on_builtin_cases(tmp_path, c
     state = init.prepare(args)
     plain, again = _second_step(state, args, tmp_path / "c.npz")
     _compare_interior(plain, again, state.desc.grid, case)
+
+
+def test_warm_up_runs_on_the_restarted_state(tmp_path, monkeypatch):
+    """先续算、再从实际起点预热（jisen 2026-12-02 定）：预热那一次空走吃的是检查点续出来的场，
+    正式的第一步从同一份没推进过的起点走。"""
+    args = _builtin("sod", tmp_path / "out")
+    (tmp_path / "out").mkdir()
+    state = init.prepare(args)
+    checkpoint = tmp_path / "c.npz"
+    _save(checkpoint, support.formal_step(state, state.cons0, args.dt), args, state, 1, args.dt)
+    seen = []
+    real_whole_step = multiblock.whole_step
+
+    def recording(kernels):
+        stepper = real_whole_step(kernels)
+
+        def step(q, dt):
+            seen.append(np.asarray(q)[:, 4:-4, 4:-4, 4:-4].copy())
+            return stepper(q, dt)
+        return step
+
+    monkeypatch.setattr(multiblock, "whole_step", recording)
+    restarted = _restarting(args, restart=str(checkpoint), end_time=3 * args.dt)
+    runner.run(runner.prepare(restarted, runner.select_mesh(restarted)))
+    [field] = io.load_checkpoint(str(checkpoint))[2]
+    from_checkpoint = np.asarray(io.conservative_of(field, state.case["params"]))
+    assert len(seen) == 3                                    # 预热一次，正式两步
+    for label, got in zip(("预热", "正式的第一步"), seen[:2]):
+        assert np.array_equal(got, from_checkpoint), label
+    assert not np.array_equal(seen[0], np.asarray(state.cons0)[:, 4:-4, 4:-4, 4:-4])
 
 
 # ---- 2. 特殊边界脚本 ----
@@ -339,7 +379,7 @@ def test_restart_from_a_checkpoint_written_before_this_step(tmp_path, capsys):
     old = tmp_path / "old.npz"
     _old_save(old, one, args, state, 1, args.dt)
     plain = support.formal_step(state, one, args.dt)
-    start, t, step, messages = main._restart(_restarting(args, restart=str(old)), state)
+    start, t, step, messages = _single_restart(_restarting(args, restart=str(old)), state)
     assert (t, step) == (args.dt, 1)
     assert len(messages) == 1 and "not checked" in messages[0]
     again = support.formal_step(state, start, args.dt)
@@ -504,7 +544,7 @@ def _compare_stages(built, plain, again, label, viscous):
 
 def _multiblock_second_step(name, viscous, tmp_path):
     """不中断的第二步，与从检查点续出来的第二步。续算的起点走正式的恢复函数
-    ``multiblock._restart``：读盘、核对网格、各块以自己的 cons0 为底换内区。"""
+    ``io.restore_run``：读盘、核对网格、各块以自己的 cons0 为底换内区。"""
     preset = step7.preset(name)
     state = step7.box_reference() if name == "box27" else step7.reference()
     built, params = preset.built, state.case["params"]
@@ -514,7 +554,7 @@ def _multiblock_second_step(name, viscous, tmp_path):
     plain = multiblock.solve_step(kernels, one.final, DT)
     _multi_checkpoint(tmp_path / "c.npz", built, one.final, params, 1, DT, viscous)
     args = support.run_args(name, restart=str(tmp_path / "c.npz"))
-    start, t, step, messages = multiblock._restart(args, built, params)
+    start, t, step, messages = io.restore_run(args, built.blocks, params, single=False)
     assert (t, step, messages) == (DT, 1, [])
     return built, plain, multiblock.solve_step(kernels, start, DT)
 
@@ -612,9 +652,10 @@ def test_multiblock_restart_rejects_a_single_block_checkpoint(tmp_path):
         main.run(_restarting(args, restart=str(single)))
 
 
-@pytest.mark.parametrize("damage", ["not-npz", "no-step", "blocks-list"])
+@pytest.mark.parametrize("damage", ["not-npz", "no-step", "blocks-list", "blocks-empty"])
 def test_multiblock_restart_rejects_damaged_checkpoints(tmp_path, damage):
-    """坏文件、缺步号：与单块的报法相同。块清单是合法的 JSON、但不是对象：也是初始化错误。"""
+    """坏文件、缺步号：与单块的报法相同。块清单是合法的 JSON、但不是对象，或者给了清单却没有块
+    （以前多块会因此跳过块名、尺寸的核对，sol 第 13 轮）：也是初始化错误。"""
     args = support.run_args("x2", out_dir=str(tmp_path), end_time=DT, kstep_save=1, kstep_show=1)
     built = support.blocks("x2")
     params = step7.reference().case["params"]
@@ -631,6 +672,8 @@ def test_multiblock_restart_rejects_damaged_checkpoints(tmp_path, damage):
             blocks = json.loads(z["_blocks"].tobytes().decode("utf-8"))
         if damage == "blocks-list":
             blocks = [1, 2, 3]                  # 以前会裸抛 AttributeError（sol 第 1 轮）
+        elif damage == "blocks-empty":
+            blocks = {}
         else:
             meta = {k: v for k, v in meta.items() if k != "step"}
         io.save_checkpoint(str(path), fields, meta, blocks=blocks)
@@ -710,6 +753,60 @@ def test_meta_records_the_actual_zone_name(tmp_path):
     assert meta["mesh"]["zone"] == "blk-1"
     main.run(_restarting(args, cgns_zone=None, restart=str(checkpoint), end_time=2 * DT,
                          kstep_save=2, kstep_show=2))
+
+
+@needs_source
+def test_starting_and_saving_do_not_open_the_mesh_again(tmp_path, monkeypatch):
+    """zone 的原名是读网格时记下的：装配完以后网格文件读不了，续算、存盘照常，``_meta`` 里还是
+    原名（sol 第 13 轮：以前启动时为了取这个名字又打开一次文件，零步运行也碰网格）。"""
+    args = _restarting(step7.viscous_args(step7.SOURCE), out_dir=str(tmp_path),
+                       end_time=DT, kstep_save=1, kstep_show=1)
+    main.run(args)
+    [first] = tmp_path.glob("*.npz")
+
+    def gone(*args, **kwargs):
+        raise mesh_cgns.CgnsError("(模拟) 网格文件在装配以后读不了了")
+
+    monkeypatch.setattr(mesh_cgns, "zone_title", gone)
+    main.run(_restarting(args, restart=str(first), end_time=2 * DT, kstep_save=2, kstep_show=2))
+    meta, _, _ = io.load_checkpoint(str(tmp_path / io.checkpoint_name(args.out_prefix, 2)))
+    assert meta["mesh"]["zone"] == "blk-1"
+
+
+@needs_source
+def test_restart_rejects_a_checkpoint_whose_block_list_and_meta_disagree(tmp_path):
+    """单块的检查点里，清单记的块名和 ``_meta`` 记的 zone 名对不上：文件改坏了，不续（sol 第 13 轮）。"""
+    args = _restarting(step7.viscous_args(step7.SOURCE), out_dir=str(tmp_path),
+                       end_time=DT, kstep_save=1, kstep_show=1)
+    main.run(args)
+    [first] = tmp_path.glob("*.npz")
+    meta, listed, fields = io.load_checkpoint(str(first))
+    assert listed["blocks"][0]["name"] == meta["mesh"]["zone"] == "blk-1"
+    bad = tmp_path / "bad.npz"
+    io.save_checkpoint(str(bad), {"b0": fields[0]}, meta,
+                       blocks={"blocks": [dict(listed["blocks"][0], name="another-zone")]})
+    with pytest.raises(SetupError, match="block list names the block"):
+        main.run(_restarting(args, restart=str(bad), end_time=2 * DT, kstep_save=2, kstep_show=2))
+
+
+def test_restart_rejects_a_builtin_checkpoint_whose_block_list_name_is_not_b0(tmp_path):
+    """内置网格的检查点，清单里的块名不是 b0（``_meta`` 里 zone 是空串）：也是改坏的，不续（sol 第 14 轮）。"""
+    args = _builtin("sod", tmp_path, "--end-time", "2e-4")
+    state = init.prepare(args)
+    _save(tmp_path / "c.npz", state.cons0, args, state, 1, args.dt)
+    meta, _, fields = io.load_checkpoint(str(tmp_path / "c.npz"))
+    assert meta["mesh"]["zone"] == ""
+    size = [state.desc.grid.ni, state.desc.grid.nj, state.desc.grid.nk]
+    for name in ("b0", "foreign zone"):
+        listed = tmp_path / "listed.npz"
+        io.save_checkpoint(str(listed), {"b0": fields[0]}, meta,
+                           blocks={"blocks": [{"name": name, "size": size}]})
+        restarted = _restarting(args, restart=str(listed))
+        if name == "b0":
+            runner.start(runner.prepare(restarted, runner.select_mesh(restarted)))
+        else:
+            with pytest.raises(SetupError, match="block list names the block"):
+                runner.start(runner.prepare(restarted, runner.select_mesh(restarted)))
 
 
 # ---- 8. 续算的两处不一致（补尾巴 A4）----

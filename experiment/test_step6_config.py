@@ -32,7 +32,7 @@ config.enable_x64()
 
 import jax.numpy as jnp  # noqa: E402
 
-from opencfd_jax.src import init, main, mesh_cgns, multiblock, runtime_config  # noqa: E402
+from opencfd_jax.src import init, main, mesh_cgns, multiblock, runner, runtime_config  # noqa: E402
 from opencfd_jax.src.errors import SetupError  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -368,7 +368,7 @@ def test_multiblock_path_runs_in_fp64(tmp_path):
         args = _resolve(tmp_path)
         setup = multiblock.enter(args)
         assert config.precision_name() == "float32"   # 校验不设精度；精度在 start 里设（库要保住调用者的）
-        multiblock.start(args, setup)
+        runner.start(runner.prepare(args, setup))
         assert config.precision_name() == "float64"
         assert jnp.zeros(1).dtype == jnp.float64
     finally:

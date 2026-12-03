@@ -246,7 +246,7 @@ def load_snapshot(path):
         except Exception:
             pass
     blocks = sorted((k for k in z.files if re.fullmatch(r"b\d+", k)), key=lambda k: int(k[1:]))
-    if len(blocks) > 1 or "_blocks" in z.files:
+    if len(blocks) > 1:
         # 只导出第 0 块会悄悄丢掉其余的；本脚本也没有各块的坐标，拼不回等价单块
         raise ValueError("这是多块的检查点（%d 块），本脚本只转单块的；"
                          "要转多块，请先用 opencfd_jax.src.io.assemble 拼回等价单块" % len(blocks))

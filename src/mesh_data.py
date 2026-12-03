@@ -4,14 +4,16 @@
 现有算例字典仍是唯一可变来源；本模块只在消费者入口由 ``from_case()`` 即时
 构造一个只读快照，不与旧键并列保存。第 2 步起，``boundary.build_execution``
 会把这份描述与 case 回调收敛成唯一一份执行配置。正式运行在 ``init.state_of``
-里一次做完这两步，``main.single_kernels`` 就用那一刻的描述和执行配置：以后再改
+里一次做完这两步，``runner.single_kernels`` 就用那一刻的描述和执行配置：以后再改
 算例，要重调 ``init.state_of``。
 
 描述表达的是**现状**：
 - ``grid`` / ``dxs`` / ``axes`` / ``bcs`` 复用算例里的既有对象和值；
 - 六个面侧只说明该侧当前由哪段既有代码执行（鬼胞填充或算例回调），
   不声称替代壁面状态更新、鬼胞填充或粘性通量处理；
-- ``metrics`` / ``coords`` 只在算例真的提供时引用，没有就保持 ``None``。
+- ``metrics`` / ``coords`` 只在算例真的提供时引用，没有就保持 ``None``；
+- ``zone`` 是读 CGNS 网格时记下的所选 zone 原名，内置网格是 ``None``：检查点的 ``_meta.mesh.zone``
+  从这里取，启动和存盘不再打开网格文件。
 """
 
 from collections.abc import Mapping as MappingABC
@@ -93,6 +95,7 @@ class BlockMesh:
     metrics: Optional[Mapping]
     coords: Optional[Mapping]
     faces: Tuple[FaceBoundary, ...]
+    zone: Optional[str] = None              # 所选 zone 的原名（单块的 CGNS 网格）；其余是 None
 
     def __post_init__(self):
         """确认六侧齐全且按规范顺序排列，方便按名字查找。"""
@@ -415,4 +418,5 @@ def from_case(case: Mapping) -> BlockMesh:
 
     return BlockMesh(grid=grid, dxs=dxs, axes=axes, bcs=bcs,
                      dif_bound=dif_bound, dif_axis_map=dif_axis_map,
-                     metrics=metrics, coords=coords, faces=faces)
+                     metrics=metrics, coords=coords, faces=faces,
+                     zone=case.get("zone"))

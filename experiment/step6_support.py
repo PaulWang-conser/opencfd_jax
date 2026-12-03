@@ -308,11 +308,11 @@ def with_field(state, field) -> np.ndarray:
 
 
 def _formal(state):
-    """正式入口的求解函数和整步 jit（与 main.start 的装配相同），每个单块只编一次。"""
-    from opencfd_jax.src import main, multiblock
+    """正式入口的求解函数和整步 jit（与 runner.start 的装配相同），每个单块只编一次。"""
+    from opencfd_jax.src import multiblock, runner
     key = ("formal", id(state))
     if key not in _BUILT:
-        kernels = main.single_kernels(state)
+        kernels = runner.single_kernels(state)
         _BUILT[key] = kernels, multiblock.whole_step(kernels)
     return _BUILT[key]
 

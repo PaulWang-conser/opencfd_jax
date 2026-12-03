@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import jax.numpy as jnp
 import numpy as np
 
-from opencfd_jax.src import cases, init, main, multiblock, plate
+from opencfd_jax.src import cases, init, multiblock, plate, runner
 from opencfd_jax.src.fields import Grid, INFLOW, LAP, PERIODIC, PLATE, zero_nonperiodic_ghosts
 from opencfd_jax.src.viscous import PhysParams, viscous_rhs
 from opencfd_jax.src.solver import rk3_step
@@ -110,7 +110,7 @@ def test_plate_rhs_preserves_uniform_inlet_flux():
                            plate_h=0.12, plate_dif_bound="0 0 0 0 1 0")
     case = cases.build_case(args)
     q = case["bc_apply"](case["cons0"])
-    trace = multiblock.solve_step(main.single_kernels(init.state_of(case, args)), {"b0": q}, 1e-4)
+    trace = multiblock.solve_step(runner.single_kernels(init.state_of(case, args)), {"b0": q}, 1e-4)
     du = np.asarray(trace.du[0]["b0"])
     # 远离壁面和顶部：入口内外同一均匀来流，应没有通量散度。
     np.testing.assert_allclose(du[:, LAP, LAP + 12, LAP], 0.0, atol=1e-8)

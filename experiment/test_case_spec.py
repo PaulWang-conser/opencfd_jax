@@ -65,7 +65,7 @@ def test_build_case_returns_spec_for_all_public_cases():
 def test_registry_drives_both_entries(tmp_path, monkeypatch, capsys):
     """Step 5 交付 3：注册表是名字单一来源——临时算例从 CLI 与 JSON 双入口
     走到 prepare + 一整步；未知名在 build_case 报可选名。"""
-    from opencfd_jax.src import cases, init, main as main_mod, runtime_config
+    from opencfd_jax.src import cases, init, main as main_mod, runner, runtime_config
 
     def _build_minimal(args, params, nk):
         grid = Grid(8, 8, 4)
@@ -82,7 +82,7 @@ def test_registry_drives_both_entries(tmp_path, monkeypatch, capsys):
         ["--case", "minimal", "--dt", "1e-4", "--end-time", "1e-4"])
     resolved = runtime_config.resolve_args({}, None, args)
     state = init.prepare(resolved)
-    q1 = main_mod.single_stepper(state)(jnp.array(state.cons0), 1e-4)
+    q1 = runner.single_stepper(state)(jnp.array(state.cons0), 1e-4)
     assert q1.shape == state.case.grid.shape
 
     # JSON 入口

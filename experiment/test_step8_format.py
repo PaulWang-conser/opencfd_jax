@@ -71,13 +71,15 @@ def _params():
 # ---- 1. 存盘：单块 ----
 
 def test_single_block_checkpoint_holds_primitive_variables(tmp_path):
-    """文件里恰好 b0 和 _meta；b0 是这一步末态内区的原始变量。"""
+    """文件里恰好 b0、_meta 和一块的块清单；b0 是这一步末态内区的原始变量。"""
     args = _one_step(step7.viscous_args(step7.SOURCE), tmp_path)
     [path] = tmp_path.iterdir()
     assert path.name == io.checkpoint_name(args.out_prefix, 1)
     state = step7.reference()
     with np.load(path, allow_pickle=False) as z:
-        assert sorted(z.files) == ["_meta", "b0"]
+        assert sorted(z.files) == ["_blocks", "_meta", "b0"]
+        assert json.loads(z["_blocks"].tobytes().decode("utf-8")) == {
+            "blocks": [{"name": "blk-1", "size": [100, 40, 40]}]}
         support.same_bits(z["b0"], io.primitive_field(
             support.formal_step(state, state.cons0, args.dt),
             state.desc.grid, state.case["params"]))
@@ -421,3 +423,13 @@ def test_snapshot_to_plt_refuses_a_multiblock_checkpoint(tmp_path):
         "blocks": [{"name": "a", "size": [5, 4, 3]}, {"name": "b", "size": [5, 4, 3]}]})
     with pytest.raises(ValueError, match="多块"):
         module.load_snapshot(str(multi))
+
+
+def test_snapshot_to_plt_reads_a_single_block_checkpoint_with_a_block_list(tmp_path):
+    """正式入口现在给单块的检查点也写一份块清单（只有一块）：照旧只导出这一块。"""
+    module = _snapshot_module()
+    prim = np.random.default_rng(17).uniform(0.5, 1.5, (5, 3, 4, 5))
+    listed = tmp_path / "listed.npz"
+    io.save_checkpoint(str(listed), {"b0": prim}, OLD_META,
+                       blocks={"blocks": [{"name": "b0", "size": [5, 4, 3]}]})
+    support.same_bits(module.load_snapshot(str(listed))[0], prim)
