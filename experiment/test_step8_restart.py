@@ -838,21 +838,22 @@ def test_a_builtin_checkpoint_is_refused_by_a_cgns_run_even_when_the_zone_is_cal
 
 @needs_source
 def test_a_cgns_run_rejects_a_checkpoint_that_records_another_format(tmp_path):
-    """清单的名字和尺寸都对得上，``_meta`` 里的格式却写着内置网格：一块和两块的 CGNS 运行都不续。
-    没记格式的文件照旧能续（sol 第 17 轮）。"""
+    """清单的名字和尺寸都对得上，``_meta`` 里的格式却写着内置网格：一块和两块的 CGNS 运行都不续，
+    同一条冲突只报一遍。没记格式的文件照旧能续（sol 第 17、18 轮）。"""
     args, blocks, params, field = _one_block_run()
     block = blocks[0]
-    listing = {"blocks": [{"name": block.name,
-                           "size": [block.grid.ni, block.grid.nj, block.grid.nk]}]}
-    for name, mesh in (("builtin.npz", {"format": "builtin", "file": ""}),
-                       ("no-format.npz", {"file": "elsewhere.cgns"})):
+    size = [block.grid.ni, block.grid.nj, block.grid.nk]
+    listing = {"blocks": [{"name": block.name, "size": size}]}
+    for name, mesh in (("builtin.npz", {"format": "builtin", "file": "", "size": size}),
+                       ("no-format.npz", {"file": "elsewhere.cgns", "size": size})):
         path = tmp_path / name
         io.save_checkpoint(str(path), {"b0": field},
                            io.checkpoint_meta(args, params, 3 * DT, 3, DT, viscous=False,
                                               mesh=mesh), blocks=listing)
         if name == "builtin.npz":
-            with pytest.raises(runtime_config.ConfigError, match="mesh format differs"):
+            with pytest.raises(runtime_config.ConfigError, match="mesh format differs") as info:
                 _restore_one_block(args, blocks, params, path)
+            assert str(info.value).count("mesh format differs") == 1
         else:
             _restore_one_block(args, blocks, params, path)      # 没记格式：照旧能续
     # 两块的运行：按清单核对过名字和尺寸以后，格式不对照样拒

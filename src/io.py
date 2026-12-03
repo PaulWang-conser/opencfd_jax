@@ -261,8 +261,8 @@ def check_mesh(meta, case, zones, blocks=None) -> tuple[list, list]:
 
     ``zones`` 是按文件顺序排的 [(zone 名或 None, (ni, nj, nk))]，内置网格的 zone 名是
     None。多块的检查点另给 ``blocks``（块清单里各项，含名字和尺寸）。只核对结构，不核对
-    坐标：名字和顶点数都相同的两个网格算同一个。返回 (对不上的项, 没核对到的项)：检查点
-    里记了的项就比，没记的列进第二样。
+    坐标：名字和顶点数都相同的两个网格算同一个。网格的格式不在这里核，由 :func:`restore_run`
+    统一核。返回 (对不上的项, 没核对到的项)：检查点里记了的项就比，没记的列进第二样。
     """
     problems, unchecked = [], []
     if "case" in meta:
@@ -287,9 +287,6 @@ def check_mesh(meta, case, zones, blocks=None) -> tuple[list, list]:
         if mesh["size"] != list(size):
             problems.append(f"mesh size differs: the checkpoint has {mesh['size']}, "
                             f"this run has {list(size)}")
-        if mesh.get("format") != ("builtin" if zone is None else "cgns"):
-            problems.append(f"mesh format differs: the checkpoint has {mesh.get('format')!r}, "
-                             f"this run has {'builtin' if zone is None else 'cgns'}")
         name = mesh.get("zone")
         if zone is not None:
             if name:

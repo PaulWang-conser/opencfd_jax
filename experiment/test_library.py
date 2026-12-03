@@ -301,14 +301,15 @@ def test_a_write_outside_the_window_is_dropped_on_a_single_block(tmp_path, capsy
 
 
 def test_a_boundary_function_with_a_broadcastable_shape_is_refused(tmp_path):
-    """库的边界函数返回能广播的坏形状（整块只有一个值）：第一次取步时报错，消息里有实得和期望的形状。
-    不让它借“窗口外还原”的广播写成一整片边界（sol 第 17 轮）。"""
+    """库的边界函数返回能广播的坏形状（整块只有一个值）：第一次取步就报错，里面套着 ``SetupError``，
+    消息里有实得和期望的形状。不让它借“窗口外还原”的广播写成一整片边界（sol 第 17 轮）。"""
     case = _load(tmp_path, _config(tmp_path / "out"), "case")
     with pytest.raises(RuntimeExecutionError) as bad:
-        oj.run(case, boundary=lambda q, info: jnp.full((5, 1, 1, 1), 2.0))
+        next(oj.steps(case, boundary=lambda q, info: jnp.full((5, 1, 1, 1), 2.0)))
     message = str(bad.value)
     assert "(5, 1, 1, 1)" in message and "(5, 48, 48, 108)" in message
     assert "the library boundary function on block blk-1" in message
+    assert isinstance(bad.value.__cause__, SetupError)
 
 
 def test_a_boundary_function_returning_another_dtype_keeps_the_precision_of_the_state(tmp_path):
@@ -321,6 +322,11 @@ def test_a_boundary_function_returning_another_dtype_keeps_the_precision_of_the_
     touched = oj.run(case, boundary=lambda q, info: jnp.asarray(_density_under("j-")(q, info), jnp.float32))
     assert np.asarray(_one(touched)).dtype == np.float64
     assert _same_blocks(touched, plain)
+    # 包装层本身：float32 的返回值在进“窗口外还原”以前已经是状态的 dtype（只看末态的话，删掉这层
+    # 转换、靠 jnp.where 的提升也能过；sol 第 18 轮）
+    from opencfd_jax.src import multiblock
+    wrapped = multiblock._checked_callback(lambda q, info: jnp.asarray(q, jnp.float32), "x")
+    assert wrapped(jnp.ones((5, 4, 4, 4)), None).dtype == jnp.float64
 
 
 # ---- 5. 多块网格 ----

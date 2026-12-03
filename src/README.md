@@ -140,7 +140,7 @@ JSON 分七组，另有顶层的两个单值字段：
 | `mesh` | `format`（`builtin`/`cgns`）、`file` |
 | `boundary` | `aoa`、`aoss`（自由来流的攻角、侧滑角，单位是度，缺省 0）；`wall_temperature`（壁面的无量纲温度，`external_flow` 必须给）；`inflow_profile`（入口剖面文件，网格有 `BCInflow` 面时必须给，见 1.3）；`outlet_ghost`（出口状态鬼层，`keep` 是缺省，`copy` 是零梯度）。这几项只有 JSON 能给，命令行没有对应的选项（入口剖面另可以用 `--inflow-profile`） |
 | `physics` | `Re`、`Ama`、`ref_t`、`pr`、`tw`（内置网格的 plate 用的壁温，缺省与来流同温） |
-| `numerics` | `scheme`、`vis_order`、`viscous`、`flux_scale`（多块的三轴参考尺度，见 7.1.2） |
+| `numerics` | `scheme`、`vis_order`、`viscous`、`flux_scale`（CGNS 网格的三轴参考尺度，每张都要给，见 1.4） |
 | `time` | `dt`（必填）、`end_time`、`restart` |
 | `output` | `dir`、`kstep_show`、`kstep_save` |
 
@@ -941,9 +941,7 @@ du = -(F_right - F_left) / h
   执行来源（`halo` / `callback` / `callback+halo`）和该侧的边界带开关；
 * `dif_bound`、`dif_axis_map`：保留原码六标志与 JAX 轴映射（平板仍是 `(0,2,1)`）；
   但**执行用的带不再读这六个标志**，改由各面的 kind 派生（见 7.2）；
-* `metrics`、`coords`：只有算例真的提供时才引用；没有就保持 `None`，不伪造；
-* `zone`：读 CGNS 网格时记下的所选 zone 原名，内置网格是 `None`。检查点 `_meta.mesh.zone`
-  从这里取，启动和存盘不再打开网格文件。
+* `metrics`、`coords`：只有算例真的提供时才引用；没有就保持 `None`，不伪造。
 
 描述现在由 `boundary.build_execution` 转成唯一一份 `BoundaryExecution`，求解函数
 （`multiblock.compile_blocks`）用它决定轴级 `bcs` 与 case 回调；描述不写回算例字典，避免出现
@@ -1258,7 +1256,7 @@ python -m opencfd_jax.src.main --case plate `
 | `solver.py`        | 单方向 / 多方向无粘 RHS、声速、SSP-RK3、启动时报告的对流 CFL 数；没有 CFL 自适应步长 |
 | `schemes.py`       | Steger–Warming 分裂、各对流格式、边界面通量带    |
 | `viscous.py`       | 物性、CD6/CD8、单侧导数、应力与粘性通量散度；`viscous_fluxes` 和 `viscous_divergence` 两段供多块在中间交换 `Ev` |
-| `mesh_cgns.py`     | CGNS/HDF5 读取（单块与多 zone）、执行子集校验、BlockMesh 适配与度量（第 4、6 步） |
+| `mesh_cgns.py`     | CGNS/HDF5 读取（一个 zone 或多个）：坐标、边条、1to1 连接，只做结构校验；显式选 zone |
 | `multiblock.py`    | CGNS 网格：入口（选 zone、放行、拓扑校验）、交换表、逐 RK 阶段的编排（第 6 步）；粘性通量的交换和粘性分支（第 7 步）；求解函数单块和多块共用（`build_single`、`compile_blocks`、`solve_step`、`whole_step`） |
 | `channel.py`       | 内部槽道壁面/体积力库；不再是 CLI 算例               |
 | `plate.py`         | 平板形态封装：自由来流常数、入口剖面形状、`apply` = 只写壁面点 |
