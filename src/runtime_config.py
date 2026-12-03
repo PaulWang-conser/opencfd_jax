@@ -79,6 +79,7 @@ _SCHEMA = {
         "dir": ("outpath", "out_dir"),
         "kstep_show": ("int", "kstep_show"),
         "kstep_save": ("int", "kstep_save"),
+        "rolling_plt": ("bool", "rolling_plt"),
     },
 }
 
@@ -582,6 +583,12 @@ def resolve_args(explicit: Mapping[str, Any], config: Config | None,
             sources, "boundary_outlet_ghost",
             "boundary.outlet_ghost only applies to external_flow with a CGNS mesh: the built-in "
             "mesh does not use this switch"))
+    # 滚动输出 plt 只有 CGNS 网格写得出来（每块带着坐标）。内置算例开了就报错，不悄悄跳过。
+    if merged.get("rolling_plt") and fmt != "cgns":
+        raise ConfigError(blame(
+            sources, "rolling_plt",
+            "output.rolling_plt only applies to a CGNS mesh: the built-in cases have no "
+            "coordinates, there is nothing to write"))
 
     # 网格尺寸只保留 i/j/k 入口。JSON 不提供维数（Step 3 口径），
     # 命令行与默认值必须给出正整数。

@@ -342,7 +342,7 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 <tr><td><code>physics</code></td><td><code>Re</code>、<code>Ama</code>、<code>ref_t</code>、<code>pr</code>、<code>tw</code></td></tr>
 <tr><td><code>numerics</code></td><td><code>scheme</code>、<code>vis_order</code>、<code>viscous</code>、<code>flux_scale</code>（CGNS 网格必给，内置网格不能给）</td></tr>
 <tr><td><code>time</code></td><td><code>dt</code>（必给）、<code>end_time</code>、<code>restart</code></td></tr>
-<tr><td><code>output</code></td><td><code>dir</code>、<code>kstep_show</code>、<code>kstep_save</code></td></tr>
+<tr><td><code>output</code></td><td><code>dir</code>、<code>kstep_show</code>、<code>kstep_save</code>、<code>rolling_plt</code></td></tr>
 </table>
 <p>顶层另有两个单值字段：<code>precision</code>（<code>fp64</code> 缺省，或 <code>fp32</code>）和 <code>specificboundary</code>（特殊边界脚本名，第 6 节）。</p>
 
@@ -361,6 +361,7 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 <tr><td><code>dt</code></td><td>固定步长，必给，正的有限数。</td></tr>
 <tr><td><code>end_time</code></td><td>终止物理时间，缺省 0.2，要是正的有限数；到达即停，那一步存盘。</td></tr>
 <tr><td><code>kstep_show</code>、<code>kstep_save</code></td><td>每隔几步打印、存盘，都要是正整数。</td></tr>
+<tr><td><code>rolling_plt</code></td><td>缺省 <code>false</code>。<code>true</code> 时每个保存步存完 npz 顺手写一张 <code>&lt;前缀&gt;-field.plt</code>（见第 14 节）。只有 CGNS 网格能用。</td></tr>
 <tr><td><code>Re</code>、<code>Ama</code>、<code>ref_t</code>、<code>pr</code></td><td>物性：雷诺数、马赫数、参考温度（K）、普朗特数。</td></tr>
 <tr><td><code>aoa</code>、<code>aoss</code></td><td>自由来流的方向，单位度，缺省 0。</td></tr>
 <tr><td><code>wall_temperature</code></td><td>壁温，无量纲，网格有壁面时必给。</td></tr>
@@ -629,11 +630,11 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <h3>入口与配置</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>main.py</code></td><td>223</td><td>命令行入口。<code>main</code> 解析参数、核对输入文件、建输出目录、分发出错；<code>run</code> 把选网格、建算例、启动、推进串起来。</td></tr>
+<tr><td><code>main.py</code></td><td>227</td><td>命令行入口。<code>main</code> 解析参数、核对输入文件、建输出目录、分发出错；<code>run</code> 把选网格、建算例、启动、推进串起来。</td></tr>
 <tr><td><code>runner.py</code></td><td>375</td><td>启动，命令行和库共用：<code>select_mesh</code> 选网格（CGNS 的过入口校验、交回拓扑）；<code>prepare</code> 建算例（内置网格建好，CGNS 只存拓扑），返回 <code>Case</code>；<code>start</code> 装配（内置网格、CGNS 各一个私有函数）、打印启动信息，然后是两边同一段的续算、报告 CFL、从实际起点预热，返回 <code>StartedRun</code>。内置网格的 <code>single_kernels</code>、<code>single_stepper</code> 也在这里。</td></tr>
-<tr><td><code>advance.py</code></td><td>90</td><td>推进循环 <code>run(started)</code> 和它拿到的 <code>StartedRun</code>：取步长、走一步、按节奏诊断和存盘。单块和多块共用。</td></tr>
+<tr><td><code>advance.py</code></td><td>105</td><td>推进循环 <code>run(started)</code> 和它拿到的 <code>StartedRun</code>：取步长、走一步、按节奏诊断和存盘，开了 <code>rolling_plt</code> 时存完顺手写 plt。单块和多块共用。</td></tr>
 <tr><td><code>library.py</code></td><td>148</td><td>库接口 <code>load</code>、<code>run</code>、<code>steps</code>；精度按算例设、用完就还。</td></tr>
-<tr><td><code>runtime_config.py</code></td><td>622</td><td>读 <code>input.json</code> 或配置字典、校验、和命令行合并、推导输出前缀；报错时写清出处。</td></tr>
+<tr><td><code>runtime_config.py</code></td><td>629</td><td>读 <code>input.json</code> 或配置字典、校验、和命令行合并、推导输出前缀；报错时写清出处。</td></tr>
 <tr><td><code>init.py</code></td><td>158</td><td>内置网格的初始状态组装 <code>prepare</code>、<code>state_of</code>；特殊边界脚本的加载。</td></tr>
 <tr><td><code>config.py</code>、<code>errors.py</code></td><td>28、16</td><td>精度开关；三类异常 <code>ConfigError</code>、<code>SetupError</code>、<code>RuntimeExecutionError</code>。</td></tr>
 </table>
@@ -671,6 +672,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
 <tr><td><code>io.py</code></td><td>466</td><td>检查点的读写；续算的起点 <code>restore_run</code>；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
 <tr><td><code>ana.py</code></td><td>24</td><td>每个显示步的一行诊断。</td></tr>
+<tr><td><code>tecplot.py</code></td><td>246</td><td>Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 <code>outputest/snapshot_to_plt.py</code> 共用的编码器。</td></tr>
 <tr><td><code>infile.py</code></td><td>94</td><td>读原码的 in 文件，内置算例和测试用。</td></tr>
 </table>
 </section>
@@ -707,6 +709,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <tr><td><code>--viscous</code>、<code>--vis-order</code></td><td>开粘性；CD6 或 CD8</td></tr>
 <tr><td><code>--Re --Ama --ref-t --pr</code></td><td>物性</td></tr>
 <tr><td><code>--kstep-show</code>、<code>--kstep-save</code></td><td>每隔几步打印、存盘，都要是正整数</td></tr>
+<tr><td><code>--rolling-plt</code></td><td>存完 npz 顺手写一张 <code>&lt;前缀&gt;-field.plt</code>；只有 CGNS 网格能用</td></tr>
 <tr><td><code>--restart</code></td><td>从这张检查点续算</td></tr>
 <tr><td><code>--out-dir</code></td><td>输出目录，缺省 <code>output</code></td></tr>
 <tr><td><code>--flux-scale SX SY SZ</code></td><td>CGNS 网格必给的三轴参考尺度，一块的、多块的都要</td></tr>
@@ -760,6 +763,15 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <tr><td><code>_blocks</code></td><td>块清单。内置网格：只有一项，名字记 <code>b0</code>，和尺寸。CGNS 网格：每块的 zone 名和尺寸；多块的等价整块顶点数、各块的起止下标来自网格旁的旁记，有旁记并且对得上才记，只有一个 zone 的网格不读旁记。CGNS 的 <code>_meta.mesh</code> 只有格式和文件，块名、尺寸都在这一项里。入口合并以前写的检查点没有这一项，照样能续算。</td></tr>
 </table>
 <p>边界函数、源项函数都不进检查点。</p>
+<h3>滚动输出 plt</h3>
+<p>配置里 <code>output.rolling_plt: true</code>，命令行 <code>--rolling-plt</code>，缺省关着。开了以后每个保存步存完 npz，
+同一个目录里多一张 Tecplot 能读的 <code>&lt;前缀&gt;-field.plt</code>，每次替换上一张，磁盘上始终只有最新的一张。
+一块一个 zone，zone 的名字是块名；变量依次是 x、y、z、ρ、u、v、w、T，加派生的 p = ρT/(γ·Ma∞²) 和
+Ma = Ma∞·|V|/√T；一律 float32。zone 的时间是这一步的物理时间，辅助数据里记着步号。</p>
+<p>先写临时文件、写完才替换。写失败（比如磁盘满了）就停算，报运行期错误；这一步的 npz 已经写好、留着，
+旧的 plt 原样不动。只有 CGNS 网格能写：四个内置算例没有坐标数组，开了报配置错误。</p>
+<p>要把存下来的任意一张 npz 转成 plt，用 <code>outputest/snapshot_to_plt.py</code>，它和滚动输出用的是
+同一份编码器（<code>src/tecplot.py</code>）。</p>
 <h3>怎么续算</h3>
 <p>配置里 <code>time.restart</code>，命令行 <code>--restart 检查点</code>。步号和时间从检查点接着算，其余配置以这一次为准。启动时只核对网格：算例名，每个 zone 的名字和顶点数，文件里记了网格格式的连格式一起核；对不上报一行配置错误。检查点里有几个数组，这一次的运行就得有几块：一块的运行只能续一块的检查点（一块的 CGNS 网格，新旧两种写法都能续；内置网格只续内置网格的），多块的只能续多块的。</p>
 <p>这一步是 <code>io.restore_run</code>，单块和多块共用。读回用 <code>io.load_checkpoint(path)</code>，返回 <code>(meta, 块清单, 各块数组)</code>；多块拼回整块用 <code>io.assemble</code>。</p>

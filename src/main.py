@@ -114,6 +114,10 @@ def build_parser(explicit_only=False):
         help="restart from this checkpoint (the current format, or the older single-block format);"
              " when not given, start from the initial field")
     add("--out-dir", default="output")
+    add("--rolling-plt", dest="rolling_plt", action="store_true",
+        help="after every saved checkpoint also write <prefix>-field.plt (Tecplot binary, one zone "
+             "per block, float32) next to it, replacing the previous one; CGNS meshes only "
+             "(JSON key output.rolling_plt, default off)")
     add("--fp64", action="store_true",
         help="FP64 (now the default, kept only for compatibility with old commands)")
     add("--fp32", action="store_true",

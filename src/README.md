@@ -57,6 +57,13 @@ output/sod-istep-00000100.npz
 旁记并且与网格对得上时，还记等价单块的全局顶点数和各块的起止下标。只有一块的 CGNS 网格不读
 旁记，清单里只有块名和尺寸（2026-12-03 起，V1.0 计划 Step 3.5）。
 
+开了 `output.rolling_plt`（命令行 `--rolling-plt`，缺省关）时，每个保存步存完 npz 还会在同一个
+目录写一张 Tecplot 的 `<前缀>-field.plt`，每次替换上一张：一块一个 zone，变量依次是 x、y、z、ρ、
+u、v、w、T、p、Ma（p = ρT/(γ·Ma∞²)，Ma = Ma∞·|V|/√T），一律 float32。先写临时文件、写完才
+替换；写失败就停算，这一步的 npz 留着，旧的 plt 不动。只有 CGNS 网格能写，内置算例开了报配置
+错误（2026-12-04 起，V1.0 计划 Step 4）。编码器在 `src/tecplot.py`，离线转换脚本
+`outputest/snapshot_to_plt.py` 用的也是它。
+
 读回用 `io.load_checkpoint(path)`，把各块的数组拼回等价单块的内区用 `io.assemble`。
 更早的单块检查点都读得出来，也能续算：2026-12-03 以前写的单块 CGNS 检查点（`_meta.mesh` 里
 带 zone 和尺寸，带或不带块清单）、键是 `cons_0` 到 `cons_4` 的最早那一种。
@@ -100,6 +107,7 @@ JSON 里那一个不看；合并以后只核对最终生效的那一个，不存
 | `--Re --Ama --ref-t --pr` | Reynolds 数、参考 Mach 数、有量纲参考温度和 Prandtl 数                 |
 | `--kstep-show`            | 每隔多少整步打印一次诊断；必须是正整数                           |
 | `--kstep-save`            | 每隔多少整步保存一次；必须是正整数；到达终止时间的那一步也会保存           |
+| `--rolling-plt`           | 存完 npz 顺手写一张 `<前缀>-field.plt`（Tecplot 二进制，一块一个 zone，float32）；只有 CGNS 网格能用；JSON 键 `output.rolling_plt` |
 | `--restart`               | 从这张检查点续算；不给或给空字符串，就从初始场算起                     |
 | `--out-dir`               | 输出目录，默认 `output`                                        |
 | `--fp32`                  | 改用 FP32，主要用于性能测试；逐点验证建议保留默认 FP64                        |
@@ -142,7 +150,7 @@ JSON 分七组，另有顶层的两个单值字段：
 | `physics` | `Re`、`Ama`、`ref_t`、`pr`、`tw`（内置网格的 plate 用的壁温，缺省与来流同温） |
 | `numerics` | `scheme`、`vis_order`、`viscous`、`flux_scale`（CGNS 网格的三轴参考尺度，每张都要给，见 1.4） |
 | `time` | `dt`（必填）、`end_time`、`restart` |
-| `output` | `dir`、`kstep_show`、`kstep_save` |
+| `output` | `dir`、`kstep_show`、`kstep_save`、`rolling_plt` |
 
 顶层的两个单值字段是 `precision`（`fp64` 或 `fp32`）和 `specificboundary`
 （`src/special_boundaries/` 下的脚本名，与 plate、channel 互斥；单块和多块都能配）。
@@ -1245,7 +1253,7 @@ python -m opencfd_jax.src.main --case plate `
 | ------------------ | --------------------------------- |
 | `main.py` | 命令行：参数定义、输入文件检查、输出目录、启动出错时的退出方式；`run` 把选网格、建算例、启动、推进串起来 |
 | `runner.py` | 启动，命令行和库共用：`select_mesh`（选网格：内置网格还是 CGNS 网格）、`prepare`（建算例，返回 `Case`）、`start`（装配、启动信息、续算、CFL、预热，返回 `StartedRun`）；内置网格的 `single_kernels`、`single_stepper` |
-| `advance.py` | 推进循环（`run`）和它拿到的 `StartedRun`：取步长、走一步、按节奏诊断和存盘；单块和多块共用 |
+| `advance.py` | 推进循环（`run`）和它拿到的 `StartedRun`：取步长、走一步、按节奏诊断和存盘，开了 `rolling_plt` 时存完顺手写 plt；单块和多块共用 |
 | `library.py` | 库接口：`load`、`run`、`steps`，边界函数拿到的网格信息（1.5） |
 | `init.py`           | 初始化编排：解析配置、精度、网格、数组、初场和边界组装 |
 | `runtime_config.py`| `input.json` 读取 / 校验 / 合并 / 输出前缀（第 3 步） |
@@ -1266,6 +1274,7 @@ python -m opencfd_jax.src.main --case plate `
 | `infile.py`        | 原码 in 文件键值解析（内部库；无正式入口）              |
 | `ana.py`           | 平均总能量、NaN 检查和诊断行                  |
 | `io.py`            | NPZ 检查点读写、续算的起点（`restore_run`：读检查点、核对网格、换内区）、原始量与守恒量的换算 |
+| `tecplot.py`       | Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 `outputest/snapshot_to_plt.py` 共用的编码器 |
 | `utils/exact_riemann.py` | Sod 的 Riemann 精确解，仅用于验证           |
 | `utils/clbl.py` | 可压层流边界层的逐站推进（CLBL 的转写），给算例算入口剖面 |
 | `utils/wall_jets.py` | 壁面射流的边界函数：速度入口 `sine_jet`、压力入口 `pressure_jet`（圆孔、矩形区），运行脚本里交给库的 `boundary=` |

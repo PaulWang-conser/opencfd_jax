@@ -1,6 +1,7 @@
 """推进循环：单块和多块共用的一份（V1.0 计划 Step 3、Step 3 之后的入口合并）。
 
 判停、步长截短、计时、显示和存盘的节奏、运行期错误的包装、``done`` 行都在这里。
+开了 ``output.rolling_plt`` 时，每个保存步存完 npz 顺手写一张 ``<前缀>-field.plt``（:mod:`tecplot`）。
 ``started`` 是启动函数的返回值，带着本次的 ``args``、有序的 ``blocks``、``params``、起点
 ``cons``（{块名: 数组}）、``t``、``step``、``total_steps``、``prefix``、``step_once(cons, dt)``
 和检查点布局。单块的 ``step_once`` 在里面把数组拆开交给整步 jit，多块直接走
@@ -15,7 +16,7 @@ from dataclasses import dataclass
 import time
 from typing import Any
 
-from . import io
+from . import io, tecplot
 from .ana import diagnostic_line
 from .errors import RuntimeExecutionError
 
@@ -86,5 +87,19 @@ def run(started: StartedRun):
                     "runtime error (saving checkpoint): "
                     f"case={args.case} step={step} t={t} dt={dt} {started.where} "
                     f"output path={path} original exception={type(exc).__name__}: {exc}") from exc
+            if getattr(args, "rolling_plt", False):
+                # 存完 npz 顺手写一张 plt（jisen 2026-12-04 定）：一块一个 zone，一律 float32，
+                # 每次替换同一个文件。写不成就停算：npz 已经写好，旧的 plt 原样不动。
+                path = f"{args.out_dir}/{started.prefix}-field.plt"
+                try:
+                    zones = [tecplot.field_zone(block, fields[f"b{index}"], params, t, step)
+                             for index, block in enumerate(blocks)]
+                    tecplot.write_plt(f"{args.case} step {step} t={t:g}", tecplot.VARIABLES, zones,
+                                      path, precision="float32")
+                except Exception as exc:
+                    raise RuntimeExecutionError(
+                        "runtime error (saving plt): "
+                        f"case={args.case} step={step} t={t} dt={dt} {started.where} "
+                        f"output path={path} original exception={type(exc).__name__}: {exc}") from exc
         yield step, t, cons
     print(f"done: t={t:.4f}, steps={step}, wall={time.time() - t0:.2f}s")
