@@ -99,15 +99,14 @@ def test_meta_lists_the_new_settings_and_keeps_the_old_ones(tmp_path):
     assert {key: value for key, value in on_meta.items() if key != "viscous"} == {
         key: value for key, value in off_meta.items() if key != "viscous"}
     assert on_meta["vis_order"] == args.vis_order and on_meta["precision"] == config.precision_name()
-    assert on_meta["mesh"] == {"format": "cgns", "file": str(step7.SOURCE), "zone": "blk-1",
-                               "size": [100, 40, 40]}
-    # 原有的项不变
+    assert on_meta["mesh"] == {"format": "cgns", "file": str(step7.SOURCE)}
+    # 原有的项不变；V1.0 计划 Step 3.5 起一块的 CGNS 运行按多块的写法存，不再记 N
     params = step7.reference().case["params"]
-    assert set(on_meta) == {"t", "step", "dt", "case", "N", "scheme", "gamma", "Re", "Ama",
+    assert set(on_meta) == {"t", "step", "dt", "case", "scheme", "gamma", "Re", "Ama",
                             "Ref_T", "Pr", "viscous", "vis_order", "precision", "mesh"}
     assert on_meta["step"] == 1 and on_meta["t"] == pytest.approx(DT)
     assert on_meta["dt"] == pytest.approx(DT) and on_meta["case"] == "external_flow"
-    assert on_meta["N"] == 100 and on_meta["scheme"] == "WENO7"
+    assert on_meta["scheme"] == "WENO7"
     assert on_meta["gamma"] == params.gamma and on_meta["Re"] == params.Re
     assert on_meta["Ama"] == params.Ama and on_meta["Ref_T"] == params.Ref_T
     assert on_meta["Pr"] == params.Pr

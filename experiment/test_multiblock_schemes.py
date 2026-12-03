@@ -36,7 +36,7 @@ pytestmark = pytest.mark.skipif(not X2.exists(), reason="x2 synthetic mesh missi
 
 
 def _config(out, mesh, scheme, precision="fp64", viscous=False, steps=STEPS, restart=None):
-    """external_flow 的一份配置：常数剖面，走 ``steps`` 步；多块给参考尺度，整块不给。"""
+    """external_flow 的一份配置：常数剖面，走 ``steps`` 步；参考尺度整块和多块都给（同一组数）。"""
     time = {"dt": DT, "end_time": steps * DT}
     if restart is not None:
         time["restart"] = str(restart)
@@ -45,11 +45,10 @@ def _config(out, mesh, scheme, precision="fp64", viscous=False, steps=STEPS, res
            "boundary": {"aoa": 0.0, "aoss": 0.0, "wall_temperature": 1.0,
                         "inflow_profile": str(support.CONST_PROFILE)},
            "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
-           "numerics": {"scheme": scheme, "viscous": viscous, "vis_order": "CD8"},
+           "numerics": {"scheme": scheme, "viscous": viscous, "vis_order": "CD8",
+                        "flux_scale": list(SCALE)},
            "time": time,
            "output": {"dir": str(out), "kstep_show": 1, "kstep_save": 1}}
-    if mesh != SOURCE:
-        cfg["numerics"]["flux_scale"] = list(SCALE)
     if precision == "fp32":
         cfg["precision"] = "fp32"
     return cfg

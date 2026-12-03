@@ -227,7 +227,7 @@ def write_assembled(mesh, out_dir) -> SimpleNamespace:
     _replace(sidecar, lambda path: path.write_text(
         json.dumps(note, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"))
     _replace(copy, lambda path: shutil.copyfile(mesh, path))
-    mesh_cgns.read_cgns_zone(single, validate=True)
+    multiblock.build_topology(mesh_cgns.read_cgns_zones(single))   # 拼完的整块按求解器的标准再校验一遍
     return SimpleNamespace(single=single, copy=copy, sidecar=sidecar,
                            size=whole.size, scale=scales_from_sizes(whole.size))
 

@@ -52,8 +52,9 @@ JISEN_FACES = [("i-", "farfield"), ("i+", "outflow"), ("j-", "wall"), ("j+", "fa
 SIDES = ("i-", "i+", "j-", "j+", "k-", "k+")
 
 
-def _faces(zone):
-    return [(face.side, face.kind) for face in mesh_cgns.to_block_mesh(zone).faces]
+def _faces(path):
+    """一张只有一个 zone 的网格六面的边条，按 i-、i+、j-、j+、k-、k+ 排；走正式的拓扑校验。"""
+    return support.face_kinds(path)
 
 
 # ---- 1. jisen 的网格 ----
@@ -70,8 +71,9 @@ def test_jisen_mesh_assembles_into_the_equivalent_single_block(tmp_path, capsys)
     assert [[entry["name"], entry["start"], entry["stop"]]
             for entry in note["blocks"]] == [
         [name, list(start), list(stop)] for name, (start, stop) in JISEN_BOXES.items()]
-    whole = mesh_cgns.read_cgns_zone(work / "Multiblock-single.cgns", validate=True)
-    assert whole.vertex_size == (300, 50, 50) and _faces(whole) == JISEN_FACES
+    whole = mesh_cgns.one_zone(work / "Multiblock-single.cgns")
+    assert whole.vertex_size == (300, 50, 50)
+    assert _faces(work / "Multiblock-single.cgns") == JISEN_FACES
     for zone in zones:
         (i0, j0, k0), (i1, j1, k1) = JISEN_BOXES[zone.name]
         for key in COORD_KEYS:
@@ -96,16 +98,16 @@ def test_jisen_mesh_assembles_into_the_equivalent_single_block(tmp_path, capsys)
 @pytest.mark.parametrize("preset", ["x2", "t3"])
 def test_assembling_an_acceptance_mesh_gives_back_the_source_mesh(tmp_path, preset):
     done = write_assembled(support.mesh_path(preset), tmp_path / "work")
-    whole, source = (mesh_cgns.read_cgns_zone(path) for path in (done.single, DEFAULT_SRC))
+    whole, source = (mesh_cgns.one_zone(path) for path in (done.single, DEFAULT_SRC))
     assert whole.vertex_size == source.vertex_size == (100, 40, 40)
-    assert _faces(whole) == _faces(source)
+    assert _faces(done.single) == _faces(DEFAULT_SRC)
     for key in COORD_KEYS:
         np.testing.assert_array_equal(whole.coords[key], source.coords[key])
     assert done.scale == (1521, 3861, 3861)        # 与第六步验收里多块运行填的一样
 
 
 def test_ranges_written_backwards_on_both_sides_still_line_up(tmp_path):
-    zone = mesh_cgns.read_cgns_zone(DEFAULT_SRC, validate=False)
+    zone = mesh_cgns.one_zone(DEFAULT_SRC)
     specs = split_zone(zone, preset_blocks("x2", zone.vertex_size))
     backwards = [replace(spec, connections=tuple(
         replace(conn, point_range=(conn.point_range[1], conn.point_range[0]),
@@ -114,7 +116,7 @@ def test_ranges_written_backwards_on_both_sides_still_line_up(tmp_path):
     mesh = tmp_path / "backwards.cgns"
     build_multizone(mesh, backwards)
     done = write_assembled(mesh, tmp_path / "work")
-    whole = mesh_cgns.read_cgns_zone(done.single)
+    whole = mesh_cgns.one_zone(done.single)
     for key in COORD_KEYS:
         np.testing.assert_array_equal(whole.coords[key], zone.coords[key])
 
@@ -191,7 +193,7 @@ def test_shared_vertices_with_different_copies_cannot_be_assembled():
 def test_internal_physical_faces_are_refused(tmp_path):
     """2×2 四块：去掉一条切口、相贴的两面各设一道挡板（BCWall），其余切口仍连通——
     每个面要么全物理要么全接口，求解器认得；拼整块会丢掉这道内部边界，拒绝。"""
-    zone = mesh_cgns.read_cgns_zone(DEFAULT_SRC, validate=False)
+    zone = mesh_cgns.one_zone(DEFAULT_SRC)
     blocks = [("blk-a", (0, 51, 0, 21, 0, 40)), ("blk-b", (50, 100, 0, 21, 0, 40)),
               ("blk-c", (0, 51, 20, 40, 0, 40)), ("blk-d", (50, 100, 20, 40, 0, 40))]
     specs = split_zone(zone, blocks)

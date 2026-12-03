@@ -322,8 +322,9 @@ ZoneBC_t
 
 ### 5.3 与 `opencfd_jax` 现有 kind 的映射
 
-下表是读取器 `src/mesh_cgns.py` 实际执行的映射，kind 的定义见 `src/boundary.py`。
-标「不执行」的 `BCType` 在严格模式下报错并打印 patch 名，不静默取默认：
+下表是 `src/mesh_cgns.py` 的 `bc_kind` 实际执行的映射，kind 的定义见 `src/boundary.py`。
+标「不执行」的 `BCType` 由拓扑校验（`src/multiblock.py` 的 `build_topology`）报错并点名那条
+边条，不静默取默认：
 
 | CGNS `BCType` | kind | 说明 |
 | --- | --- | --- |
@@ -336,8 +337,8 @@ ZoneBC_t
 | `BCWall` | `WALL` | 无滑移；热条件由算例给出，配 CGNS 的 `external_flow` 设为等温壁。`BCWallViscous` 不执行 |
 | `BCWallViscousIsothermal` + `BCDataSet/DirichletData/Temperature` | 不执行 | 等温壁的数据集尚未接入 |
 | `BCWallViscousHeatFlux` | 不执行 | 定热流；现有代码没有热流入口 |
-| 同块 identity 整面自连接（同轴两个面互补） | `PERIODIC` | 单块路径只接受 `Transform=(1,2,3)` 的相对整面；多块路径还接受跨块的 1to1，见 §7 |
-| 1to1 跨块连接 | 只在多块路径执行 | 接口面不进六侧描述，由 `src/multiblock.py` 按静态交换表处理；同样只接受 `Transform=(1,2,3)` |
+| 同块 identity 整面自连接（同轴两个面互补） | `PERIODIC` | 只接受 `Transform=(1,2,3)` 的相对整面，按块内周期处理，见 §7 |
+| 1to1 跨块连接 | 接口面 | 接口面不进六侧描述，由 `src/multiblock.py` 按静态交换表处理；同样只接受 `Transform=(1,2,3)` |
 | 平板底面的等温壁（原码 `plate`） | 不经 CGNS | 读取器不产生 `PLATE`；CGNS 的 `external_flow` 里壁面是 `BCWall`→`WALL` |
 
 ### 5.4 实测：CFL3D 写出来的 BC 长什么样
@@ -427,45 +428,38 @@ with h5py.File("grid.cgns", "w") as f:
 
 ---
 
-## 7. Step 4 读取口径（已实现部分）
+## 7. 程序的读取口径（V1.0 计划 Step 3.5 起，一个 zone 和多个 zone 同一套）
 
-1. **只做 `ZoneType = Structured`**：`Unstructured` 直接报"不支持"并列出块名；二维 zone
-   （任一 `VertexSize <= 1`）也拒绝。
-2. **逐块读**：`VertexSize → Grid(ni,nj,nk)`，`CellSize` 检查 `+1` 关系；多 zone 文件
-   用 `--cgns-zone` 指定一个 zone 就只读这一块，不给就读全部 zone，不止一个时走多块
-   路径（见本节末尾）。
-3. **坐标**：读顶点 `CoordinateX/Y/Z`（注意 h5py 维度反转），**顶点即离散点**，不做八点
-   平均、不转格心；坐标按 `(nk,nj,ni)` 进入 `pad_coords` 和 `compute_metrics_from_coords`。
-4. **鬼胞**：LAP=4 由 `mesh.pad_coords` 自己补；当前 reader 拒绝 `Rind>0`，不把 CGNS rind
-   当现成鬼胞。
-5. **BC**：遍历 `ZoneBC_t` 下所有 `BC_t`，按 `BCType` 字符串 + `PointRange` 建面表；
-   当前执行子集是 `BCWall`→`WALL`、同轴成对的 `BCSymmetryPolar`→`PERIODIC`、
-   `BCExtrapolate/BCOutflow/BCOutflowSubsonic`→`OUTFLOW`、
-   `BCOutflowSupersonic`→`NONREFLECTING`（项目约定）、`BCFarfield`→`FARFIELD`、
-   `BCInflow`→`INFLOW`；其余（`BCInflowSubsonic`、`BCInflowSupersonic`、`BCWallViscous*`、
-   `BCSymmetryPlane` 等）在严格模式下报错并打印 patch 名，不退化。真实样例
-   `multi_hdf5.cgns` 的 Zone 1 在严格模式下首先被 `Ilo_Seg 1 / BCSymmetryPlane` 拒绝。
-   `BCFarfield` 是**单面**：
-   只有被标记的那个面是远场，同轴对侧可以是 `BCWall`/`BCOutflow` 等不同 kind；
-   本步不读 `BCDataSet`，缺省来流由算例侧提供为物理 +x 方向均匀来流。
-6. **1to1**：单块路径只接受同块、`Transform=(1,2,3)` 的整面 identity 自连接，两范围
-   互补时标 `PERIODIC`；跨块连接只在多块路径执行，带 `Periodic_t` 的连接（同块自连接
-   也一样）在读取器就拒绝。
-7. **自检**：单块路径已实现并写进测试的是 `CellSize + 1 == VertexSize`，以及同块
-   自连接的两个方向记录互补。
+读取在 `src/mesh_cgns.py` 的 `read_cgns_zones`，只做结构校验；能不能算由 `src/multiblock.py`
+的 `build_topology` 说了算。以单块为输入的工具走 `one_zone`：文件里恰好一个 zone，或者显式
+选一个，不悄悄拿第一个。
 
-**多块路径（第 6 步）已经做的检查**（`src/multiblock.py` 的 `build_topology`，按先后）：
+**读取器**（只抛 `CgnsError`，消息里带 zone 名和边条、连接的原名）：
 
-- 文件只有一个 `CGNSBase_t`，所有 zone 都是三维 `Structured`，zone 名互不重复；
-- 读文件时出的异常：入口探测只为选路径，探不出来就交回单块路径，由它照旧报错；多块
-  路径上，读坐标、校验时出的异常都报成“多块网格没有通过校验”：读取器自己的报错保留
-  原消息，其余异常的消息里带着原始异常的类型和文字，能知道是哪个 zone 时也带着 zone 名。Base 下打不开的链接（悬空
-  的软链接、缺失的外部文件）点名报错，不跳过；
-- 读连接时：边条和连接的容器按节点类型找，不看名字（`ZoneGridConnectivity_t` 可以不止
-  一个、名字不固定）。带 `Periodic_t` 的 1to1 连接在读取器就拒绝，消息点名那条连接：
-  跨块的是周期接缝（两个对应的周期面分属两块），求解器不支持，周期要留在同一个块内；
-  同块自连接带了它也不收。节点按 label 认，直接挂在连接下的（不在
-  `GridConnectivityProperty_t` 里）同样查得出；
+- 文件只有一个 `CGNSBase_t`，`CellDimension` 和 `PhysicalDimension` 都是 3；
+- 每个 zone 是三维 `Structured`：`Unstructured` 报"不支持"并列出 zone 名；`VertexSize` 的任一
+  维 ≤ 1、`CellSize` 和 `VertexSize` 不差 1 也拒绝。显式选 zone（`--cgns-zone`、
+  `oj.load(zone=…)`）时名字按归一化以后的原名匹配（两头的空白、连续的空格不算），必须恰好
+  一个；空名、找不到、重名都报错；
+- 坐标：读顶点 `CoordinateX/Y/Z`（注意 h5py 维度反转），**顶点即离散点**，不做八点平均、
+  不转格心；坐标按 `(nk,nj,ni)` 存放，鬼胞（LAP=4）由程序自己补。拒绝 `Rind>0`（不把 CGNS
+  rind 当现成鬼胞）、`CellCenter`、`PointList`；
+- BC：遍历 `ZoneBC_t` 下所有 `BC_t`，类型原样读出（`FamilySpecified` 经 `FamilyName_t`、
+  `FamilyBC_t` 解析，找不到 Family 点名报错），`PointRange` 不超出 zone 的顶点数。本项目不读
+  `BCDataSet`，来流、壁温由算例侧提供；
+- 1to1：只认 `GridConnectivity1to1_t`，一般的 `GridConnectivity_t` 拒绝；带 `Periodic_t` 的
+  连接在读取器就拒绝，消息点名那条连接（jisen 2026-11-29 定：跨块的周期接缝求解器不支持，
+  周期要留在同一个块内；同块自连接也不带它）。容器和 `Periodic_t` 都按 label 认，不看名字：
+  边条和连接的容器可以改名、可以不止一个，藏在 `GridConnectivityProperty_t` 里或者直接挂在
+  连接下的 `Periodic_t` 同样查得出。范围不在这里验界，留给拓扑校验，让它排在 `Transform`
+  之后报。
+
+**拓扑校验**（`build_topology`，按先后；一个 zone 和多个 zone 同一套）：
+
+- 读文件、校验时出的异常都报成"CGNS 网格没有通过校验"：读取器自己的报错保留原消息，其余
+  异常的消息里带着原始异常的类型和文字，能知道是哪个 zone 时也带着 zone 名。Base 下打不开
+  的链接（悬空的软链接、缺失的外部文件）点名报错，不跳过——少读一个 zone 会悄悄算错；
+- zone 名互不重复（供体按原名解析）；
 - 每条连接：`Transform` 是 `(1,2,3)`（缺省即是），落在块的侧面上，低侧面接供体同轴的
   高侧面（或反过来），供体范围不超出供体，接收范围不超出本块、下标从 1 起，两个
   切向轴的有向增量分别相等，两侧一同倒写才合法。这几项里 `Transform` 最先查；
@@ -474,11 +468,13 @@ with h5py.File("grid.cgns", "w") as f:
   不能混用；
 - 几何：切口两侧对应顶点的坐标重合，坐标含非有限值的报错。容差取两侧坐标最大
   绝对值（不小于 1）的 10⁻⁶，最小 10⁻¹²，接口报告里印出这个数；
-- 边条是落在某个侧面上的面片，类型在可执行子集内；
+- 边条是落在某个侧面上的面片，类型在可执行子集内（§5.3 的表），不认的报错并点名那条边条；
 - 覆盖表：每个面元恰好被一条边条或一段连接覆盖，带面积的重叠和缺口都报错；
-- 每个面归类为物理面、接口面或块内周期面；边条段与连接段并存、边条段类型不同，
-  都报错；
+- 每个面归类为物理面、接口面或块内周期面；边条段与连接段并存、同一个面上边条段的类型
+  不同，都报错；`BCSymmetryPolar` 的两个面必须同块同轴成对；
 - 尺寸：物理面和块内周期面所在的轴至少 7 个顶点，切口的供体在法向至少 5 个。
+
+壁面只能放在 j 向的两个面上：配在别的面上，装配时由边界执行器报错。
 
 **粘性项（第 7 步）复用同一张交换表**：粘性打开时，各块算出自己的粘性通量 `Ev` 以后，
 按守恒量的那张交换表再交换一次。`Ev` 是 12 个平面，最前面一根轴整段一起搬；下标的
@@ -487,7 +483,7 @@ with h5py.File("grid.cgns", "w") as f:
 粘性右端项读不到块角的鬼胞，有测试。做法见 `src/README.md` 的 7.1.2。
 
 **留给以后的**：翻转和轴交换的连接（第 10 步再定）；`GridConnectivity_t`（非匹配
-界面，第 10 步）。CFL3D 的 `multi_hdf5.cgns` 在多块路径上
+界面，第 10 步）。CFL3D 的 `multi_hdf5.cgns` 在拓扑校验里
 读到的第一条不合法连接是 `Zone   1 / 1to1InterfaceA   1`，`Transform=[1,-2,3]`。
 
 ---

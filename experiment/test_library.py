@@ -111,7 +111,7 @@ def test_load_reads_the_config_and_the_mesh(tmp_path):
     assert info.ghosts("k+") == (slice(44, 48), slice(4, 44), slice(4, 104))
     assert info.edge("j-") == (slice(4, 44), slice(4, 5), slice(4, 104))
     assert info.edge("i+") == (slice(4, 44), slice(4, 44), slice(103, 104))
-    zone = mesh_cgns.read_cgns_zone(SOURCE)
+    zone = mesh_cgns.one_zone(SOURCE)
     for name, key in zip("xyz", ("Axx", "Ayy", "Azz")):
         assert info.coords[name].shape == (40, 40, 100)
         np.testing.assert_array_equal(info.coords[name], zone.coords[key])
@@ -421,7 +421,7 @@ def _two_lonely_zones(tmp_path):
     """一个文件里两个互不相连的 zone，各是参考网格的一整块；入口面换成出口，免去
     剖面旁记（这里只看多块跑得起来，不看来流）。"""
     from Grid.make_cgns_fixture import ZoneSpec, build_multizone
-    zone = mesh_cgns.read_cgns_zone(SOURCE, validate=False)
+    zone = mesh_cgns.one_zone(SOURCE)
     path = tmp_path / "lonely.cgns"
     build_multizone(path, [ZoneSpec(name, dict(zone.coords), tuple(
         (bc.name, "BCOutflow" if bc.bc_type == "BCInflow" else bc.bc_type,

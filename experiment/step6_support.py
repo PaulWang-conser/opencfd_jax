@@ -212,6 +212,29 @@ def single_state(args):
                            cons0=block.cons0, built=built, name=block.name)
 
 
+def single_checkpoint(path, args, state, cons, step, t, dt, viscous=False) -> None:
+    """按正式入口现在的写法存一张一块的 CGNS 检查点：``_meta`` 里只有格式和文件，块清单记 zone 的
+    原名和尺寸（V1.0 计划 Step 3.5 起）。``cons`` 是 ``state`` 那一块含鬼胞的整场。"""
+    from opencfd_jax.src import io
+    grid, params = state.desc.grid, state.case["params"]
+    io.save_checkpoint(
+        str(path), {"b0": io.primitive_field(cons, grid, params)},
+        meta=io.checkpoint_meta(args, params, t, step, dt, viscous,
+                                {"format": "cgns", "file": args.mesh}),
+        blocks={"blocks": [{"name": state.name, "size": [grid.ni, grid.nj, grid.nk]}]})
+
+
+def face_kinds(path, zone=None) -> list:
+    """一张只有一个 zone 的网格六面的边条种类，按 i-、i+、j-、j+、k-、k+ 排；接口面记
+    ``interface``。网格先过正式的拓扑校验，过不了就报错。"""
+    from opencfd_jax.src import mesh_cgns, multiblock
+    from opencfd_jax.src.axes import SIDES
+    topology = multiblock.build_topology(mesh_cgns.read_cgns_zones(path, zone))
+    [only] = topology.zones
+    kinds = multiblock._face_kinds(topology, only.name)
+    return [(side, kinds[side]) for side in SIDES]
+
+
 def box_single() -> Path:
     """box27 的等价单块网格文件：25×25×25 的长方体写成六个面全是 ``BCFarfield`` 的单 zone。"""
     if "box-single" not in _BUILT:

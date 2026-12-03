@@ -73,10 +73,10 @@ def _layer(col, grid, layer):
 
 def test_default_keeps_outlet_ghosts():
     state = _state()
-    grid = state.case["grid"]
+    grid = state.desc.grid
     outlet = state.execution.faces[1]
     assert outlet.kind == "outflow" and "halo" not in outlet.params
-    q = jnp.asarray(state.case["cons0"])
+    q = jnp.asarray(state.cons0)
     for layer in range(1, 5):
         q = _ghost(q, grid, layer, 7.0 + layer)
     out = _col(np.asarray(state.execution.prepare(q)))
@@ -88,9 +88,9 @@ def test_default_keeps_outlet_ghosts():
 
 def test_copy_mirrors_boundary_point_each_prepare():
     state = _state("copy")
-    grid = state.case["grid"]
+    grid = state.desc.grid
     assert state.execution.faces[1].params["halo"] == "copy"
-    q = jnp.asarray(state.case["cons0"])
+    q = jnp.asarray(state.cons0)
     for layer in range(1, 5):
         q = _ghost(q, grid, layer, 7.0 + layer)       # 故意放错值
     out = _col(np.asarray(state.execution.prepare(q)))
@@ -98,15 +98,15 @@ def test_copy_mirrors_boundary_point_each_prepare():
     assert not np.any(last == 7.0 + 1), "边界点本身不应被鬼层的错值污染"
     for layer in range(1, 5):
         np.testing.assert_array_equal(_layer(out, grid, layer), last)
-    full = np.asarray(state.execution.prepare(jnp.asarray(state.case["cons0"])))
+    full = np.asarray(state.execution.prepare(jnp.asarray(state.cons0)))
     again = np.asarray(state.execution.prepare(jnp.asarray(full)))
     np.testing.assert_array_equal(again, full)       # 连续两次 prepare 幂等
 
 
 def test_copy_changes_only_outlet_state_ghosts():
     keep, copy = _state(), _state("copy")
-    grid = keep.case["grid"]
-    q = jnp.asarray(keep.case["cons0"]).at[:, 10, 10, 4 + grid.ni + 1].set(7.0)
+    grid = keep.desc.grid
+    q = jnp.asarray(keep.cons0).at[:, 10, 10, 4 + grid.ni + 1].set(7.0)
     a = np.asarray(keep.execution.prepare(q))
     b = np.asarray(copy.execution.prepare(q))
     changed = (a != b).any(axis=0)              # (nk, nj, ni) 含鬼胞

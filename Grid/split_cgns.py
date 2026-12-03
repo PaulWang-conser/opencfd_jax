@@ -281,7 +281,7 @@ def write_preset(preset, out_dir, src=None) -> Path:
         if out.resolve() == source.resolve():
             raise SystemExit("the output path must not equal the source mesh: the derived mesh "
                              "must not overwrite the source file")
-        zone = mesh_cgns.read_cgns_zone(source, validate=False)
+        zone = mesh_cgns.one_zone(source)
     blocks = preset_blocks(preset, zone.vertex_size)
     specs = split_zone(zone, blocks)
     sidecar = {"preset": preset,

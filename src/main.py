@@ -17,7 +17,7 @@ import sys
 
 import numpy as np
 
-from . import io, runner, runtime_config
+from . import runner, runtime_config
 from .errors import SetupError
 
 
@@ -142,12 +142,6 @@ def resolve_cli(parsed):
                     runtime_config.blame(None, positive, "cannot both be given"))
             explicit[positive] = False
     return config_path, explicit
-
-
-def _mesh_meta(args, grid):
-    """检查点 ``_meta`` 里的网格一项，实现在 :func:`io.mesh_meta`。``examples/ETDNS`` 和
-    ``examples/LaminarSWBLI`` 的 ``make_initial_field.py`` 用的是这个名字。"""
-    return io.mesh_meta(args, grid)
 
 
 def run(args):

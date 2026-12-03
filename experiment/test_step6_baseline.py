@@ -57,7 +57,7 @@ def test_metrics_match_samples(name):
         want = data[f"metrics_{name}"]
         jac_bounds = data["metric_jac_bound"]
         keys = [str(k) for k in data["metric_keys"]]
-    zone = mesh_cgns.read_cgns_zone(MESHES[name])
+    zone = mesh_cgns.one_zone(MESHES[name])
     padded = {key: mesh.pad_coords(value, periodic=PERIODIC)
               for key, value in zone.coords.items()}
     blocks = np.stack([

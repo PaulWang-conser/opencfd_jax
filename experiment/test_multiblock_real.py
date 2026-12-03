@@ -124,7 +124,7 @@ def test_one_step_from_the_free_stream(tmp_path, assembled, capsys, viscous, ord
 def _start(tmp_path, single, multi, sidecar, viscous):
     """第 0 步的两份检查点，出自同一份光滑扰动场。
 
-    整块的那份带它自己的 zone 和 ``b0``；多块的那份带按文件顺序的块清单和各块的数组。
+    两份都带按文件顺序的块清单和各块的数组。
     """
     state = support.single_state(single)
     grid, params = state.desc.grid, state.case["params"]
@@ -135,10 +135,7 @@ def _start(tmp_path, single, multi, sidecar, viscous):
     cons = np.zeros(grid.shape)
     cons[grid.inner()] = field
     single_file = tmp_path / "start-single.npz"
-    io.save_checkpoint(
-        str(single_file), {"b0": io.primitive_field(cons, grid, params)},
-        meta=io.checkpoint_meta(single, params, 0.0, 0, DT, viscous,
-                                main._mesh_meta(single, grid), ni=grid.ni))
+    support.single_checkpoint(single_file, single, state, cons, 0, 0.0, DT, viscous)
     topology = multiblock.enter(multi).topology
     built = multiblock.build_blocks(topology, multi, SIZE)
     note = json.loads(sidecar.read_text(encoding="utf-8"))
@@ -240,7 +237,7 @@ def _wall_jet(v_jet, i_jet, by_position=True):
 
 
 def _library(mesh, out, restart, viscous, order, scale=None):
-    """库的算例，配置写成字典：从第 0 步的检查点起走 ``STEPS`` 步。多块给参考尺度。"""
+    """库的算例，配置写成字典：从第 0 步的检查点起走 ``STEPS`` 步。参考尺度整块和多块都要给。"""
     numerics = {"scheme": "WENO7", "viscous": viscous, "vis_order": order}
     return oj.load({
         "case": {"name": "external_flow"},
@@ -329,14 +326,14 @@ def test_a_boundary_function_gives_the_same_result_as_the_whole_block(
     start = _start(tmp_path, _args(tmp_path, assembled.single, "start-single", **numerics),
                    _args(tmp_path, assembled.copy, "start-multi", **numerics,
                          **{"numerics.flux_scale": list(SCALE)}), assembled.sidecar, viscous)
-    x = np.asarray(mesh_cgns.read_cgns_zone(assembled.single, validate=False).coords["Axx"])
+    x = np.asarray(mesh_cgns.one_zone(assembled.single).coords["Axx"])
     x_shock = 0.5 * (x[0, 0, 100] + x[0, 0, 101])      # 取在两个格点之间，离哪条切口都远
     if which == "farfield":
         boundary = _farfield_shock(start.params.Cv, x_shock)
     else:
         boundary = _wall_jet(V_JET, I_JET)
     whole = list(oj.steps(_library(assembled.single, tmp_path / "single", start.single,
-                                   viscous, order), boundary=boundary))
+                                   viscous, order, SCALE), boundary=boundary))
     multi = _library(assembled.copy, tmp_path / "multi", start.multi, viscous, order, SCALE)
     pieces = list(oj.steps(multi, boundary=boundary))
     assert [step for step, _, _ in whole] == [step for step, _, _ in pieces] == list(range(1, STEPS + 1))

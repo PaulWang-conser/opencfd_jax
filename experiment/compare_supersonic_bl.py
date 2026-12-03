@@ -30,7 +30,7 @@ NPZ = os.environ.get(
     "BL_NPZ",
     r"D:\Desktop\ocfd2jax\opencfd_jax\experiment\cases\supersonic-long-output"
     r"\testcgnstest-istep-00002000.npz")
-zone = mesh_cgns.read_cgns_zone(MESH)
+zone = mesh_cgns.one_zone(MESH)
 y_c = zone.coords["Ayy"][zone.coords["Ayy"].shape[0] // 2, :, 0]  # (nj,)
 d = np.load(NPZ)
 rho, rhou, rhov, E = (d[f"cons_{i}"] for i in (0, 1, 2, 4))

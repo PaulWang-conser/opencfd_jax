@@ -13,6 +13,7 @@
   3. pad_coords 非周期轴是线性外推（鬼胞坐标不恒定）。
 """
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -25,10 +26,15 @@ config.enable_x64()
 import jax.numpy as jnp  # noqa: E402
 
 from opencfd_jax.src import mesh  # noqa: E402
-from opencfd_jax.src import mesh_cgns  # noqa: E402
 from opencfd_jax.src.viscous import PhysParams, viscous_rhs  # noqa: E402
 
 MESH = Path(__file__).resolve().parents[1] / "Grid" / "testcgnstest.cgns"
+
+REPO = Path(__file__).resolve().parents[1]
+for path in (REPO, REPO / "experiment"):
+    sys.path.insert(0, str(path))
+
+import step6_support as support  # noqa: E402
 
 
 def test_pad_coords_nonperiodic_extrapolates():
@@ -45,9 +51,8 @@ def test_pad_coords_nonperiodic_extrapolates():
 @pytest.mark.skipif(not MESH.exists(), reason="testcgnstest.cgns missing")
 def test_viscous_sin_goldstandard_interior_exact():
     """u=0.1·sin(y)（T=1 恒定）过粘性算子：内区精确等于 −μk²A·sin(ky)。"""
-    zone = mesh_cgns.read_cgns_zone(str(MESH))
-    blk = mesh_cgns.build_cgns_block(zone)
-    grid, metrics, y = blk.grid, blk.metrics, zone.coords["Ayy"]
+    state = support.single_state(support.external_flow_args(MESH))
+    grid, metrics, y = state.desc.grid, state.desc.metrics, state.desc.coords["Ayy"]
     params = PhysParams(gamma=1.4, Ama=2.0, Re=1000.0, Ref_T=288.15, Pr=0.72)
     Cv = 1.0 / (1.4 * 0.4 * 4.0)
     A, k = 0.1, 1.0

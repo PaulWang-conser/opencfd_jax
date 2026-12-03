@@ -7,7 +7,7 @@
   4. 参考尺度的三个分量按 i、j、k 的顺序到达 inviscid_rhs；
   5. 保存时机与单块相同，每个保存步一个文件，里面每块一个数组，带块清单；显示步对
      每块各打印一行诊断；
-  6. 全周期小网格的中心块跳过物理准备；``main.run`` 按 zone 的个数选路径；注入的
+  6. 全周期小网格的中心块跳过物理准备；显式选一个带切口的 zone 由拓扑校验拒绝；注入的
      初场被使用；比较函数能报出最差的变量、位置和数值。
 """
 
@@ -108,7 +108,7 @@ def test_rk_combination_uses_the_ssp_rk3_coefficients():
 
 def test_one_block_without_interfaces_matches_the_formal_path():
     state = support.reference()
-    zone = mesh_cgns.read_cgns_zone(support.SOURCE)
+    zone = mesh_cgns.one_zone(support.SOURCE)
     single = multiblock.build_blocks(multiblock.build_topology((zone,)), state.args)
     assert single.tables == ()
     kernels = multiblock.compile_blocks(single, support.FLUX_SCALE)
@@ -262,14 +262,11 @@ def test_center_block_skips_prepare_and_matches_a_farfield_single_block():
     support.compare(formal[state.desc.grid.inner()], back, "box27")
 
 
-def test_main_run_chooses_the_path_by_zone_count(tmp_path):
-    _run("x2", tmp_path / "many", end_time=DT)
-    assert [p.name for p in (tmp_path / "many").iterdir()] == [
-        io.checkpoint_name("x2", 1)]
-    # 显式选了 zone 就走原路径；这一块带着跨块的连接，原路径照旧拒绝它
-    args = _args("x2", out_dir=str(tmp_path / "one"), end_time=DT,
-                 cgns_zone="blk-i0j0k0", flux_scale=None)
-    with pytest.raises(SetupError, match="only same-block self-connection periodicity is supported"):
+def test_an_explicit_zone_with_a_cut_connection_is_rejected(tmp_path):
+    """显式选一个 zone 也走同一个入口：选中的块带着通向另一块的连接，缺的供体由拓扑校验
+    报出来，不另开一条读法（V1.0 计划 Step 3.5）。"""
+    args = _args("x2", out_dir=str(tmp_path / "one"), end_time=DT, cgns_zone="blk-i0j0k0")
+    with pytest.raises(SetupError, match="donor zone 'blk-i1j0k0' does not exist"):
         main.run(args)
     assert not (tmp_path / "one").exists() or not list((tmp_path / "one").iterdir())
 

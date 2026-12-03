@@ -44,7 +44,7 @@ DOCUMENTED = {
 
 @pytest.fixture(scope="module")
 def source():
-    return mesh_cgns.read_cgns_zone(SOURCE, validate=False)
+    return mesh_cgns.one_zone(SOURCE)
 
 
 def _face_codes(zone):
@@ -157,7 +157,7 @@ def test_a_source_with_1to1_connections_is_refused():
     """源网格带着 1to1 连接（Poiseuille 夹具用自连接表示周期）：切网格的工具在入口拒绝，
     周期只认边条写法（jisen 2026-11-29 定；sol 第 5 轮）。"""
     from Grid.split_cgns import _cartesian, _parts, split_zone
-    zone = mesh_cgns.read_cgns_zone(REPO / "Grid" / "fixtures" / "poiseuille_box.cgns", validate=False)
+    zone = mesh_cgns.one_zone(REPO / "Grid" / "fixtures" / "poiseuille_box.cgns")
     assert zone.connections and all(conn.donor_zone == zone.name for conn in zone.connections)
     with pytest.raises(ValueError, match="source mesh carries 1to1 connections.*1to1 self-connections"):
         split_zone(zone, _cartesian(_parts(([8], [], []), zone.vertex_size)))

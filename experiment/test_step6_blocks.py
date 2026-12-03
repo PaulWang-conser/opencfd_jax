@@ -84,7 +84,7 @@ def single():
 def _source_coords(preset):
     if preset == "box27":
         return box_source().coords
-    return mesh_cgns.read_cgns_zone(support.SOURCE, validate=False).coords
+    return mesh_cgns.one_zone(support.SOURCE).coords
 
 
 # ---- 1. 内区的度量 ----
@@ -163,7 +163,7 @@ def test_face_ghosts_of_blocks_match_the_single_block(preset, single):
 
 def test_short_block_pads_physical_faces_by_the_global_axis_length():
     left = support.blocks("x2i6")["blk-i0j0k0"]     # i 向只有 7 个顶点，i- 是入口
-    source = mesh_cgns.read_cgns_zone(support.SOURCE, validate=False).coords
+    source = mesh_cgns.one_zone(support.SOURCE).coords
     for key in COORDS:
         first, inner = source[key][..., 0], source[key][..., 1:5]
         mirror = 2.0 * first[..., None] - inner[..., ::-1]
@@ -264,7 +264,7 @@ def test_default_initial_state_fills_the_interior_with_the_inlet_state(preset, s
     note = support.sidecar(preset)
     for block in support.blocks(preset).blocks:
         _same(np.asarray(block.cons0)[block.grid.inner()],
-              np.asarray(state.case["cons0"])[(slice(None),) + _window(note, block.name)],
+              np.asarray(state.cons0)[(slice(None),) + _window(note, block.name)],
               block.name)
         ghosts = np.asarray(block.cons0).copy()
         ghosts[block.grid.inner()] = 0.0

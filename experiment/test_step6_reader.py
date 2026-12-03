@@ -1,8 +1,8 @@
 """第六步的多 zone 读取与写入（U1）。
 
-锁四件事：
-  1. 单 zone 文件用 ``read_cgns_zones`` 读，结果与 ``read_cgns_zone(validate=False)``
-     逐个相同：名字、尺寸、坐标、边条、连接；
+锁五件事：
+  1. 真实文件上按名字选一个 zone 读出来的，和整文件读出来的同一个 zone 逐项相同；
+     只有一块的网格用 ``one_zone`` 读，尺寸、坐标轴序、边条和连接都是文件里原样的；
   2. 多 zone 文件按文件顺序返回，名字里的连续空格原样保留；没有 ``Transform`` 节点时
      按 identity；带 ``Periodic_t`` 的连接（跨块的周期接缝，或同块自连接带了它）在
      读取器就拒绝；
@@ -74,12 +74,15 @@ def _assert_same_zone(a, b):
                  marks=pytest.mark.skipif(not CFL3D.exists(),
                                           reason="CFL3D sample missing")),
 ])
-def test_zones_match_the_single_reader(path):
+def test_an_explicit_pick_matches_the_full_read_on_real_files(path):
+    """真实文件上（Family 边条、同块自连接、多 zone 的样例），按名字选一个 zone 读出来的，
+    和整文件读出来的同一个 zone 逐项相同。"""
     zones = mesh_cgns.read_cgns_zones(path)
     assert zones
     for zone in zones:
-        _assert_same_zone(
-            zone, mesh_cgns.read_cgns_zone(path, zone=zone.name, validate=False))
+        picked = mesh_cgns.read_cgns_zones(path, zone=zone.name)
+        assert len(picked) == 1
+        _assert_same_zone(picked[0], zone)
 
 
 # ---- 2. 多 zone 文件的读取 ----
@@ -292,56 +295,9 @@ def test_several_bases_are_rejected_by_name(tmp_path):
         mesh_cgns.read_cgns_zones(path)
 
 
-def test_single_reader_keeps_the_order_it_had_before_step6(tmp_path):
-    """单块读取 ``read_cgns_zone`` 逐个 Base 先验维数、再列出它的 zone。两个 Base 各坏
-    一处时，先报排在前面那个 Base 的错。这是第六步之前就有的次序，这里锁的是原有行为，
-    不是期望行为。对照的依据见下一个测试的说明。"""
-    import h5py
 
-    path = tmp_path / "two_broken_bases.cgns"
-    shutil.copyfile(PLATE, path)
-    with h5py.File(path, "r+") as f:
-        f["Base/nowhere"] = h5py.SoftLink("/no/such/node")     # Base A：列 zone 时出错
-        _add_node(f, "Base B", "CGNSBase_t")                    # Base B：没有维数数据
-    with pytest.raises(AttributeError):
-        mesh_cgns.read_cgns_zone(path)
-
-
-def test_single_reader_keeps_its_raw_errors_on_damaged_files(tmp_path):
-    """残缺的文件在单块读取里抛的是原始异常，不是 ``CgnsError``。这是第六步之前就有的
-    行为，这里锁的是它；要让这些报错变成带名字的 ``CgnsError``，得作为对单块路径的
-    有意改动另行决定。
-
-    对照的依据（2026-11-24）：把提交前的 ``src/mesh_cgns.py`` 单独载入，对 64 个正常和
-    残缺的文件，按每个文件适用的方式各读若干次（缺省、``validate=False``；每个 zone 名
-    两种，带不带可执行校验；再选一个不存在的 zone），共 422 次；每一次抛出的异常类型
-    和消息、或者读出的内容，都与现在的 ``read_cgns_zone`` 逐项相同。"""
-    import h5py
-
-    def base_without_data(f):
-        del f["Base"][" data"]
-
-    def base_with_dangling_link(f):
-        f["Base/nowhere"] = h5py.SoftLink("/no/such/node")
-
-    def sizes_are_text(f):
-        node = _zone_groups(f)[0]
-        del node[" data"]
-        node.create_dataset(" data", data=np.full((3, 3), b"x", "S3"))
-
-    for damage, error in ((base_without_data, KeyError),
-                          (base_with_dangling_link, AttributeError),
-                          (sizes_are_text, ValueError)):
-        path = tmp_path / "damaged.cgns"
-        shutil.copyfile(PLATE, path)
-        with h5py.File(path, "r+") as f:
-            damage(f)
-        with pytest.raises(error):
-            mesh_cgns.read_cgns_zone(path)
-
-
-def test_both_readers_raise_only_cgns_errors_on_damaged_files(tmp_path):
-    """两个公开读取器只抛 ``CgnsError``。残缺的方式枚举不完，这里列的是实际被找到过
+def test_the_readers_raise_only_cgns_errors_on_damaged_files(tmp_path):
+    """两个公开读取器（``read_cgns_zones``、``zone_metadata``）只抛 ``CgnsError``。残缺的方式枚举不完，这里列的是实际被找到过
     会漏出裸异常的四种：Base 缺维数数据、根下有悬空链接、标成 Base 的节点是标量
     数据集、zone 名含非 UTF-8 的字节。``read_cgns_zones`` 对四种都报错；``zone_metadata``
     不查 Base 的维数、跳过悬空的链接，所以前两种它不报错，只是不许抛别的异常。"""
@@ -403,10 +359,9 @@ def test_zone_metadata_reports_every_zone_in_file_order(tmp_path):
     读不出的尺寸是 None；原因与读取器的报错是同一句话。"""
     import h5py
 
-    path = tmp_path / "meta.cgns"
-    build_multizone(path, [block("Zone  2", 6, 5, 4), block("Zone 1", 5, 4, 3),
-                           block("Zone 3", 5, 4, 3)])
-    with h5py.File(path, "r+") as f:
+    specs = [block("Zone  2", 6, 5, 4), block("Zone 1", 5, 4, 3), block("Zone 3", 5, 4, 3)]
+
+    def damage(f):
         node = f["Base/Zone 1/ZoneType"]
         del node[" data"]
         node.create_dataset(
@@ -414,7 +369,15 @@ def test_zone_metadata_reports_every_zone_in_file_order(tmp_path):
         third = f["Base/Zone 3"]
         del third[" data"]
         third.create_dataset(" data", data=np.array([[5], [4], [0]], dtype=np.int32))
-        _add_node(f, "Base 2", "CGNSBase_t", [3, 3])
+
+    path, single_base = tmp_path / "meta.cgns", tmp_path / "one-base.cgns"
+    for target in (path, single_base):
+        build_multizone(target, specs)
+    with h5py.File(path, "r+") as f:
+        damage(f)
+        _add_node(f, "Base 2", "CGNSBase_t", [3, 3])     # 元数据不挑文件结构，两个 Base 照样列
+    with h5py.File(single_base, "r+") as f:
+        damage(f)
     good, unstructured, misshapen = mesh_cgns.zone_metadata(path)
     assert (good.name, good.zone_type, good.vertex_size, good.cell_size, good.problem) == (
         "Zone  2", "Structured", (6, 5, 4), (5, 4, 3), None)
@@ -423,8 +386,8 @@ def test_zone_metadata_reports_every_zone_in_file_order(tmp_path):
     assert unstructured.problem == "Zone 1: ZoneType='Unstructured'; only Structured is supported"
     assert (misshapen.name, misshapen.vertex_size, misshapen.problem) == (
         "Zone 3", None, "Zone 3: the Zone_t data needs shape (3,3), got (3, 1)")
-    with pytest.raises(CgnsError) as info:        # 读取器对同一个 zone 的报错
-        mesh_cgns.read_cgns_zone(path, zone="Zone 1")
+    with pytest.raises(CgnsError) as info:        # 读取器对同一个 zone 的报错（读取器只认单个 Base）
+        mesh_cgns.read_cgns_zones(single_base, zone="Zone 1")
     assert str(info.value) == unstructured.problem
 
 
@@ -462,3 +425,94 @@ def test_writer_round_trip_is_bitwise(tmp_path):
             (c.name, c.donor, _zero_based(c.point_range),
              _zero_based(c.point_range_donor), (1, 2, 3))
             for c in spec.connections]
+
+
+# ---- 5. 只有一块的网格：one_zone ----
+
+def test_one_zone_reads_the_fixture_as_it_is():
+    """顶点尺寸和单元尺寸差 1；坐标是顶点心的 (nk, nj, ni) 序；两条壁面边条、四条同块的
+    identity 自连接（原来 Step 4 的单块读取器盯着这几样，V1.0 计划 Step 3.5 并到这里）。"""
+    zone = mesh_cgns.one_zone(POISEUILLE)
+    assert zone.name == "Zone 1"
+    assert zone.vertex_size == (16, 16, 8)
+    assert zone.cell_size == (15, 15, 7)
+    dx = 2.0 * np.pi / zone.ni
+    dz = 2.0 * np.pi / zone.ni
+    dy = 1.0 / zone.nj
+    assert zone.coords["Axx"].shape == (zone.nk, zone.nj, zone.ni)
+    assert zone.coords["Axx"][0, 0, 0] == pytest.approx(0.5 * dx)
+    assert zone.coords["Axx"][0, 0, -1] == pytest.approx((zone.ni - 0.5) * dx)
+    assert zone.coords["Ayy"][0, 0, 0] == pytest.approx(0.5 * dy)
+    assert zone.coords["Azz"][0, 0, 0] == pytest.approx(0.0)
+    assert zone.coords["Azz"][-1, 0, 0] == pytest.approx((zone.nk - 1) * dz)
+    assert {b.bc_type for b in zone.bcs} == {"BCWall"}
+    assert {b.name for b in zone.bcs} == {"Jhi", "Jlo"}
+    assert len(zone.connections) == 4
+    for conn in zone.connections:
+        assert conn.donor_zone == zone.name
+        assert conn.transform == (1, 2, 3)
+
+
+def test_one_zone_picks_by_normalized_name_and_refuses_to_guess(tmp_path):
+    """给名字时两头的空白、名字里的连续空格不算，找不到报错；文件里不止一个 zone 又没给
+    名字时报错，不悄悄拿第一个。"""
+    assert mesh_cgns.one_zone(POISEUILLE, zone="  Zone   1 ").name == "Zone 1"
+    with pytest.raises(CgnsError, match="no unique zone"):
+        mesh_cgns.one_zone(POISEUILLE, zone="missing")
+    path = tmp_path / "two.cgns"
+    build_multizone(path, [block("Zone 1", 6, 5, 4), block("Zone 2", 5, 4, 3)])
+    with pytest.raises(CgnsError, match=r"has 2 zones: \['Zone 1', 'Zone 2'\]; give the zone name"):
+        mesh_cgns.one_zone(path)
+    assert mesh_cgns.one_zone(path, zone="Zone 2").name == "Zone 2"
+
+
+def test_one_zone_reports_a_missing_file_as_a_cgns_error(tmp_path):
+    with pytest.raises(CgnsError, match="cannot open"):
+        mesh_cgns.one_zone(tmp_path / "missing.cgns")
+
+
+def test_one_zone_rejects_a_periodic_property_nested_under_a_1to1(tmp_path):
+    """GridConnectivityProperty/Periodic 层级不许漏检（曾只查直接子节点）。"""
+    path = tmp_path / "neg.cgns"
+    shutil.copyfile(POISEUILLE, path)
+    with h5py.File(path, "r+") as f:
+        node = f["Base/Zone 1/ZoneGridConnectivity/1to1Ilo"]
+        prop = node.create_group("GridConnectivityProperty")
+        prop.attrs["label"] = np.bytes_("GridConnectivityProperty_t")
+        per = prop.create_group("Periodic")
+        per.attrs["label"] = np.bytes_("Periodic_t")
+    with pytest.raises(CgnsError, match="Periodic_t"):
+        mesh_cgns.one_zone(path)
+
+
+def test_the_fixture_assembles_with_periodic_wall_faces_and_uniform_metrics():
+    """fixture 装配出来：六面依次是周期、周期、壁面、壁面、周期、周期；度量里固定内点的
+    Ajac 在均匀网格上等于解析值（原来 Step 4 的适配器盯着这两样）。"""
+    import step6_support as support
+    from opencfd_jax.src.axes import SIDES
+    assert support.face_kinds(POISEUILLE) == list(zip(
+        SIDES, ("periodic", "periodic", "wall", "wall", "periodic", "periodic")))
+    zone = mesh_cgns.one_zone(POISEUILLE)
+    state = support.single_state(support.external_flow_args(POISEUILLE))
+    grid = state.desc.grid
+    assert (grid.ni, grid.nj, grid.nk) == (16, 16, 8)
+    dx = 2.0 * np.pi / zone.ni
+    dy = 1.0 / zone.nj
+    dz = 2.0 * np.pi / zone.ni
+    ajar = np.asarray(state.desc.metrics["Ajac"])
+    assert ajar.shape == (zone.nk + 8, zone.nj + 8, zone.ni + 8)
+    assert ajar[4, 4, 4] == pytest.approx(1.0 / (dx * dy * dz), rel=2e-3)
+
+
+@pytest.mark.skipif(not CFL3D.exists(), reason="CFL3D sample missing")
+def test_the_real_sample_is_read_with_its_bc_types_kept():
+    """真实样例的边条类型原样读出（``BCSymmetryPlane`` 不过滤）；能不能算由拓扑校验说了算
+    （见 test_step6_topology）。"""
+    zone, = mesh_cgns.read_cgns_zones(CFL3D, zone="Zone 1")
+    assert zone.vertex_size == (2, 123, 25)
+    assert zone.cell_size == (1, 122, 24)
+    types = {b.name: b.bc_type for b in zone.bcs}
+    assert types["Jlo_Seg   1"] == "BCFarfield"
+    assert types["Ilo_Seg   1"] == "BCSymmetryPlane"
+    assert any(set(c.point_range_donor) == {(0, 122, 0), (1, 98, 0)}
+               for c in zone.connections)

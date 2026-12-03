@@ -1,37 +1,32 @@
-"""HDF5/CGNS 单块结构网格读取与执行适配。
+"""HDF5/CGNS 结构网格的读取。
 
-分层口径：
-- ``read_cgns_zone`` 只负责把文件读成 ``CgnsZone``，保留原始 BCType、PointRange
-  和 1to1 连接；``validate=True`` 在返回前检查本步可执行子集，``validate=False``
-  只做结构校验，供真实样例诊断使用。
-- ``to_block_mesh`` 把可执行子集翻译成 ``BlockMesh``；``build_cgns_block`` 再补
-  LAP 鬼胞坐标并计算曲线度量。
-- ``read_cgns_zones`` 把一个多 zone 文件的全部 zone 按文件顺序读成 ``CgnsZone``，
-  只做结构校验；给了 ``zone`` 就只读名字对得上的那一个。连接是否合法由多块路径的拓扑
-  校验负责。``zone_metadata`` 只读 zone 的名字、类型和尺寸。
+- ``read_cgns_zones`` 把一个文件的 zone 按文件顺序读成 ``CgnsZone``（坐标、边条、1to1
+  连接），只做结构校验；给了 ``zone`` 就只读名字对得上的那一个。连接是否配对、范围和
+  坐标是否对得上、边条能不能算，由 ``multiblock.build_topology`` 的拓扑校验负责。V1.0 计划
+  Step 3.5 起一个 zone 和多个 zone 的文件都走这一个读取器。
+- ``one_zone`` 读只有一块的网格：恰好一个 zone，或者显式选一个。
+- ``zone_metadata`` 只读 zone 的名字、类型和尺寸，不读坐标；入口用它选 zone。
 
-单块路径只支持三维 Structured zone、顶点坐标（``GridLocation=Vertex``）和整面边界；
-子区、翻转/轴交换 1to1、``Periodic_t``（jisen 2026-11-29 定：两个对应的周期面分属
-两块的周期接缝全局不支持，周期要留在同一个块内）、``CellCenter``、``Rind``、
-``PointList`` 在 reader 或 adapter 阶段明确拒绝。可执行 BCType 包含远场 ``BCFarfield``；
-远场来流状态不来自 CGNS 文件（本步不解析 ``BCDataSet``），由算例侧提供。
+只支持三维 Structured zone、顶点坐标（``GridLocation=Vertex``）和 ``GridConnectivity1to1_t``；
+``Periodic_t``（jisen 2026-11-29 定：两个对应的周期面分属两块的周期接缝全局不支持，周期
+要留在同一个块内）、``CellCenter``、``Rind``、``PointList``、一般的 ``GridConnectivity_t``
+在读取器就拒绝。边条类型原样读出；远场来流状态不来自 CGNS 文件（不解析 ``BCDataSet``），
+由算例侧提供。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Iterable, Mapping
+from typing import Mapping
 
 import numpy as np
 
-from .axes import AXIS_NAMES, SIDES, side_axis
+from .axes import AXIS_NAMES, side_axis
 from .boundary import (FARFIELD, INFLOW, NONREFLECTING, OUTFLOW, PERIODIC,
                        WALL)
-from .fields import Grid
-from .mesh import METRIC_KEYS, compute_metrics_from_coords, pad_coords
 from .boundary import dif_band
-from .mesh_data import BlockMesh, FaceBoundary
+from .mesh_data import FaceBoundary
 
 _BC_OUTFLOW = ("BCExtrapolate", "BCOutflow", "BCOutflowSubsonic")
 # 项目约定：BCOutflowSupersonic 表示原码 NON_REFLETION 口径的无反射出口。
@@ -41,10 +36,6 @@ _BC_WALL = ("BCWall",)
 _BC_SYMMETRY = ("BCSymmetryPolar",)
 _BC_INFLOW = ("BCInflow",)
 _BC_FARFIELD = ("BCFarfield",)
-
-_BC_EXECUTABLE = (_BC_OUTFLOW + _BC_NONREFLECTING + _BC_WALL + _BC_SYMMETRY
-                  + _BC_FARFIELD + _BC_INFLOW)
-
 
 class CgnsError(ValueError):
     """CGNS 结构、索引或执行子集错误；消息带 zone/patch 名。"""
@@ -175,24 +166,6 @@ def check_extent(lo, hi, vertex, name: str) -> None:
                 f"{name}: PointRange {lo}..{hi} exceeds the {AXIS_NAMES[axis]} vertex count {n}")
 
 
-def _side_of(lo, hi, vertex) -> str | None:
-    """判断一个 PointRange 是否恰好覆盖整面；返回 ``i-`` 等，否则 None。"""
-    lo = tuple(min(a, b) for a, b in zip(lo, hi))
-    hi = tuple(max(a, b) for a, b in zip(lo, hi))
-    degenerate = [axis for axis in range(3) if lo[axis] == hi[axis]]
-    if len(degenerate) != 1:
-        return None
-    axis = degenerate[0]
-    for other in range(3):
-        if other != axis and (lo[other] != 0 or hi[other] != vertex[other] - 1):
-            return None
-    if lo[axis] == 0:
-        return AXIS_NAMES[axis] + "-"
-    if lo[axis] == vertex[axis] - 1:
-        return AXIS_NAMES[axis] + "+"
-    return None
-
-
 def face_axes(lo, hi):
     """有向范围是一个面片时返回 (法向轴, 切向轴, 切向轴)，否则返回 None。
 
@@ -263,11 +236,6 @@ def _check_periodic(node, name: str, same_zone: bool) -> None:
         "same-block 1to1 self-connection)")
 
 
-def _zone_nodes(base):
-    """列出 ``CGNSBase_t`` 下的 ``Zone_t`` 节点。"""
-    return [obj for obj in base.values() if _label(obj) == "Zone_t"]
-
-
 def _decode_zone_data(arr: np.ndarray, zone_name: str):
     """解析 ``Zone_t`` 的 ``[VertexSize, CellSize, VertexSizeBoundary]``。"""
     arr = np.asarray(arr, dtype=np.int64)
@@ -327,13 +295,11 @@ def _read_bcs(zone, vertex, zone_name: str) -> tuple[CgnsBC, ...]:
     return tuple(bcs)
 
 
-def _read_connections(zone, vertex, zone_name: str,
-                      strict: bool = True) -> tuple[CgnsConnection, ...]:
+def _read_connections(zone, zone_name: str) -> tuple[CgnsConnection, ...]:
     """读取 ``ZoneGridConnectivity_t`` 下所有 1to1 连接。
 
-    供体范围在两种情况下都不在这里验界：供体可以是别的块，它的尺寸这里不知道，
-    由拓扑校验去比。多块读取（``strict=False``）时接收范围也不在这里验界，下标非正
-    也不在这里查，都留给拓扑校验，让它排在 ``Transform`` 之后报（方案 KTD3）。
+    范围不在这里验界：供体可以是别的块，它的尺寸这里不知道；接收范围的下标非正、
+    越界也留给拓扑校验，让它排在 ``Transform`` 之后报（方案 KTD3）。
     """
     out = []
     for node in _under(zone, "ZoneGridConnectivity_t"):
@@ -349,11 +315,9 @@ def _read_connections(zone, vertex, zone_name: str,
             raise CgnsError(f"{zone_name}/{name} is missing PointRange/PointRangeDonor")
         donor = _text(node)
         _check_periodic(node, f"{zone_name}/{name}", donor.strip() == zone_name)
-        lo, hi = _range(_data(node["PointRange"]), f"{zone_name}/{name}", positive=strict)
+        lo, hi = _range(_data(node["PointRange"]), f"{zone_name}/{name}", positive=False)
         dlo, dhi = _range(_data(node["PointRangeDonor"]),
-                          f"{zone_name}/{name}/PointRangeDonor", positive=strict)
-        if strict:
-            check_extent(lo, hi, vertex, f"{zone_name}/{name}")
+                          f"{zone_name}/{name}/PointRangeDonor", positive=False)
         transform = (1, 2, 3)
         if "Transform" in node:
             raw = np.asarray(node["Transform"][" data"][()], dtype=np.int64)
@@ -455,8 +419,8 @@ def _zone_header_or_problem(node) -> CgnsZoneMeta:
                         cell_size=None, problem=reason)
 
 
-def _read_zone(node, strict: bool = True) -> CgnsZone:
-    """读一个 ``Zone_t``：尺寸、类型、坐标、边条和 1to1 连接；不做可执行校验。"""
+def _read_zone(node) -> CgnsZone:
+    """读一个 ``Zone_t``：尺寸、类型、坐标、边条和 1to1 连接；只做结构校验。"""
     header = _zone_header(node)
     if header.zone_type != "Structured":
         raise CgnsError(_structured_problem(header.name, header.zone_type))
@@ -465,48 +429,7 @@ def _read_zone(node, strict: bool = True) -> CgnsZone:
         cell_size=header.cell_size,
         coords=_read_coords(node, header.vertex_size, header.name),
         bcs=_read_bcs(node, header.vertex_size, header.name),
-        connections=_read_connections(node, header.vertex_size, header.name,
-                                      strict=strict))
-
-
-def read_cgns_zone(path, zone: str | None = None,
-                   validate: bool = True) -> CgnsZone:
-    """读取一个 HDF5/CGNS 结构化 zone。
-
-    ``zone`` 为空且文件只有一个 zone 时自动选择；多 zone 文件必须显式给名字。
-    ``validate=False`` 只做结构校验，保留所有原始 BCType 和 1to1，供真实样例
-    诊断；默认 ``True`` 会在返回前拒绝本步执行子集之外的内容。
-    """
-    with _open(path) as handle:
-        bases = [obj for obj in handle.values() if _label(obj) == "CGNSBase_t"]
-        if not bases:
-            raise CgnsError(f"{path} is missing CGNSBase_t")
-        zones = []
-        for base in bases:
-            # 逐个 Base 先验维数、再列出它的 zone。次序与第六步之前相同：几个 Base 各
-            # 坏一处时，先报排在前面那个的错（2026-11-24，Astra 第 20 轮）。
-            _check_base(base)
-            zones.extend(_zone_nodes(base))
-        if not zones:
-            raise CgnsError(f"{path} has no Zone_t")
-        if zone is None:
-            if len(zones) != 1:
-                names = [_label_zone_name(z) for z in zones]
-                raise CgnsError(
-                    f"{path} has {len(zones)} zones: {names}; give the zone name explicitly")
-            selected = zones[0]
-        else:
-            wanted = _norm_name(zone)
-            matches = [z for z in zones if _norm_name(_zone_name(z)) == wanted]
-            if len(matches) != 1:
-                names = [_zone_name(z) for z in zones]
-                raise CgnsError(f"{path}: no unique zone {zone!r}; the zones are {names}")
-            selected = matches[0]
-
-        result = _read_zone(selected)
-        if validate:
-            _validate_executable(result)
-        return result
+        connections=_read_connections(node, header.name))
 
 
 def read_cgns_zones(path, zone: str | None = None) -> tuple[CgnsZone, ...]:
@@ -588,7 +511,7 @@ def _zones_under(handle, path, zone=None) -> tuple[CgnsZone, ...]:
     zones = []
     for node in nodes:
         try:
-            zones.append(_read_zone(node, strict=False))
+            zones.append(_read_zone(node))
         except CgnsError:
             raise                              # 读取器自己的消息里已经带着 zone 名
         except Exception as exc:               # 节点残缺的其余情形：在这里补上 zone 名
@@ -606,6 +529,20 @@ def _openable(group):
             yield group[name]
         except Exception:            # h5py 对悬空的软链接、缺失的外部链接抛 KeyError 或 OSError
             continue
+
+
+def one_zone(path, zone: str | None = None) -> CgnsZone:
+    """读只有一块的网格，交回那一个 zone：文件里恰好一个 zone 时读它；给了 ``zone`` 就只读那一个。
+
+    不止一个 zone 又没给名字时报错，不悄悄拿第一个。以单块网格为输入的工具和测试走这里；
+    读取的规矩（单个 Base、只做结构校验、名字归一化）同 :func:`read_cgns_zones`，网格能不能算
+    另由拓扑校验（:func:`multiblock.build_topology`）说了算。
+    """
+    zones = read_cgns_zones(path, zone)
+    if zone is None and len(zones) != 1:
+        names = [item.name for item in zones]
+        raise CgnsError(f"{path} has {len(zones)} zones: {names}; give the zone name explicitly")
+    return zones[0]
 
 
 def zone_metadata(path) -> tuple[CgnsZoneMeta, ...]:
@@ -634,17 +571,6 @@ def zone_metadata(path) -> tuple[CgnsZoneMeta, ...]:
             f"{path}: the metadata cannot be read: {type(exc).__name__}: {exc}") from exc
 
 
-def zone_title(path, zone: str | None = None) -> str:
-    """所选 zone 的原名，只读元数据。选法与 :func:`read_cgns_zone` 相同：``zone`` 为空时
-    取文件里的第一个 zone；给了名字时按归一化以后的名字找（两头的空白不算）。找不到
-    时原样返回 ``zone``，由读取器去报错。"""
-    zones = zone_metadata(path)
-    if zone is None:
-        return zones[0].name
-    wanted = _norm_name(zone)
-    return next((item.name for item in zones if _norm_name(item.name) == wanted), zone)
-
-
 def _norm_name(name: str) -> str:
     """把 CGNS 名字中的连续空格归一化，便于用户输入 ``Zone 1`` 匹配。"""
     return " ".join(str(name).split())
@@ -670,11 +596,6 @@ def _zone_name(node) -> str:
     return node.name.rsplit("/", 1)[-1].strip()
 
 
-def _label_zone_name(node) -> str:
-    """返回用于错误信息的 zone 名。"""
-    return _zone_name(node)
-
-
 def bc_kind(bc_type: str) -> str | None:
     """把 SIDS BCType 映射到执行 kind；不支持的返回 None。"""
     if bc_type in _BC_OUTFLOW:
@@ -690,142 +611,3 @@ def bc_kind(bc_type: str) -> str | None:
     if bc_type in _BC_INFLOW:
         return INFLOW
     return None
-
-
-def _collect_sides(zone: CgnsZone) -> dict[str, tuple[str, str, str]]:
-    """把 BC 和整面 identity 1to1 收敛成 side -> (kind, source, origin)。
-
-    origin 为 ``bc`` / ``conn``：周期配对要求两侧同为 Polar BC 或同为
-    自连接 1to1，混配不满足项目"BCSymmetryPolar 同轴整面成对"的约定。
-    """
-    vertex = zone.vertex_size
-    sides: dict[str, tuple[str, str, str]] = {}
-
-    def put(side: str, kind: str, source: str, origin: str):
-        """登记一个 side；同一侧重复来源直接报错。"""
-        if side in sides:
-            raise CgnsError(
-                f"{zone.name}/{side} is defined by both {sides[side][1]} and {source}")
-        sides[side] = (kind, source, origin)
-
-    for bc in zone.bcs:
-        lo, hi = bc.point_range
-        side = _side_of(lo, hi, vertex)
-        if side is None:
-            raise CgnsError(
-                f"{zone.name}/{bc.name}: PointRange={lo}..{hi} is not a whole face; "
-                "only whole-face boundaries are supported")
-        kind = bc_kind(bc.bc_type)
-        if kind is None:
-            raise CgnsError(
-                f"{zone.name}/{bc.name}: BCType={bc.bc_type!r} is not in the executable subset")
-        source = f"{bc.name} (Family={bc.family})" if bc.family else bc.name
-        put(side, kind, source, "bc")
-
-    for conn in zone.connections:
-        if conn.donor_zone != zone.name:
-            raise CgnsError(
-                f"{zone.name}/{conn.name}: donor={conn.donor_zone!r}; "
-                "only same-block self-connection periodicity is supported")
-        if conn.transform != (1, 2, 3):
-            raise CgnsError(
-                f"{zone.name}/{conn.name}: Transform={conn.transform}; "
-                "only identity is supported")
-        lo, hi = conn.point_range
-        side = _side_of(lo, hi, vertex)
-        if side is None:
-            raise CgnsError(
-                f"{zone.name}/{conn.name}: PointRange={lo}..{hi} is not a whole face; "
-                "only whole-face 1to1 is supported")
-        donor_side = _side_of(conn.point_range_donor[0],
-                              conn.point_range_donor[1], vertex)
-        if donor_side is None:
-            raise CgnsError(
-                f"{zone.name}/{conn.name}: PointRangeDonor is not a whole face")
-        if side[0] != donor_side[0] or side[1] == donor_side[1]:
-            raise CgnsError(
-                f"{zone.name}/{conn.name}: side={side} donor={donor_side}; "
-                "not opposite whole faces on the same axis")
-        put(side, PERIODIC, conn.name, "conn")
-    return sides
-
-
-def _validate_executable(zone: CgnsZone) -> None:
-    """校验本步可执行子集；错误信息带 zone/patch 名。
-
-    允许同一轴两侧是不同 kind（例如 ``i-`` 出流、``i+`` 远场），执行层
-    按面而不是按轴填充；仍然要求每个轴两侧都有整面 patch。
-    """
-    sides = _collect_sides(zone)
-    for axis, name in enumerate(AXIS_NAMES):
-        lo = sides.get(name + "-")
-        hi = sides.get(name + "+")
-        if lo is None or hi is None:
-            raise CgnsError(
-                f"{zone.name}: the {name} axis lacks a boundary on one side: {name}-={lo}, "
-                f"{name}+={hi}")
-        if (lo[0] == PERIODIC) != (hi[0] == PERIODIC):
-            raise CgnsError(f"{zone.name}: periodic boundaries on the {name} axis must be paired "
-                            f"on the same axis: {lo}, {hi}")
-        # 周期两侧必须同来源：一面 BCSymmetryPolar、对面 identity 1to1 自连接
-        # 的混配曾能通过 kind 配对（2026-11-23 复审反例），不满足 Polar 约定。
-        if lo[0] == PERIODIC and hi[0] == PERIODIC and lo[2] != hi[2]:
-            raise CgnsError(
-                f"{zone.name}: the two sides of the {name} axis have different periodic sources "
-                f"({lo[2]}/{hi[2]}); "
-                "BCSymmetryPolar must pair the + and - whole faces on the same axis, not mixed "
-                "with 1to1 self-connections")
-        if lo[0] == WALL and axis != 1:
-            raise CgnsError(f"{zone.name}: walls are only supported in the j direction, got the "
-                            f"{name} axis")
-        if hi[0] == WALL and axis != 1:
-            raise CgnsError(f"{zone.name}: walls are only supported in the j direction, got the "
-                            f"{name} axis")
-
-
-def to_block_mesh(zone: CgnsZone, axes: Iterable[int] = (0, 1, 2),
-                  dif_bound=None) -> BlockMesh:
-    """把可执行 CGNS 子集翻译成 ``BlockMesh``。
-
-    每侧一个整面 patch；同一轴两侧可以是不同 kind（例如一侧出流、一侧远场），
-    执行层按 ``faces`` 逐面填充。``bcs`` 仍保留轴级代表值（取低侧面），供旧
-    调用方读取；新执行链以六侧 ``faces`` 为准。壁面仍然只在 j 方向。
-    """
-    _validate_executable(zone)
-    sides = _collect_sides(zone)
-    axes = tuple(int(a) for a in axes)
-    if not axes or any(a not in (0, 1, 2) for a in axes):
-        raise ValueError(f"axes must be a non-empty subset of 0/1/2, got {axes}")
-    if len(set(axes)) != len(axes):
-        raise ValueError(f"axes must not contain duplicates, got {axes}")
-
-    # 轴级 bcs 只是代表值；真正的执行语义在六侧 faces。
-    bcs = tuple(sides[AXIS_NAMES[a] + "-"][0] for a in range(3))
-    # DIF_BOUND 由边条 kind 派生（4.9.13 口径：CGNS 边条驱动，WALL/FARFIELD
-    # 开带；external_flow 的"远场关带"由 cases 的 _build_external_flow 按面覆盖）
-    faces = []
-    for side in SIDES:
-        faces.append(face_boundary(side, sides[side][0], f"CGNS {sides[side][1]}"))
-    grid = Grid(ni=zone.ni, nj=zone.nj, nk=zone.nk)
-    return BlockMesh(
-        grid=grid, dxs=(1.0, 1.0, 1.0), axes=axes, bcs=bcs,
-        dif_bound=dif_bound, dif_axis_map=(0, 1, 2), metrics=None,
-        coords=zone.coords, faces=tuple(faces))
-
-
-def build_cgns_block(zone: CgnsZone, axes: Iterable[int] = (0, 1, 2),
-                     dif_bound=None) -> BlockMesh:
-    """在 ``to_block_mesh`` 基础上补鬼胞坐标并计算曲线度量。"""
-    block = to_block_mesh(zone, axes=axes, dif_bound=dif_bound)
-    periodic = tuple(
-        any(f.kind == PERIODIC for f in block.faces if f.axis == axis)
-        for axis in range(3))
-    padded = {key: pad_coords(value, periodic=periodic)
-              for key, value in block.coords.items()}
-    metrics = compute_metrics_from_coords(
-        padded, dxs=block.dxs, order=6, jac_bound=(1, 1, 1), periodic=periodic)
-    return BlockMesh(
-        grid=block.grid, dxs=block.dxs, axes=block.axes, bcs=block.bcs,
-        dif_bound=block.dif_bound, dif_axis_map=block.dif_axis_map,
-        metrics=MappingProxyType({k: metrics[k] for k in METRIC_KEYS}),
-        coords=block.coords, faces=block.faces)

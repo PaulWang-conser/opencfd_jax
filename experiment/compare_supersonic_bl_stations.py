@@ -62,7 +62,7 @@ def main():
     mesh_path = Path(args.mesh)
     if not mesh_path.exists() and not mesh_path.is_absolute():
         mesh_path = REPO / args.mesh
-    zone = mesh_cgns.read_cgns_zone(str(mesh_path))
+    zone = mesh_cgns.one_zone(str(mesh_path))
     y = zone.coords["Ayy"]                      # 内区 (nk,nj,ni)，与 npz 同索引
     ni = y.shape[2]
     dx = 10.0 / (ni - 1)

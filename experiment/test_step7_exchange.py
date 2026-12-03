@@ -158,7 +158,7 @@ def test_the_three_compile_modes_do_not_share_kernels():
 @pytest.mark.parametrize("vis_order", ("CD8", "CD6"))
 def test_one_block_with_viscosity_matches_the_formal_path(vis_order):
     state = step7.reference(vis_order)
-    zone = mesh_cgns.read_cgns_zone(support.SOURCE)
+    zone = mesh_cgns.one_zone(support.SOURCE)
     single = multiblock.build_blocks(multiblock.build_topology((zone,)), state.args)
     assert single.tables == ()
     kernels = multiblock.compile_blocks(single, support.FLUX_SCALE,

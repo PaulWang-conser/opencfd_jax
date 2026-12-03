@@ -228,7 +228,7 @@ def mesh_ys(mesh: str, zone: str | None) -> np.ndarray:
     拷贝，里面有相对导入，``import mesh_cgns`` 当顶层模块导入会失败，所以不用它。
     """
     from .. import mesh_cgns
-    return np.asarray(mesh_cgns.read_cgns_zone(mesh, zone=zone).coords["Ayy"])[0, :, 0]
+    return np.asarray(mesh_cgns.one_zone(mesh, zone).coords["Ayy"])[0, :, 0]
 
 
 def write_profile(path: Path, ys, rho, u, v, temp):

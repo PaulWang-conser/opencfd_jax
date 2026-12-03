@@ -229,23 +229,22 @@ python -m opencfd_jax.src.main --case sod --ni 16 --nj 4 --nk 4 --scheme UP7 `
 
 ## 第 4 步验收：单块 CGNS/HDF5 结构网格
 
-`test_step4_cgns_reader.py`、`test_step4_cgns_adapter.py` 覆盖：
+第 4 步的 `test_step4_cgns_reader.py`、`test_step4_cgns_adapter.py` 盯的几样，V1.0 计划
+Step 3.5（2026-12-03）删旧读取器时并进了 `test_step6_reader.py` 的第 5 节，两个文件删了：
 
 - fixture `Grid/fixtures/poiseuille_box.cgns` 的 `VertexSize=(16,16,8)`、`CellSize=(15,15,7)`、
-  `Vertex` 坐标形状 `(nk,nj,ni)` 和四组同块 identity 1to1；
-- `read_cgns_zone(validate=True)` 的执行子集校验，zone 名空格归一化，以及真实样例
-  `Grid/samples/multi_hdf5.cgns` Zone 1 的 `validate=False` 原始读取；
-- `BCFarfield` 在严格模式被接受并映射为通用 `FARFIELD`；真实样例
-  `multi_hdf5.cgns` 的 Zone 1 在严格模式下首先被 `Ilo_Seg 1 / BCSymmetryPlane` 拒绝；
-- `to_block_mesh()` 的 `(i,j,k)` 顺序、`(periodic,wall,periodic)`、六侧 `halo`；
-  `build_cgns_block()` 的 `Ajac` 形状与均匀间距解析值；
+  `Vertex` 坐标形状 `(nk,nj,ni)` 和四组同块 identity 1to1（`one_zone` 读）；
+- zone 名空格归一化、找不到报错、不止一个 zone 又没给名字时不悄悄拿第一个；真实样例
+  `Grid/samples/multi_hdf5.cgns` Zone 1 的原始读取（边条类型原样保留；样例不在时跳过）；
+- 装配出来六面依次是周期、周期、壁面、壁面、周期、周期，度量的 `Ajac` 在均匀网格上等于
+  解析值。
+
 `test_step4n_farfield.py` 另覆盖通用 `FARFIELD` 的边界内点/鬼层写入、`Ev` 零梯度、
-`build_execution` 的来流状态校验，以及 CGNS `BCFarfield` 到通用远场的适配。
+`build_execution` 的来流状态校验，以及 CGNS `BCFarfield` 到通用远场的适配（走正式的装配）。
 
 ```powershell
 cd D:\Desktop\ocfd2jax
-python -m pytest opencfd_jax/experiment/test_step4_cgns_reader.py `
-  opencfd_jax/experiment/test_step4_cgns_adapter.py `
+python -m pytest opencfd_jax/experiment/test_step6_reader.py `
   opencfd_jax/experiment/test_step4n_farfield.py -q
 ```
 

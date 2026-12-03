@@ -74,7 +74,7 @@ def main():
 
     mesh_path = Path(args.mesh)
     mesh_path = mesh_path if mesh_path.exists() else REPO / args.mesh
-    y = mesh_cgns.read_cgns_zone(str(mesh_path)).coords["Ayy"]
+    y = mesh_cgns.one_zone(str(mesh_path)).coords["Ayy"]
     ni, dx = y.shape[2], 10.0 / (y.shape[2] - 1)
     dy_w = float(y[KC, 1, 0] - y[KC, 0, 0])
     x = np.arange(ni) * dx

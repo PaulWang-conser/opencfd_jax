@@ -228,7 +228,7 @@ def test_a_profile_with_the_wrong_number_of_rows_is_a_config_error(tmp_path, cap
 @needs_mesh
 def test_an_inlet_face_off_the_i_direction_is_a_config_error(tmp_path, capsys):
     """把入口面挪到 j+（原来的远场面挪到 i-）：剖面对不上这样的入口面。"""
-    zone = mesh_cgns.read_cgns_zone(SOURCE, validate=False)
+    zone = mesh_cgns.one_zone(SOURCE)
     swap = {"BCInflow": "BCFarfield", "BCFarfield": "BCInflow"}
     mesh = tmp_path / "inlet-on-j.cgns"
     build_multizone(mesh, [ZoneSpec(zone.name, dict(zone.coords), tuple(
@@ -244,7 +244,7 @@ def test_an_inlet_face_off_the_i_direction_is_a_config_error(tmp_path, capsys):
 def _split_inlet_mesh(tmp_path):
     """左半在 j=20 切成上下两块、右半整块的验收网格（从源网格切出）：入口面 i- 横跨左边的
     两块。返回 (网格, 拼整块工具的输出；它的多块副本旁边有旁记)。"""
-    zone = mesh_cgns.read_cgns_zone(SOURCE, validate=False)
+    zone = mesh_cgns.one_zone(SOURCE)
     blocks = [("blk-llo", (0, 51, 0, 21, 0, 40)), ("blk-lhi", (0, 51, 20, 40, 0, 40)),
               ("blk-r", (50, 100, 0, 40, 0, 40))]
     mesh = tmp_path / "split-inlet.cgns"

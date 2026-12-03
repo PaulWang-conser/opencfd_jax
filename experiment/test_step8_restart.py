@@ -86,13 +86,23 @@ def _restarting(args, **changes):
 
 
 def _single_restart(args, state):
-    """单块的续算起点：走共享的恢复函数 ``io.restore_run``——读盘、核对网格、以 cons0 为底换内区。
+    """内置网格的续算起点：走共享的恢复函数 ``io.restore_run``——读盘、核对网格、以 cons0 为底换内区。
     返回 (起点, t, step, 启动时要提示的事)。"""
     blocks = multiblock.build_single(state).blocks
     cons, t, step, messages = io.restore_run(
         args, blocks, state.case["params"], single=True,
-        mesh=main._mesh_meta(args, state.desc.grid))
+        mesh=io.mesh_meta(args, state.desc.grid))
     return cons["b0"], t, step, messages
+
+
+def _cgns_restart(args, state, checkpoint):
+    """一块的 CGNS 网格的续算起点，按正式入口的走法：多块的分支，网格只记格式和文件，块是装配
+    出来的那一块（V1.0 计划 Step 3.5 起）。返回 (起点, t, step, 启动时要提示的事)。"""
+    restarted = _restarting(args, restart=str(checkpoint))
+    cons, t, step, messages = io.restore_run(
+        restarted, state.built.blocks, state.case["params"], single=False,
+        mesh={"format": "cgns", "file": args.mesh})
+    return cons[state.name], t, step, messages
 
 
 def _save(path, cons, args, state, step, t):
@@ -102,7 +112,7 @@ def _save(path, cons, args, state, step, t):
         str(path), {"b0": io.primitive_field(cons, grid, params)},
         io.checkpoint_meta(args, params, t, step, DT,
                            viscous=bool(args.viscous or state.case.get("needs_viscous", False)),
-                           mesh=main._mesh_meta(args, grid), ni=grid.ni))
+                           mesh=io.mesh_meta(args, grid), ni=grid.ni))
 
 
 def _old_save(path, cons, args, state, step, t, shape=None, **meta):
@@ -192,9 +202,8 @@ def test_restart_step_matches_the_uninterrupted_stages(tmp_path):
     grid = state.desc.grid
     one = support.formal_step(state, state.cons0, DT)
     plain = support.formal_trace(state, one, DT)
-    _save(tmp_path / "c.npz", one, args, state, 1, DT)
-    start, t, step, messages = _single_restart(
-        _restarting(args, restart=str(tmp_path / "c.npz")), state)
+    support.single_checkpoint(tmp_path / "c.npz", args, state, one, 1, DT, DT, viscous=True)
+    start, t, step, messages = _cgns_restart(args, state, tmp_path / "c.npz")
     assert (t, step, messages) == (DT, 1, [])
     again = support.formal_trace(state, start, DT)
     inner = grid.inner()
@@ -362,7 +371,7 @@ def test_restart_rejects_a_checkpoint_of_another_mesh(tmp_path, how, words):
         args = _builtin("sod", tmp_path)
         state = init.prepare(args)
         _save(tmp_path / "c.npz", state.cons0, args, state, 1, args.dt)
-        mesh = main._mesh_meta(args, state.desc.grid)
+        mesh = io.mesh_meta(args, state.desc.grid)
         changes = {"case": dict(case="tg"),
                    "size": dict(mesh=dict(mesh, size=[16, 8, 5]))}[how]
         other = _rewritten(tmp_path / "c.npz", **changes)
@@ -838,7 +847,7 @@ def test_a_builtin_run_rejects_a_new_style_cgns_checkpoint(tmp_path):
                                           mesh={"format": "cgns", "file": "elsewhere.cgns"}),
                        blocks={"blocks": [{"name": "b0", "size": [grid.ni, grid.nj, grid.nk]}]})
     with pytest.raises(runtime_config.ConfigError, match="mesh format differs"):
-        io.restore_run(args, blocks, params, single=True, mesh=main._mesh_meta(args, grid))
+        io.restore_run(args, blocks, params, single=True, mesh=io.mesh_meta(args, grid))
 
 
 def test_multiblock_restart_refuses_to_overwrite_its_own_checkpoint(tmp_path):

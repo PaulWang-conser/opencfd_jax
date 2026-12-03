@@ -440,16 +440,10 @@ def checkpoint_meta(args, params, t, step, dt, viscous, mesh, ni=None):
     return meta
 
 
-def mesh_meta(args, grid, zone=None):
-    """检查点 ``_meta`` 里的网格一项：格式、文件、所选 zone 的原名和尺寸。``zone`` 是读网格时记下的
-    原名（单块，``BlockMesh.zone``）；没给时打开网格文件取（``main._mesh_meta`` 给两个示例用）。"""
-    size = [grid.ni, grid.nj, grid.nk]
-    if not getattr(args, "mesh", None):
-        return {"format": "builtin", "file": "", "zone": "", "size": size}
-    from . import mesh_cgns
-    if zone is None:
-        zone = mesh_cgns.zone_title(args.mesh, args.cgns_zone)
-    return {"format": "cgns", "file": args.mesh, "zone": zone, "size": size}
+def mesh_meta(args, grid):
+    """检查点 ``_meta`` 里的网格一项（内置网格）：格式 builtin、没有文件、zone 是空串、尺寸。
+    CGNS 网格的运行不走这里：``_meta`` 里只记格式和文件，块的名字和尺寸在块清单里。"""
+    return {"format": "builtin", "file": "", "zone": "", "size": [grid.ni, grid.nj, grid.nk]}
 
 
 def save_npz(path, fields: dict, meta: dict | None = None):

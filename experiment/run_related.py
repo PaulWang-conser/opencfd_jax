@@ -41,7 +41,7 @@ def _experiment(stems: str) -> list[str]:
 
 
 GROUPS = {
-    "reader": _experiment("step4_cgns_reader step4_cgns_adapter step6_reader step6_topology "
+    "reader": _experiment("step6_reader step6_topology "
                           "step6_meshes assemble_single freestream_inlet"),
     "config": _experiment("step3_config step3_5_axes step8_config tails_a case_spec cfl_report "
                           "run_related"),

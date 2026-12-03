@@ -927,7 +927,7 @@ def build_execution(case: MappingABC, desc=None) -> BoundaryExecution:
 
 
 def build_block_execution(grid, faces, inflow, farfield, phys) -> BoundaryExecution:
-    """多块路径里一个块的边界执行器（第六步）。
+    """CGNS 网格里一个块的边界执行器（第六步；V1.0 计划 Step 3.5 起只有一个 zone 的网格也走这里）。
 
     ``faces`` 只含物理面和块内周期面，按规范六侧顺序的子集给出；接口面不在
     其中，由多块编排模块接管。没有物理面的块传空元组，这时调用方要显式跳过

@@ -948,28 +948,29 @@ du = -(F_right - F_left) / h
 两份可独立修改的状态。构造必须发生在创建 JIT 闭包之前；之后修改 `case` 不会回溯
 已经建立的闭包。
 
-### 7.1.1 CGNS 单块接入（第 4 步）
+### 7.1.1 CGNS 网格的读取
 
-文件：`mesh_cgns.py`。`read_cgns_zone()` 只读 HDF5/CGNS 的 `CGNSBase_t`、`Zone_t`、
-`GridCoordinates_t`、`ZoneBC_t` 和 `GridConnectivity1to1_t`；坐标转成 `(nk,nj,ni)`，
-`PointRange` 的 1-based 索引转 0-based。`to_block_mesh()` 把可执行子集翻译成
-`BlockMesh`（`dxs=(1,1,1)`，物理间距进入 `Ajac`/度量），`build_cgns_block()` 再补
-LAP 鬼胞坐标并计算 CD6 度量。
+文件：`mesh_cgns.py`。V1.0 计划 Step 3.5 起一个 zone 和多个 zone 的文件走同一个读取器
+`read_cgns_zones()`：读 HDF5/CGNS 的 `CGNSBase_t`、`Zone_t`、`GridCoordinates_t`、`ZoneBC_t` 和
+`GridConnectivity1to1_t`，坐标转成 `(nk,nj,ni)`，`PointRange` 的 1-based 索引转 0-based，按文件
+顺序交出各个 zone，只做结构校验；给了 `zone` 就只读名字对得上的那一个。`one_zone()` 读只有
+一块的网格（恰好一个 zone，或者显式选一个），工具和测试用。边条类型原样读出，能不能算由
+`multiblock.build_topology` 的拓扑校验说了算。
 
-当前执行子集：三维 `Structured`、`Vertex` 坐标、整面 `BC`、同块 identity 1to1；
-支持通过 `FamilySpecified`、`FamilyName_t` 和 `FamilyBC_t` 解析边界类型。
+当前执行子集：三维 `Structured`、`Vertex` 坐标、`GridConnectivity1to1_t`（同块的自连接按块内
+周期处理）；支持通过 `FamilySpecified`、`FamilyName_t` 和 `FamilyBC_t` 解析边界类型。
 `BCWall` 映射 `WALL`，`BCInflow` 映射 `INFLOW`，`BCExtrapolate`、`BCOutflow`、
 `BCOutflowSubsonic` 映射 `OUTFLOW`，`BCFarfield` 映射单面的 `FARFIELD`。
 本项目约定 `BCSymmetryPolar` 为周期，须同轴正负整面成对；`BCSymmetryPlane`
 不支持；`BCOutflowSupersonic` 映射 `NONREFLECTING`（原码 `NON_REFLETION` 口径，
 SIDS 字面是"全部外推"，与此不同；零梯度出流用 `outflow` 加 `boundary.outlet_ghost="copy"`，目前只有 CGNS 的 `external_flow`
 消费该开关；内置 plate 与其他算例给出时会在配置解析阶段报错。
-`BCWallViscous*` 和其他 `BCInflow*` 类型不在执行子集内。CGNS 不解析 `BCDataSet`。
+`BCWallViscous*` 和其他 `BCInflow*` 类型不在执行子集内，拓扑校验点名拒绝。CGNS 不解析 `BCDataSet`。
 配 CGNS 网格的 `external_flow`，入口、远场原始量和壁温由 JSON 的 `boundary` 提供；
 其他算例的默认来流按各自配置确定。真实平板网格的一步三阶段 RHS 与末态已与
 原码对拍签收，范围与待验项见 `docs/archive/experiment/step49_progress_2026-11-19.md`。
-`validate=False` 保留所有原始 `BCType` 供诊断，但仍拒绝
-`CellCenter`、`Rind>0`、`PointList`、`Periodic_t` 和二维 zone。
+读取器自己拒绝 `CellCenter`、`Rind>0`、`PointList`、`Periodic_t`、一般的 `GridConnectivity_t`
+和二维 zone。
 
 ### 7.1.2 多块 CGNS 接入（第 6、7 步）
 

@@ -21,7 +21,7 @@ config.enable_x64()
 
 import jax.numpy as jnp  # noqa: E402
 
-from opencfd_jax.src import io, main, multiblock  # noqa: E402
+from opencfd_jax.src import io, multiblock  # noqa: E402
 from opencfd_jax.src.boundary import LAP  # noqa: E402
 from opencfd_jax.src.utils import wall_jets  # noqa: E402
 from opencfd_jax.src.viscous import PhysParams  # noqa: E402
@@ -199,10 +199,7 @@ def _start(tmp_path):
     cons[grid.inner()] = field
     pieces = support.split_field(built, note, field)
     single, multi = tmp_path / "start-single.npz", tmp_path / "start-multi.npz"
-    io.save_checkpoint(
-        str(single), {"b0": io.primitive_field(cons, grid, params)},
-        meta=io.checkpoint_meta(state.args, params, 0.0, 0, DT, False,
-                                main._mesh_meta(state.args, grid), ni=grid.ni))
+    support.single_checkpoint(single, state.args, state, cons, 0, 0.0, DT)
     io.save_checkpoint(
         str(multi), {f"b{index}": io.primitive_field(pieces[block.name], block.grid, params)
                      for index, block in enumerate(built.blocks)},

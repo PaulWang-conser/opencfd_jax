@@ -1,4 +1,8 @@
-"""真实 CGNS 平板的 Family 边条与周期配对。"""
+"""真实 CGNS 平板的 Family 边条与周期配对。
+
+网格经正式的路径读和装配（``step6_support.single_state``、``face_kinds``）；边条不对的几种
+（周期没成对、不认的类型、重复的、没盖满的）由拓扑校验报出来。
+"""
 from pathlib import Path
 import sys
 import json
@@ -7,38 +11,57 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-from opencfd_jax.src import mesh_cgns, runtime_config, cases, main  # noqa: E402
+sys.path.insert(0, str(ROOT / "opencfd_jax" / "experiment"))
+from opencfd_jax.src import mesh_cgns, multiblock, runtime_config, main  # noqa: E402
+import step6_support as support  # noqa: E402
+from Grid.make_cgns_fixture import ZoneSpec, build_multizone  # noqa: E402
 
 SAMPLE = ROOT / "opencfd_jax/Grid/testcgnstest.cgns"
+KINDS = ["inflow", "outflow", "wall", "farfield", "periodic", "periodic"]
+
+
+def _faces(path):
+    """六面的边条种类，按 i-、i+、j-、j+、k-、k+ 排；网格先过正式的拓扑校验。"""
+    return [kind for _, kind in support.face_kinds(path)]
+
+
+def _plate_bcs():
+    """参考平板的六条边条，每项 (名字, BCType, 面, 1-based 的闭区间)。"""
+    zone = mesh_cgns.one_zone(SAMPLE)
+    return [(bc.name, bc.bc_type, multiblock._bc_side(zone, bc),
+             tuple(tuple(v + 1 for v in end) for end in bc.point_range))
+            for bc in zone.bcs]
+
+
+def _written_plate(tmp_path, bcs, name):
+    """参考平板的坐标，边条换成 ``bcs``（每项同 ``_plate_bcs``），写成文件。"""
+    zone = mesh_cgns.one_zone(SAMPLE)
+    path = tmp_path / name
+    build_multizone(path, [ZoneSpec("blk-1", dict(zone.coords),
+                                     tuple((bc_name, kind, rng) for bc_name, kind, _, rng in bcs))])
+    return path
 
 
 def test_plate_family_boundaries_are_resolved():
-    zone = mesh_cgns.read_cgns_zone(SAMPLE)
-    block = mesh_cgns.to_block_mesh(zone)
+    zone = mesh_cgns.one_zone(SAMPLE)
     assert (zone.ni, zone.nj, zone.nk) == (100, 40, 40)
-    assert tuple(f.kind for f in block.faces) == (
-        "inflow", "outflow", "wall", "farfield", "periodic", "periodic")
+    assert _faces(SAMPLE) == KINDS
 
 
-def test_single_polar_periodic_side_is_rejected():
-    zone = mesh_cgns.read_cgns_zone(SAMPLE, validate=False)
-    from dataclasses import replace
-    modified = replace(zone, bcs=tuple(
-        replace(bc, bc_type="BCOutflow") if bc.bc_type == "BCSymmetryPolar"
-        and mesh_cgns._side_of(*bc.point_range, zone.vertex_size) == "k+" else bc
-        for bc in zone.bcs))
+def test_single_polar_periodic_side_is_rejected(tmp_path):
+    """k+ 的周期边条改成出口：BCSymmetryPolar 必须同轴正负成对。"""
+    bcs = [(name, "BCOutflow" if side == "k+" else kind, side, rng)
+           for name, kind, side, rng in _plate_bcs()]
     with pytest.raises(mesh_cgns.CgnsError,
-                       match="periodic boundaries on the k axis must be paired"):
-        mesh_cgns.to_block_mesh(modified)
+                       match="is BCSymmetryPolar but the opposite k\\+ face is not"):
+        _faces(_written_plate(tmp_path, bcs, "single-polar.cgns"))
 
 
-def test_symmetry_plane_is_not_periodic():
-    from dataclasses import replace
-    zone = mesh_cgns.read_cgns_zone(SAMPLE, validate=False)
-    zone = replace(zone, bcs=tuple(replace(bc, bc_type="BCSymmetryPlane")
-                   if bc.bc_type == "BCSymmetryPolar" else bc for bc in zone.bcs))
+def test_symmetry_plane_is_not_periodic(tmp_path):
+    bcs = [(name, "BCSymmetryPlane" if side[0] == "k" else kind, side, rng)
+           for name, kind, side, rng in _plate_bcs()]
     with pytest.raises(mesh_cgns.CgnsError, match="BCSymmetryPlane"):
-        mesh_cgns.to_block_mesh(zone)
+        _faces(_written_plate(tmp_path, bcs, "symmetry.cgns"))
 
 
 def test_missing_family_reports_patch(tmp_path):
@@ -51,7 +74,7 @@ def test_missing_family_reports_patch(tmp_path):
         node = f["Base/blk-1/ZoneBC/dom-2/FamilyName/ data"]
         node[...] = np.frombuffer(b"none", dtype=np.int8)
     with pytest.raises(mesh_cgns.CgnsError, match="dom-2.*Family"):
-        mesh_cgns.read_cgns_zone(path)
+        mesh_cgns.one_zone(path)
 
 
 def test_external_flow_cgns_json_and_boundary_states(tmp_path):
@@ -63,20 +86,21 @@ def test_external_flow_cgns_json_and_boundary_states(tmp_path):
                "mesh": {"format": "cgns", "file": str(SAMPLE)},
                "boundary": {"aoa": 30.0, "aoss": 0.0, "wall_temperature": 1.0,
                             "inflow_profile": str(ROOT / "opencfd_jax/Grid/testcgnstest-inlet-const.dat")},
+               "numerics": {"flux_scale": [1521, 3861, 3861]},
                "time": {"dt": 1e-4}}
     path = tmp_path / "input.json"
     path.write_text(json.dumps(payload), encoding="utf8")
     cfg = runtime_config.load_config(path)
     defaults = main.build_parser().parse_args([])
     args = runtime_config.resolve_args({}, cfg, defaults)
-    case = cases.build_case(args)
-    assert (case["grid"].ni, case["grid"].nj, case["grid"].nk) == (100, 40, 40)
-    assert tuple(face.kind for face in case["faces"]) == (
-        "inflow", "outflow", "wall", "farfield", "periodic", "periodic")
-    far = np.asarray(case["farfield"])
+    state = support.single_state(args)
+    grid, execution = state.desc.grid, state.execution
+    assert (grid.ni, grid.nj, grid.nk) == (100, 40, 40)
+    assert [face.kind for face in execution.faces] == KINDS
+    far = np.asarray(execution.farfield)
     assert float(far[1]) == pytest.approx(math.cos(math.radians(30.0)))
     assert float(far[2]) == pytest.approx(0.5) and float(far[3]) == 0.0
-    inlet = np.asarray(case["inflow"])
+    inlet = np.asarray(execution.inflow)
     assert inlet.shape == (5, 1, 40) and np.all(inlet[1, 0] == 1.0)
 
 
@@ -91,18 +115,17 @@ def test_cgns_external_flow_missing_boundary_data_fails(tmp_path):
 def test_cgns_external_flow_outlet_uses_ocfd_ghosts():
     import numpy as np
     import jax.numpy as jnp
-    from opencfd_jax.src.boundary import LAP, build_execution, fill_ev_faces
+    from opencfd_jax.src.boundary import LAP, fill_ev_faces
 
     cfg = runtime_config.load_config(ROOT / "opencfd_jax/experiment/cases/plate_cgns_step49.json")
     args = runtime_config.resolve_args({}, cfg, main.build_parser().parse_args([]))
-    case = cases.build_case(args)
-    execution = build_execution(case)
-    grid = case["grid"]
-    q = execution.prepare(case["cons0"])
+    state = support.single_state(args)
+    grid = state.desc.grid
+    q = state.execution.prepare(state.cons0)
     inner = (slice(LAP, LAP + grid.nk), slice(LAP + 2, LAP + grid.nj - 2))
     assert np.all(np.asarray(q[:, inner[0], inner[1], LAP + grid.ni:]) == 0)
     assert np.all(np.asarray(q[0, inner[0], inner[1], LAP + grid.ni - 1]) == 1)
-    ev = fill_ev_faces(jnp.ones((4,) + grid.shape[1:]), execution.faces, grid)
+    ev = fill_ev_faces(jnp.ones((4,) + grid.shape[1:]), state.execution.faces, grid)
     assert np.all(np.asarray(ev[:, inner[0], inner[1], LAP + grid.ni:]) == 0)
     assert np.all(np.asarray(ev[:, inner[0], inner[1], LAP + grid.ni - 1]) == 1)
 
@@ -176,55 +199,47 @@ def test_periodic_state_and_ev_preserve_inner_endpoints(axis):
 
 
 @pytest.mark.parametrize("axis", ["i", "j", "k"])
-def test_polar_pair_supported_on_each_axis(axis):
-    from dataclasses import replace
-    zone = mesh_cgns.read_cgns_zone(SAMPLE, validate=False)
-    faces = []
-    for bc in zone.bcs:
-        side = mesh_cgns._side_of(*bc.point_range, zone.vertex_size)
-        kind = "BCSymmetryPolar" if side[0] == axis else "BCOutflow"
-        faces.append(replace(bc, bc_type=kind))
-    block = mesh_cgns.to_block_mesh(replace(zone, bcs=tuple(faces)))
-    assert block.face(axis + "-").kind == "periodic"
-    assert block.face(axis + "+").kind == "periodic"
+def test_polar_pair_supported_on_each_axis(tmp_path, axis):
+    """任何一根轴的正负两面都写成 BCSymmetryPolar、其余面写成出口：那一轴的两面都是块内周期。"""
+    bcs = [(name, "BCSymmetryPolar" if side[0] == axis else "BCOutflow", side, rng)
+           for name, kind, side, rng in _plate_bcs()]
+    kinds = dict(support.face_kinds(_written_plate(tmp_path, bcs, f"polar-{axis}.cgns")))
+    assert kinds[axis + "-"] == kinds[axis + "+"] == "periodic"
+    assert all(kinds[side] == "outflow" for side in kinds if side[0] != axis)
 
 
-def test_cross_axis_polar_and_duplicate_or_partial_patch_rejected():
-    from dataclasses import replace
-    zone = mesh_cgns.read_cgns_zone(SAMPLE, validate=False)
-    faces = []
-    for bc in zone.bcs:
-        side = mesh_cgns._side_of(*bc.point_range, zone.vertex_size)
-        faces.append(replace(bc, bc_type="BCSymmetryPolar"
-                             if side in ("i-", "k+") else "BCOutflow"))
+def test_cross_axis_polar_and_duplicate_or_partial_patch_rejected(tmp_path):
+    """周期写在不同的两根轴上（i- 和 k+）、同一条边条写两遍、边条没盖满整个面：都拒绝。"""
+    bcs = _plate_bcs()
+    cross = [(name, "BCSymmetryPolar" if side in ("i-", "k+") else "BCOutflow", side, rng)
+             for name, kind, side, rng in bcs]
     with pytest.raises(mesh_cgns.CgnsError,
-                       match="periodic boundaries on the .+ axis must be paired"):
-        mesh_cgns.to_block_mesh(replace(zone, bcs=tuple(faces)))
-    with pytest.raises(mesh_cgns.CgnsError, match="is defined by both"):
-        mesh_cgns.to_block_mesh(replace(zone, bcs=zone.bcs + (zone.bcs[0],)))
-    bc = zone.bcs[0]
-    lo, hi = bc.point_range
+                       match="is BCSymmetryPolar but the opposite i\\+ face is not"):
+        _faces(_written_plate(tmp_path, cross, "cross.cgns"))
+    with pytest.raises(mesh_cgns.CgnsError, match="overlapping face cells"):
+        _faces(_written_plate(tmp_path, bcs + [("again", *bcs[0][1:])], "twice.cgns"))
+    name, kind, side, (lo, hi) = bcs[0]
     axis = next(i for i in range(3) if hi[i] > lo[i])
     shortened = list(hi)
     shortened[axis] -= 1
-    partial = replace(bc, point_range=(lo, tuple(shortened)))
-    with pytest.raises(mesh_cgns.CgnsError, match="is not a whole face"):
-        mesh_cgns.to_block_mesh(replace(zone, bcs=(partial,) + zone.bcs[1:]))
+    with pytest.raises(mesh_cgns.CgnsError, match="has a gap"):
+        _faces(_written_plate(tmp_path, [(name, kind, side, (lo, tuple(shortened)))] + bcs[1:],
+                              "partial.cgns"))
 
 
 def test_cgns_external_flow_farfield_uses_reference_band_and_interior_window():
     import numpy as np
-    from opencfd_jax.src.boundary import LAP, build_execution, write_faces
+    from opencfd_jax.src.boundary import LAP, write_faces
 
     cfg = runtime_config.load_config(ROOT / "opencfd_jax/experiment/cases/plate_cgns_step49.json")
     args = runtime_config.resolve_args({}, cfg, main.build_parser().parse_args([]))
-    case = cases.build_case(args)
-    execution = build_execution(case)
-    grid = case["grid"]
+    state = support.single_state(args)
+    execution = state.execution
+    grid = state.desc.grid
     assert execution.band[3] == 0
     q = grid.alloc().at[0].set(2.0).at[4].set(10.0)
     far = next(f for f in execution.faces if f.kind == "farfield")
-    out = write_faces(q, (far,), grid, farfield=case["farfield"])
+    out = write_faces(q, (far,), grid, farfield=execution.farfield)
     np.testing.assert_array_equal(np.asarray(out[:, LAP:LAP+grid.nk, LAP+grid.nj-1,
                                               LAP+grid.ni:]),
                                   np.asarray(q[:, LAP:LAP+grid.nk, LAP+grid.nj-1,

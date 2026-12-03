@@ -193,9 +193,8 @@ def test_cgns_outflow_supersonic_maps_to_nonreflecting(tmp_path):
     assert mesh_cgns.bc_kind("BCOutflowSubsonic") == "outflow"   # 原有映射不变
     path = tmp_path / "nr.cgns"
     _cgns_with_bc(SAMPLE, path, "dom-5", "BCOutflowSupersonic")
-    zone = mesh_cgns.read_cgns_zone(str(path))            # validate=True
-    kinds = tuple(f.kind for f in mesh_cgns.to_block_mesh(zone).faces)
-    assert kinds == ("inflow", NR, "wall", "farfield", "periodic", "periodic")
+    assert [kind for _, kind in support.face_kinds(path)] == [
+        "inflow", NR, "wall", "farfield", "periodic", "periodic"]
 
 
 @pytest.mark.skipif(not (REPO / "Grid" / "testcgnstest_ystr.cgns").exists(),
@@ -213,13 +212,13 @@ def test_nonreflecting_grid_is_derived_from_recorded_source(tmp_path):
     out = tmp_path / "nr.cgns"
     subprocess.run([sys.executable, str(script), "--out", str(out)],
                    check=True, capture_output=True)
-    a = mesh_cgns.read_cgns_zone(str(src))
-    b = mesh_cgns.read_cgns_zone(str(out))
+    a = mesh_cgns.one_zone(str(src))
+    b = mesh_cgns.one_zone(str(out))
     assert all(np.array_equal(a.coords[k], b.coords[k]) for k in a.coords)
-    assert tuple(f.kind for f in mesh_cgns.to_block_mesh(a).faces) == (
-        "inflow", "outflow", "wall", "farfield", "periodic", "periodic")
-    assert tuple(f.kind for f in mesh_cgns.to_block_mesh(b).faces) == (
-        "inflow", NR, "wall", "farfield", "periodic", "periodic")
+    assert [kind for _, kind in support.face_kinds(src)] == [
+        "inflow", "outflow", "wall", "farfield", "periodic", "periodic"]
+    assert [kind for _, kind in support.face_kinds(out)] == [
+        "inflow", NR, "wall", "farfield", "periodic", "periodic"]
     # 边条名敲错：报错退出，已有产物不变，临时文件不留
     good = out.read_bytes()
     bad = subprocess.run([sys.executable, str(script), "--out", str(out), "--bc", "dom-99"],

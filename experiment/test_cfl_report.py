@@ -25,7 +25,7 @@ from opencfd_jax.src import config
 
 config.enable_x64()
 
-from opencfd_jax.src import init, io, main, runtime_config  # noqa: E402
+from opencfd_jax.src import init, main, runtime_config  # noqa: E402
 from opencfd_jax.src.cases import cons_from_state  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -132,10 +132,7 @@ def test_a_restart_reports_the_cfl_of_the_checkpoint_state(tmp_path, capsys):
     start[grid.inner()] = np.asarray(cons_from_state(
         {"rho": 1.0, "u": 2.0, "v": 0.0, "w": 0.0, "T": 1.0}, params)).reshape(5, 1, 1, 1)
     saved = tmp_path / "start.npz"
-    io.save_checkpoint(
-        str(saved), {"b0": io.primitive_field(start, grid, params)},
-        meta=io.checkpoint_meta(args, params, 0.0, 0, dt, False,
-                                main._mesh_meta(args, grid), ni=grid.ni))
+    support.single_checkpoint(saved, args, state, start, 0, 0.0, dt)
     assert _run(tmp_path, capsys, mesh, dt, "again", **{"time.restart": str(saved)}) == pytest.approx(
         (dt * (2 + C) / dx, dt * C / dy, dt * C / dz, dt * (2 + C) / dx), rel=1e-5)
 
