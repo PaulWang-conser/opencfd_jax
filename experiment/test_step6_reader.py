@@ -9,7 +9,9 @@
   3. ``GridConnectivity_t``、带正厚度的 ``Rind``、多个 Base、非 Structured 的 zone
      各自被拒绝并点名；``zone_metadata`` 不读坐标，也不挑文件结构；
   4. ``Grid/make_cgns_fixture.py`` 的多 zone 写入函数写出的文件读回后，坐标、
-     边条和连接与写入的逐位相同。
+     边条和连接与写入的逐位相同；
+  5. 显式选一个 zone（V1.0 计划 Step 3.5）：只读名字对得上的那一个，和整文件读出来的逐项
+     相同；空名、找不到、重名报错；没选中的 zone 坏了不影响；选中的 zone 带着连接。
 """
 
 import shutil
@@ -88,6 +90,68 @@ def test_zones_come_in_file_order_with_original_names(tmp_path):
     zones = mesh_cgns.read_cgns_zones(path)
     assert [zone.name for zone in zones] == ["Zone  2", "Zone 1"]
     assert [zone.coords["Axx"].shape for zone in zones] == [(4, 5, 6), (3, 4, 5)]
+
+
+# ---- 2b. 显式选一个 zone（V1.0 计划 Step 3.5） ----
+
+def test_an_explicit_zone_reads_only_that_zone_and_matches_the_full_read(tmp_path):
+    """给 zone 名只读那一个，和整文件读出来的同一个 zone 逐项相同，原名保留；名字归一化：
+    两头的空白、名字里的连续空格不算。"""
+    path = tmp_path / "two.cgns"
+    build_multizone(path, [block("Zone 1", 6, 5, 4), block("Zone  2", 5, 4, 3)])
+    whole = mesh_cgns.read_cgns_zones(path)
+    for asked, index in (("Zone 1", 0), ("  Zone   1 ", 0), ("Zone 2", 1), ("Zone  2", 1)):
+        picked = mesh_cgns.read_cgns_zones(path, zone=asked)
+        assert len(picked) == 1
+        _assert_same_zone(picked[0], whole[index])
+        assert picked[0].name == whole[index].name
+
+
+def test_an_explicit_zone_must_name_exactly_one_zone(tmp_path):
+    """空名、找不到、归一化以后重名都报错，消息里列出文件里的 zone；不选时重名的两个都读。"""
+    path = tmp_path / "dup.cgns"
+    build_multizone(path, [block("Zone 1", 6, 5, 4), block("Zone  1", 5, 4, 3)])
+    assert [zone.name for zone in mesh_cgns.read_cgns_zones(path)] == ["Zone 1", "Zone  1"]
+    with pytest.raises(CgnsError, match="the zone name '   ' is empty"):
+        mesh_cgns.read_cgns_zones(path, zone="   ")
+    with pytest.raises(CgnsError, match="no unique zone 'Zone 9'; the zones are"):
+        mesh_cgns.read_cgns_zones(path, zone="Zone 9")
+    with pytest.raises(CgnsError, match="no unique zone 'Zone 1'"):      # 归一化后两个都对得上
+        mesh_cgns.read_cgns_zones(path, zone="Zone 1")
+
+
+def test_a_damaged_zone_does_not_block_selecting_another(tmp_path):
+    """没选中的 zone 坏了（坐标的形状不对），不影响读选中的那一个；整文件读、或者选中的正是
+    坏的那个，都报错。"""
+    path, clean = tmp_path / "damaged.cgns", tmp_path / "clean.cgns"
+    for target in (path, clean):
+        build_multizone(target, [block("Zone 1", 6, 5, 4), block("Zone 2", 5, 4, 3)])
+    with h5py.File(path, "r+") as f:
+        x = f["Base"]["Zone 2"]["GridCoordinates"]["CoordinateX"]
+        del x[" data"]
+        x.create_dataset(" data", data=np.zeros((1, 1, 1)))
+    with pytest.raises(CgnsError, match="Zone 2"):
+        mesh_cgns.read_cgns_zones(path)
+    with pytest.raises(CgnsError, match="Zone 2"):
+        mesh_cgns.read_cgns_zones(path, zone="Zone 2")
+    _assert_same_zone(mesh_cgns.read_cgns_zones(path, zone="Zone 1")[0],
+                      mesh_cgns.read_cgns_zones(clean)[0])
+
+
+def test_the_selected_zone_keeps_its_connections_and_the_topology_names_the_missing_donor(tmp_path):
+    """选中的 zone 带着通往别的 zone 的连接：读取器照读，拓扑校验报出缺的供体。只有同块
+    自连接（块内周期）的 zone 选出来，拓扑照常过。"""
+    from opencfd_jax.src import multiblock
+    path = tmp_path / "two.cgns"
+    build_multizone(path, _two_blocks())
+    [left] = mesh_cgns.read_cgns_zones(path, zone="Zone 1")
+    assert [conn.donor_zone for conn in left.connections] == ["Zone 2"]
+    with pytest.raises(CgnsError, match=r"donor zone 'Zone 2' does not exist; the zones in the file "
+                                         r"are \['Zone 1'\]"):
+        multiblock.build_topology((left,))
+    [box] = mesh_cgns.read_cgns_zones(POISEUILLE, zone="Zone 1")
+    topology = multiblock.build_topology((box,))
+    assert len(topology.interfaces) == 0 and box.name == "Zone 1"
 
 
 CROSS_SEAM = ("Zone 1/cut carries Periodic_t, a periodic seam across blocks; not supported, "

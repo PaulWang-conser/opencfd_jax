@@ -7,8 +7,8 @@
 - ``to_block_mesh`` 把可执行子集翻译成 ``BlockMesh``；``build_cgns_block`` 再补
   LAP 鬼胞坐标并计算曲线度量。
 - ``read_cgns_zones`` 把一个多 zone 文件的全部 zone 按文件顺序读成 ``CgnsZone``，
-  只做结构校验；连接是否合法由多块路径的拓扑校验负责。``zone_metadata`` 只读
-  zone 的名字、类型和尺寸。
+  只做结构校验；给了 ``zone`` 就只读名字对得上的那一个。连接是否合法由多块路径的拓扑
+  校验负责。``zone_metadata`` 只读 zone 的名字、类型和尺寸。
 
 单块路径只支持三维 Structured zone、顶点坐标（``GridLocation=Vertex``）和整面边界；
 子区、翻转/轴交换 1to1、``Periodic_t``（jisen 2026-11-29 定：两个对应的周期面分属
@@ -510,12 +510,17 @@ def read_cgns_zone(path, zone: str | None = None,
         return result
 
 
-def read_cgns_zones(path) -> tuple[CgnsZone, ...]:
-    """读取一个多 zone 文件的全部原始 zone，按文件顺序返回。
+def read_cgns_zones(path, zone: str | None = None) -> tuple[CgnsZone, ...]:
+    """读取一个 CGNS 文件的 zone，按文件顺序返回。
 
     文件只能有一个 ``CGNSBase_t``，所有 zone 都必须是 Structured。只做结构校验：
     供体范围不在这里验界；连接是否配对、范围和坐标是否对得上，由多块路径的拓扑
     校验负责。带 ``Periodic_t`` 的连接在这里就拒绝。
+
+    ``zone`` 给出时只读那一个（V1.0 计划 Step 3.5）：名字按归一化以后的原名匹配——两头的
+    空白、名字里的连续空格不算——必须恰好一个；空名、找不到、归一化以后重名的都报错。
+    挑 zone 只看 ``Base`` 下的节点名，别的 zone 坏不坏不影响选中的。选中 zone 的连接照读，
+    供体在不在由拓扑校验负责。
 
     只抛 ``CgnsError``。节点残缺的方式枚举不完，所以这里出的其他异常都转成
     ``CgnsError``，带上 zone 名（能知道是哪个 zone 时）和原始异常。Base 下打不开的
@@ -524,38 +529,70 @@ def read_cgns_zones(path) -> tuple[CgnsZone, ...]:
     """
     try:
         with _open(path) as handle:
-            return _zones_under(handle, path)
+            return _zones_under(handle, path, zone)
     except CgnsError:
         raise
     except Exception as exc:       # 列 Base 这一步出的其他异常：Base 不是组、根下有悬空链接
         raise CgnsError(f"{path} cannot be read: {type(exc).__name__}: {exc}") from exc
 
 
-def _zones_under(handle, path) -> tuple[CgnsZone, ...]:
-    """文件只能有一个 Base；逐个 zone 读取。"""
+def _open_node(base, name, path):
+    """打开 ``Base`` 下名叫 ``name`` 的节点；打不开就点名报错。"""
+    try:
+        return base[name]
+    except Exception as exc:
+        # 悬空的软链接、指向缺失文件的外部链接。不跳过：少读一个 zone 会悄悄
+        # 算错，宁可点名让它修文件。
+        raise CgnsError(
+            f"{path}: link {name!r} under the Base cannot be opened: {type(exc).__name__}: "
+            f"{exc}"
+        ) from exc
+
+
+def _select_zone(base, path, zone):
+    """按名字在 ``Base`` 下挑 zone，返回它的节点：名字归一化以后必须恰好一个。只看节点名，
+    不打开别的 zone。"""
+    wanted = _norm_name(zone)
+    if not wanted:
+        raise CgnsError(f"{path}: the zone name {zone!r} is empty; give the name of one zone of the file")
+    hits = [name for name in base if _norm_name(name) == wanted]
+    if len(hits) == 1:
+        node = _open_node(base, hits[0], path)
+        if _label(node) == "Zone_t":
+            return node
+    names = []
+    for name in base:                          # 报错里列出文件里读得出名字的 zone
+        try:
+            node = base[name]
+        except Exception:
+            continue
+        if _label(node) == "Zone_t":
+            names.append(_zone_name(node))
+    raise CgnsError(f"{path}: no unique zone {zone!r}; the zones are {names}")
+
+
+def _zones_under(handle, path, zone=None) -> tuple[CgnsZone, ...]:
+    """文件只能有一个 Base；逐个 zone 读取。``zone`` 给出时只读选中的那一个。"""
     bases = _bases(handle, path)
     if len(bases) != 1:
         names = [base.name.rsplit("/", 1)[-1] for base in bases]
         raise CgnsError(
             f"{path} has {len(bases)} CGNSBase_t nodes: {names}; only a single Base is supported")
+    nodes = []
+    if zone is not None:
+        nodes.append(_select_zone(bases[0], path, zone))
+    else:
+        for name in bases[0]:
+            node = _open_node(bases[0], name, path)
+            if _label(node) == "Zone_t":
+                nodes.append(node)
     zones = []
-    for name in bases[0]:
-        try:
-            node = bases[0][name]
-        except Exception as exc:
-            # 悬空的软链接、指向缺失文件的外部链接。不跳过：少读一个 zone 会悄悄
-            # 算错，宁可点名让它修文件。
-            raise CgnsError(
-                f"{path}: link {name!r} under the Base cannot be opened: {type(exc).__name__}: "
-                f"{exc}"
-            ) from exc
-        if _label(node) != "Zone_t":
-            continue
+    for node in nodes:
         try:
             zones.append(_read_zone(node, strict=False))
         except CgnsError:
-            raise                          # 读取器自己的消息里已经带着 zone 名
-        except Exception as exc:           # 节点残缺的其余情形：在这里补上 zone 名
+            raise                              # 读取器自己的消息里已经带着 zone 名
+        except Exception as exc:               # 节点残缺的其余情形：在这里补上 zone 名
             raise CgnsError(
                 f"{_zone_name(node)} cannot be read: {type(exc).__name__}: {exc}") from exc
     if not zones:
