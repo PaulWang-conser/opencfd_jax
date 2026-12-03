@@ -9,7 +9,7 @@
     "inflow_profile": "../Grid/testcgnstest-inlet-const.dat"
   },
   "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
-  "numerics": {"scheme": "WENO7", "viscous": true, "vis_order": "CD8"},
+  "numerics": {"scheme": "WENO7", "viscous": true, "vis_order": "CD8", "flux_scale": [1521, 3861, 3861]},
   "time": {"dt": 0.0001, "end_time": 0.0001},
   "output": {"dir": "../../output", "kstep_show": 1, "kstep_save": 1}
 }

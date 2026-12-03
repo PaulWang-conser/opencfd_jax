@@ -97,7 +97,8 @@ def _cgns_config(out, steps=1):
             "boundary": {"aoa": 0.0, "aoss": 0.0, "wall_temperature": 1.0,
                          "inflow_profile": str(support.CONST_PROFILE)},
             "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
-            "numerics": {"scheme": "WENO7", "viscous": False, "vis_order": "CD8"},
+            "numerics": {"scheme": "WENO7", "viscous": False, "vis_order": "CD8",
+                         "flux_scale": [1521, 3861, 3861]},
             "time": {"dt": 1e-4, "end_time": steps * 1e-4},
             "output": {"dir": str(out), "kstep_show": 1, "kstep_save": 1}}
 
@@ -179,13 +180,13 @@ def test_the_factory_gets_the_block_list_and_the_params_on_a_builtin_mesh(tmp_pa
 
 
 def test_external_flow_takes_a_script_on_a_single_zone_mesh(tmp_path, monkeypatch):
-    """external_flow 不与脚本互斥（MO4 起，多块和单块一致）：单 zone 的 CGNS 网格上脚本照常挂上，
-    工厂拿到的网格信息带坐标和整块的窗口。"""
+    """external_flow 不与脚本互斥：单 zone 的 CGNS 网格上脚本照常挂上，工厂拿到的网格信息带
+    坐标和整块的窗口。V1.0 计划 Step 3.5 起 CGNS 网格的脚本都在 oj.run 时检查，oj.load 时不查。"""
     monkeypatch.setattr(init, "SPECIAL_BOUNDARY_DIR", _make_script(tmp_path, SEEING_SCRIPT, "seeing.py"))
-    args = support.external_flow_args(support.SOURCE)
-    args.specificboundary = "seeing.py"
-    state = init.prepare(args)
-    assert state.execution.mode == "generic" and state.execution.callback is not None
+    case = oj.load(dict(_cgns_config(tmp_path / "script"), specificboundary="seeing.py"))
+    assert case.setup is not None and case.info is not None
+    assert not (tmp_path / "special" / "seen.json").exists()    # oj.load 时不装配，工厂还没被调用
+    oj.run(case)
     seen = _seen(tmp_path)
     assert seen["keys"] == ["iblk0"] and seen["coords"] == ["x", "y", "z"]
     assert seen["position"] == [[0, 40], [0, 40], [0, 100]]
@@ -266,17 +267,16 @@ def test_rejects_non_py_and_directory_escape(tmp_path, monkeypatch):
 FIXTURE = Path(__file__).resolve().parents[1] / "Grid" / "fixtures" / "poiseuille_box.cgns"
 
 
-@pytest.mark.parametrize("case, words", [
-    ("external_flow", "manual input is not"),      # CGNS 边条驱动（4.9.13 口径）：手填的六元组拒绝
-    ("poiseuille", "poiseuille uses the built-in mesh"),   # 2026-12-03 起 poiseuille 不配 CGNS 网格
-])
-def test_cgns_rejects_a_hand_written_dif_bound(case, words):
+def test_poiseuille_no_longer_runs_on_a_cgns_mesh():
+    """2026-12-03 起 poiseuille 只剩内置网格，配 CGNS 网格直接报错。external_flow 上手填的六元组
+    由入口的放行校验拒绝（test_step6_config 的 UNRELEASED 表里有 --plate-dif-bound）。"""
+    case = "poiseuille"
     kw = dict(case=case, ni=16, nj=16, nk=8, Re=1000.0, Ama=0.1,
               p_grad=0.0, scheme="UP7", viscous=True, vis_order="CD8",
               ref_t=288.15, pr=0.7, plate_dif_bound="0 0 0 0 1 0",
               mesh_format="cgns", mesh=str(FIXTURE),
               boundary_wall_temperature=None)
-    with pytest.raises(ValueError, match=words):
+    with pytest.raises(ValueError, match="poiseuille uses the built-in mesh"):
         build_case(_base_args(**kw))
 
 

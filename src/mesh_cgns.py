@@ -433,12 +433,11 @@ def _zone_header(node) -> CgnsZoneMeta:
 
 
 def _zone_header_or_problem(node) -> CgnsZoneMeta:
-    """入口判定用的宽松版：读不出尺寸或类型、不是 ``Structured`` 时不报错，
-    把原因记进 ``problem``。
+    """入口用的宽松版：读不出尺寸或类型、不是 ``Structured`` 时不在这里报错，
+    把原因记进 ``problem``，由入口在放行校验以后报。
 
     节点残缺的方式很多（数据集被删、写成了组、引用了不存在的外部文件），逐种枚举
-    异常类型堵不住，所以这里一律接住。本函数只为入口选路径，不许它改变单块路径的
-    报错；严格读取走 :func:`_zone_header`，与以前相同。
+    异常类型堵不住，所以这里一律接住。严格读取走 :func:`_zone_header`。
     """
     name = _zone_name(node)
     try:
@@ -514,8 +513,8 @@ def read_cgns_zones(path, zone: str | None = None) -> tuple[CgnsZone, ...]:
     """读取一个 CGNS 文件的 zone，按文件顺序返回。
 
     文件只能有一个 ``CGNSBase_t``，所有 zone 都必须是 Structured。只做结构校验：
-    供体范围不在这里验界；连接是否配对、范围和坐标是否对得上，由多块路径的拓扑
-    校验负责。带 ``Periodic_t`` 的连接在这里就拒绝。
+    供体范围不在这里验界；连接是否配对、范围和坐标是否对得上，由入口的拓扑校验
+    （:func:`multiblock.build_topology`）负责。带 ``Periodic_t`` 的连接在这里就拒绝。
 
     ``zone`` 给出时只读那一个（V1.0 计划 Step 3.5）：名字按归一化以后的原名匹配——两头的
     空白、名字里的连续空格不算——必须恰好一个；空名、找不到、归一化以后重名的都报错。
@@ -614,8 +613,8 @@ def zone_metadata(path) -> tuple[CgnsZoneMeta, ...]:
 
     只抛 ``CgnsError``，而且只在打不开文件、没有 Base 或 Zone 时抛。zone 的内容有问题
     （类型不是 ``Structured``、节点残缺、尺寸读不出来）时不在这里报错，原因记在
-    :attr:`CgnsZoneMeta.problem` 里：文件里只有一个 zone 时入口判定交回单块路径，由
-    那条路径报；不止一个时由多块路径报。悬空的链接当作不存在。不检查 Base 的个数
+    :attr:`CgnsZoneMeta.problem` 里，由入口在放行校验以后报（V1.0 计划 Step 3.5 起一个
+    zone 和多个 zone 的文件走同一个入口）。悬空的链接当作不存在。不检查 Base 的个数
     和维数。
     """
     try:
@@ -649,6 +648,21 @@ def zone_title(path, zone: str | None = None) -> str:
 def _norm_name(name: str) -> str:
     """把 CGNS 名字中的连续空格归一化，便于用户输入 ``Zone 1`` 匹配。"""
     return " ".join(str(name).split())
+
+
+def pick_zone(names, zone, path) -> int:
+    """在一串 zone 名字里挑名字对得上 ``zone`` 的，返回它的下标：名字归一化以后必须恰好一个。
+
+    空名、找不到、重名抛 ``CgnsError``。入口只用 zone 元数据选 zone 时走这里；读取器里选节点
+    （:func:`read_cgns_zones` 的 ``zone``）是同一套规矩。
+    """
+    wanted = _norm_name(zone)
+    if not wanted:
+        raise CgnsError(f"{path}: the zone name {zone!r} is empty; give the name of one zone of the file")
+    hits = [index for index, name in enumerate(names) if _norm_name(name) == wanted]
+    if len(hits) == 1:
+        return hits[0]
+    raise CgnsError(f"{path}: no unique zone {zone!r}; the zones are {list(names)}")
 
 
 def _zone_name(node) -> str:

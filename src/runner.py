@@ -2,19 +2,19 @@
 
 V1.0 计划 Step 3 之后的入口合并（sol 第 12 轮的设计，jisen 2026-12-02 定）。三步：
 
-- :func:`select_mesh` 只用 zone 元数据判定走单块还是多块，并做多块的放行校验（实现在
-  :func:`multiblock.enter`）；
-- :func:`prepare` 建算例：单块马上建好 ``InitState`` 和给边界函数的 ``MeshInfo``；多块只存校验过的
-  拓扑和参考尺度，运行时再装配。返回 :class:`Case`；
+- :func:`select_mesh` 判定走内置网格还是 CGNS 网格：CGNS 网格（一个 zone 或多个）都走
+  :func:`multiblock.enter`——放行校验、选 zone、拓扑校验；内置网格返回 None；
+- :func:`prepare` 建算例：内置网格马上建好 ``InitState``；CGNS 网格只存校验过的拓扑和参考尺度，
+  运行时再装配（只有一块时也给库的 ``MeshInfo``）。返回 :class:`Case`；
 - :func:`start` 给这一次运行做准备：装配（两边各一个私有函数）、打印启动信息，然后是两边同一段的
   续算、报 CFL、预热，返回 :class:`advance.StartedRun`。
 
-推进只有 :func:`advance.run` 一份。启动里单块和多块还差的几处收在 :func:`_start_single` 和
-:func:`_start_multi` 两个私有函数里：装配（内置算例、单 zone CGNS 走 ``init.prepare →
-build_single``，多块走 ``build_blocks``）、一步的包装（单块整步 jit 并捐出缓冲）、启动信息的格式、
-检查点的布局。回调（库的边界函数、特殊边界脚本）两边走 :mod:`multiblock` 里同一段挂载，签名和
-写权都一样（V1.0 计划 Step 3.5）。续算、报 CFL、预热、定终点的步号只在 :func:`start` 里写一遍，
-两边都从实际起点预热（jisen 2026-12-02 定）。装配的合并留给 Step 3.5 的后面几小步。
+推进只有 :func:`advance.run` 一份。启动里内置网格和 CGNS 网格还差的几处收在 :func:`_start_single`
+和 :func:`_start_multi` 两个私有函数里：装配（内置算例走 ``init.prepare → build_single``，CGNS 走
+``build_blocks``）、启动信息的格式、检查点的布局。一块的块集（内置网格，或只有一个 zone 的 CGNS
+文件）都走整步 jit、捐出缓冲，多块逐块逐段。回调（库的边界函数、特殊边界脚本）两边走 :mod:`multiblock`
+里同一段挂载，签名和写权都一样（V1.0 计划 Step 3.5）。续算、报 CFL、预热、定终点的步号只在
+:func:`start` 里写一遍，两边都从实际起点预热（jisen 2026-12-02 定）。
 """
 
 from __future__ import annotations
@@ -41,9 +41,9 @@ REF_T_WARNING = ("WARNING: Ref_T uses the default 288.15 K (air). Ref_T is the d
 class Case:
     """一次运行的输入：解析好的参数 ``args``、建好的算例。
 
-    单块：``state`` 是 ``InitState``，``info`` 是给边界函数的 ``MeshInfo``——网格文件给的网格才有，
-    内置网格没有坐标，``info`` 是 ``None``。多块：``state`` 和 ``info`` 都是 None，``setup`` 里是
-    校验过的拓扑和参考尺度（``MultiSetup``），运行时再装配。
+    内置网格：``state`` 是 ``InitState``；它没有坐标，``info`` 是 ``None``，库的边界函数和源项
+    函数不收。CGNS 网格：``state`` 是 ``None``，``setup`` 里是校验过的拓扑和参考尺度
+    （``MultiSetup``），运行时再装配；只有一块时 ``info`` 是那一块的 ``MeshInfo``，多块是 ``None``。
     """
 
     args: object
@@ -55,12 +55,13 @@ class Case:
 # ---- 选网格、建算例 ----
 
 def select_mesh(args):
-    """入口判定与放行校验：None 是单块，否则是多块的 ``MultiSetup``。实现在 :func:`multiblock.enter`。"""
+    """选网格：内置网格返回 ``None``；CGNS 网格（一个 zone 或多个）过放行校验和拓扑校验，交回
+    ``MultiSetup``。实现在 :func:`multiblock.enter`。"""
     return multiblock.enter(args)
 
 
 def prepare_state(args):
-    """建单块的算例。
+    """建内置网格的算例。
 
     这一步出的任何异常都算初始化失败：读的是用户的文件，还执行用户的特殊边界脚本，抛什么
     类型枚举不完。已经分好类的两类原样往上走。
@@ -81,25 +82,24 @@ def prepare_state(args):
 def prepare(args, selection) -> Case:
     """把选定的网格变成可运行的算例。``selection`` 是 :func:`select_mesh` 的返回值。
 
-    单块的 ``MeshInfo`` 要有坐标才建得起来：网格文件给的网格有，内置网格没有（度量是解析的），
-    那样的算例不收库的边界函数和源项函数（:func:`_single_state`）。
+    内置网格建 ``InitState``；它没有坐标，库的边界函数和源项函数不收（:func:`_single_state`）。
+    CGNS 网格只存拓扑和参考尺度，运行时再装配；只有一块时给库的 ``info`` 从拓扑造
+    （:func:`multiblock.single_zone_info`），不用先算度量、不重读网格。
     """
     if selection is not None:
-        return Case(args=args, state=None, info=None, setup=selection)
-    state = prepare_state(args)
-    desc = state.desc
-    info = (multiblock.single_info(desc.grid, desc.coords, desc.faces)
-            if desc.coords is not None else None)
-    return Case(args=args, state=state, info=info)
+        zones = selection.topology.zones
+        info = multiblock.single_zone_info(selection.topology) if len(zones) == 1 else None
+        return Case(args=args, state=None, info=info, setup=selection)
+    return Case(args=args, state=prepare_state(args), info=None)
 
 
-# ---- 单块的装配 ----
+# ---- 内置网格的装配 ----
 
 def single_kernels(state):
-    """单块的求解函数：把算例装成“一块、没有接口”的块集，和多块用同一份内核（``multiblock.solve_step``）。
+    """内置网格的求解函数：把算例装成“一块、没有接口”的块集，和多块用同一份内核（``multiblock.solve_step``）。
 
     网格、步长、求解方向、度量和边界执行器都取自 ``state``；体积力和库的 ``source=`` 装在块上
-    （``multiblock.build_single``）。参考尺度按单块的规则自动算（直角网格是 ``None``，保留原来的
+    （``multiblock.build_single``）。参考尺度按内置网格的规则自动算（直角网格是 ``None``，保留原来的
     ε）；黏性按算例是否需要打开（``--viscous`` 或算例自己要黏性），阶数取 CD6 或 CD8。
     走整步用 :func:`single_stepper`；要看三个阶段的量，把 ``{"b0": q}`` 交给 ``multiblock.solve_step``。
     """
@@ -112,7 +112,7 @@ def single_kernels(state):
 
 
 def single_stepper(state):
-    """单块的整步：:func:`single_kernels` 的求解函数整个编成一个 jit、捐出输入的缓冲
+    """内置网格的整步：:func:`single_kernels` 的求解函数整个编成一个 jit、捐出输入的缓冲
     （``multiblock.whole_step``）。"""
     return multiblock.whole_step(single_kernels(state))
 
@@ -135,42 +135,17 @@ def _warn_forced_viscous(args, case, effective_viscous):
 
 # ---- 库的边界函数、源项 ----
 
-def _with_boundary(case, boundary):
-    """把库的边界函数装进边界执行器（常规的边界处理之后调用），返回带着它的算例状态。
-    和多块走同一个 ``multiblock.attach_boundaries``（``topology`` 是 ``None`` 就是单块）。"""
-    if boundary is None:
-        return case.state
-    if not callable(boundary):
-        raise SetupError(f"boundary must be a function boundary(q, info), got {boundary!r}")
-    if getattr(case.args, "specificboundary", None):
-        raise SetupError("the special boundary script in the config and the library boundary "
-                         "function cannot be used together: remove specificboundary, "
-                         "or do not pass boundary")
-    built = multiblock.attach_boundaries(multiblock.build_single(case.state), None, boundary)
-    return replace(case.state, execution=built.blocks[0].execution)
-
-
-def _single_state(case, boundary, source):
-    """单块的算例状态：先装边界函数，再装源项。
-
-    两步都从上一级的结果出发（sol 第 6 轮）：从原始的 ``case.state`` 另起一份装源项，会把刚装
-    的边界函数丢掉。源项装在 ``CaseSpec.source`` 上；公开的算例（``external_flow``、内置平板）
-    自己不带这一项，``apply_forcing`` 的均匀体积力照常生效。
+def _source_adapter(source, info):
+    """把用户的 ``source(q, info)`` 包一层，交给块集；只有一块的网格收（:func:`_start_multi`）。
 
     用户的 ``source(q, info)`` 返回五个守恒变量的增量：形状必须和 ``q`` 相同，这里显式查——
     能广播的形状（比如 ``(5, 1, nj+8, 1)``）JAX 会不声不响地加上去。返回值归一到 ``q.dtype``：
     不让别的类型的数组把右端项提升精度，剖面在 FP32 算例里也按 FP32 加。形状不对在第一次
-    取步、右端项预热时抛 ``ValueError``，外面套着 ``RuntimeExecutionError``。
+    取步、右端项预热时抛 ``ValueError``，外面套着 ``RuntimeExecutionError``。不是函数报
+    ``SetupError``。
     """
-    if (boundary is not None or source is not None) and case.info is None:
-        raise SetupError("the boundary and source functions need a mesh with coordinates (a CGNS "
-                         "mesh); the built-in mesh has none")
-    state = _with_boundary(case, boundary)
-    if source is None:
-        return state
     if not callable(source):
         raise SetupError(f"source must be a function source(q, info), got {source!r}")
-    info = case.info
 
     def adapted(q):
         got = jnp.asarray(source(q, info), dtype=q.dtype)
@@ -180,20 +155,22 @@ def _single_state(case, boundary, source):
                 f"{tuple(q.shape)}, got {tuple(got.shape)}")
         return got
 
-    return replace(state, case=replace(state.case, source=adapted))
+    return adapted
 
 
-def _single_only(case, source):
-    """多块网格不收源项：启动就报。"""
-    if source is not None and case.setup is not None:
-        raise SetupError("source= is only supported on the single-block path")
+def _single_state(case, boundary, source):
+    """内置网格的算例状态。内置网格没有坐标，库的边界函数和源项函数都不收：给了就报。"""
+    if boundary is not None or source is not None:
+        raise SetupError("the boundary and source functions need a mesh with coordinates (a CGNS "
+                         "mesh); the built-in mesh has none")
+    return case.state
 
 
 # ---- 启动 ----
 
 def check_output_intervals(args):
-    """显示、存盘的间隔必须是正数。单块的命令行在选定单块以后、建算例以前查（``main.run``），
-    库接口在启动时查：两处的时点同合并以前。"""
+    """显示、存盘的间隔必须是正数。内置网格的命令行在选网格以后、建算例以前查（``main.run``），
+    库接口在启动时查；CGNS 网格在入口就查（:func:`multiblock.enter`）。"""
     for name in ("kstep_show", "kstep_save"):
         if getattr(args, name, 0) <= 0:
             raise runtime_config.ConfigError(runtime_config.blame(
@@ -204,16 +181,16 @@ def check_output_intervals(args):
 def start(case: Case, *, boundary=None, source=None) -> StartedRun:
     """给这一次运行做准备，从装配做到推进以前。
 
-    ``boundary`` 是库的边界函数，``source`` 是库的源项函数（只收单块），命令行都不传。装配两边不同，
-    各走 :func:`_start_single`、:func:`_start_multi`，交回来的是停在起点上的 ``StartedRun``；从这里
-    往后两边是同一段：续算、提示、报告 CFL、从实际起点预热、定终点的步号。
+    ``boundary`` 是库的边界函数，``source`` 是库的源项函数（只有一块的网格收），命令行都不传。
+    装配两边不同，各走 :func:`_start_single`（内置网格）、:func:`_start_multi`（CGNS 网格），交回来的
+    是停在起点上的 ``StartedRun``；从这里往后两边是同一段：续算、提示、报告 CFL、从实际起点预热、
+    定终点的步号。
     """
     args = case.args
     if case.setup is None:
         started = _start_single(args, _single_state(case, boundary, source))
     else:
-        _single_only(case, source)
-        started = _start_multi(args, case.setup, boundary)
+        started = _start_multi(args, case.setup, boundary, source)
     cons, t, step = started.cons, 0.0, 0
     if getattr(args, "restart", None):            # 给了空字符串也算没给，从头算
         cons, t, step, messages = io.restore_run(
@@ -245,8 +222,8 @@ def _print_restart(args, t, step, messages):
 
 def _report_cfl(cons, blocks, params, dt):
     """报告起点的对流 CFL 数。续算以后才算；只报告，不改步长。算的是初场或检查点内区的状态（入口
-    剖面和壁面点在首个右端项里才写）。单块直接用唯一那一项（没求解的方向是 NaN，输出里是短横线）；
-    多块每个方向先在各块里取最大，再跨块取最大。"""
+    剖面和壁面点在首个右端项里才写）。只有一块时直接用那唯一的一项（没求解的方向是 NaN，输出里
+    是短横线）；多块每个方向先在各块里取最大，再跨块取最大。"""
     parts = [convective_cfl(cons[block.name], block.grid, params, block.metrics, block.dxs,
                             dt, block.axes)
              for block in blocks]
@@ -267,8 +244,8 @@ def _warm_up(step_once, cons, dt, args, t, where):
 
 
 def _start_single(args, state) -> StartedRun:
-    """单块的装配：校验、装配整步、启动信息。``state`` 是 ``init.prepare`` 的结果（库接口带着边界
-    函数、源项时是改过的）。交回的 ``StartedRun`` 停在起点上（t=0、step=0，``total_steps`` 还是 0）：
+    """内置网格的装配：校验、装配整步、启动信息。``state`` 是 ``init.prepare`` 的结果。交回的
+    ``StartedRun`` 停在起点上（t=0、step=0，``total_steps`` 还是 0）：
     续算、报 CFL、预热和终点的步号由 :func:`start` 统一做。"""
     check_output_intervals(args)
     case, desc = state.case, state.desc
@@ -309,10 +286,8 @@ def _start_single(args, state) -> StartedRun:
     if effective_viscous and case.get("viscous_convention_note"):
         print(f"WARNING: {case['viscous_convention_note']}")
 
-    # zone 的原名是读网格时记下的（``desc.zone``）：启动和存盘都不再打开网格文件
-    mesh = io.mesh_meta(args, grid, zone=desc.zone)
-    listing = {"blocks": [{"name": mesh["zone"] or "b0",
-                           "size": [grid.ni, grid.nj, grid.nk]}]}
+    mesh = io.mesh_meta(args, grid)                  # 内置网格：格式 builtin，启动和存盘不打开文件
+    listing = {"blocks": [{"name": "b0", "size": [grid.ni, grid.nj, grid.nk]}]}
     return StartedRun(
         args=args, blocks=kernels.blocks, params=params,
         # 起点拷一份自己的：推进时整步的 jit 会把起点的缓冲捐出去，算例里存的那一份不能动它
@@ -323,38 +298,53 @@ def _start_single(args, state) -> StartedRun:
         effective_viscous=effective_viscous, where=f"grid={grid.ni}x{grid.nj}x{grid.nk}")
 
 
-def _start_multi(args, setup, boundary) -> StartedRun:
-    """多块的装配：装配各块、挂回调、编译、启动信息。精度在这里设置（建任何 JAX 数组以前）；放行
-    校验（:func:`select_mesh`）在它之前，不受精度开关影响。``boundary`` 是库的边界函数（每块一次，
-    只许改本块物理面的窗口，见 :func:`multiblock.attach_boundaries`），命令行不传。交回的
-    ``StartedRun`` 停在起点上：续算、报 CFL、预热和终点的步号由 :func:`start` 统一做。"""
+def _start_multi(args, setup, boundary, source=None) -> StartedRun:
+    """CGNS 网格的装配：装配各块、挂回调、编译、启动信息。精度在这里设置（建任何 JAX 数组以前）；放行
+    校验和拓扑校验（:func:`multiblock.enter`）在它之前，不受精度开关影响。``boundary`` 是库的边界
+    函数（每块一次，只许改本块物理面的窗口，见 :func:`multiblock.attach_boundaries`），``source``
+    是库的源项函数（只有一块的网格收），命令行都不传。
+
+    只有一块时不读网格旁边的旁记：按自己的尺寸当整块，检查点的清单里没有位置；块集照旧走整步
+    jit、捐出缓冲（:func:`multiblock.whole_step`）。交回的 ``StartedRun`` 停在起点上：续算、报
+    CFL、预热和终点的步号由 :func:`start` 统一做。
+    """
     init.configure_precision(args)
-    whole = multiblock._global_sizes(args.mesh)
+    one_block = len(setup.topology.zones) == 1
     try:
+        whole = None if one_block else multiblock._global_sizes(args.mesh)
         built = multiblock.build_blocks(setup.topology, args, whole)
         script = getattr(args, "specificboundary", None)
         if script and boundary is not None:
             raise SetupError("the special boundary script in the config and the library boundary "
                              "function cannot be used together: remove specificboundary, or do "
                              "not pass boundary")
+        if boundary is not None and not callable(boundary):
+            raise SetupError(f"boundary must be a function boundary(q, info), got {boundary!r}")
         if script:
             built = multiblock.attach_script_boundaries(built, setup.topology, args)
         elif boundary is not None:
             built = multiblock.attach_boundaries(built, setup.topology, boundary)
-        # external_flow 不强制粘性，生效的粘性就是 args.viscous；导数的阶数与单块同一张表
+        if source is not None:
+            if not one_block:
+                raise SetupError("source= is only supported on a mesh with one block (a built-in "
+                                 "mesh or a CGNS file with one zone)")
+            built = multiblock.attach_source(
+                built, _source_adapter(source, multiblock.single_zone_info(setup.topology)))
+        # external_flow 不强制粘性，生效的粘性就是 args.viscous；导数的阶数与内置网格同一张表
         vis_order = multiblock.CD_ORDER[args.vis_order] if args.viscous else None
         kernels = multiblock.compile_blocks(built, setup.flux_scale, vis_order, args.scheme)
     except mesh_cgns.CgnsError as exc:       # 交换表建完后的自检
-        raise SetupError(f"the multi-block mesh failed validation: {exc}") from exc
+        raise SetupError(f"the CGNS mesh failed validation: {exc}") from exc
     except runtime_config.ConfigError:
         raise                                # 入口剖面的问题：照配置错误报
     except SetupError:
         raise                                # 特殊边界脚本加载、入口校验的错：原样报
     except Exception as exc:
-        raise SetupError(f"multi-block mesh assembly failed: {exc}") from exc
+        raise SetupError(f"CGNS mesh assembly failed: {exc}") from exc
     params = physical_params(args)
     prefix = getattr(args, "out_prefix", None) or args.case
-    listing = multiblock._block_list(built.blocks, multiblock._sidecar(args.mesh))
+    listing = multiblock._block_list(built.blocks,
+                                     None if one_block else multiblock._sidecar(args.mesh))
     print(f"case={args.case} blocks={len(built.blocks)} scheme={args.scheme} "
           f"viscous={vis_order is not None} precision={config.precision_name()} "
           f"flux_scale={tuple(setup.flux_scale)} dt-mode=fixed({args.dt}) "
@@ -366,10 +356,19 @@ def _start_multi(args, setup, boundary) -> StartedRun:
         if args.ref_t is None:
             print(REF_T_WARNING)
 
+    if one_block:
+        [block] = built.blocks
+        stepper = multiblock.whole_step(kernels)
+        # 起点拷一份自己的：推进时整步的 jit 会把起点的缓冲捐出去，装配里存的那一份不能动它
+        cons0 = {block.name: jnp.array(block.cons0)}
+        step_once = lambda q, dt: {block.name: stepper(q[block.name], dt)}  # noqa: E731
+    else:
+        cons0 = {block.name: block.cons0 for block in built.blocks}
+        step_once = lambda q, dt: multiblock.solve_step(kernels, q, dt).final  # noqa: E731
     return StartedRun(
         args=args, blocks=built.blocks, params=params,
-        cons={block.name: block.cons0 for block in built.blocks}, t=0.0, step=0, total_steps=0,
-        prefix=prefix, step_once=lambda q, dt: multiblock.solve_step(kernels, q, dt).final,
+        cons=cons0, t=0.0, step=0, total_steps=0,
+        prefix=prefix, step_once=step_once,
         diagnose_template="{name}: ",
         checkpoint_mesh={"format": "cgns", "file": args.mesh},
         checkpoint_listing=listing, checkpoint_ni=None,

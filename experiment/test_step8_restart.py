@@ -331,25 +331,41 @@ def test_restarting_at_the_end_time_takes_no_step(tmp_path, capsys):
 
 # ---- 4. 只核对网格 ----
 
-@pytest.mark.parametrize("how, words", [("case", "case name"), ("size", "size"), ("zone", "zone")],
+def _old_single_checkpoint(path, zone, name=None):
+    """按入口合并以后的单块写法存一张检查点（V1.0 计划 Step 3.5 以前，一块的 CGNS 运行写的那种）：
+    ``_meta`` 里记着 zone 和尺寸；``name`` 给出时另带块清单，清单里的块名记它。场是参考网格的初场。"""
+    state, args = step7.reference(), step7.viscous_args(step7.SOURCE)
+    grid, params = state.desc.grid, state.case["params"]
+    size = [grid.ni, grid.nj, grid.nk]
+    io.save_checkpoint(
+        str(path), {"b0": io.primitive_field(state.cons0, grid, params)},
+        io.checkpoint_meta(args, params, DT, 1, DT, viscous=False,
+                           mesh={"format": "cgns", "file": args.mesh, "zone": zone, "size": size}),
+        blocks=None if name is None else {"blocks": [{"name": name, "size": size}]})
+
+
+@pytest.mark.parametrize("how, words", [("case", "case name"), ("size", "size"),
+                                       ("zone", "zone name differs")],
                          ids=["算例名不同", "顶点数不同", "zone 名不同"])
 def test_restart_rejects_a_checkpoint_of_another_mesh(tmp_path, how, words):
-    """网格对不上报配置错误，消息里点出对不上的项，没有输出文件。"""
+    """网格对不上报配置错误，消息里点出对不上的项，没有输出文件。zone 名只有 CGNS 网格才有：拿
+    入口合并以后的单块检查点换一个 zone 名，一块的 CGNS 运行照样核得出。"""
+    out = tmp_path / "out"
+    out.mkdir()
     if how == "zone":                                   # zone 名只有 CGNS 网格才有
         if not support.SOURCE.exists():
             pytest.skip("source mesh missing")
-        args = step7.viscous_args(step7.SOURCE)
+        args = _restarting(step7.viscous_args(step7.SOURCE), end_time=2 * DT, kstep_save=1, kstep_show=1)
+        other = tmp_path / "c.npz"
+        _old_single_checkpoint(other, "blk-other")
     else:
         args = _builtin("sod", tmp_path)
-    state = init.prepare(args)
-    _save(tmp_path / "c.npz", state.cons0, args, state, 1, args.dt)
-    mesh = main._mesh_meta(args, state.desc.grid)
-    changes = {"case": dict(case="tg"),
-               "size": dict(mesh=dict(mesh, size=[16, 8, 5])),
-               "zone": dict(mesh=dict(mesh, zone="blk-other"))}[how]
-    other = _rewritten(tmp_path / "c.npz", **changes)
-    out = tmp_path / "out"
-    out.mkdir()
+        state = init.prepare(args)
+        _save(tmp_path / "c.npz", state.cons0, args, state, 1, args.dt)
+        mesh = main._mesh_meta(args, state.desc.grid)
+        changes = {"case": dict(case="tg"),
+                   "size": dict(mesh=dict(mesh, size=[16, 8, 5]))}[how]
+        other = _rewritten(tmp_path / "c.npz", **changes)
     with pytest.raises(runtime_config.ConfigError, match=words):
         main.run(_restarting(args, out_dir=str(out), restart=str(other),
                              end_time=2 * DT, kstep_save=1, kstep_show=1))
@@ -870,51 +886,50 @@ def test_a_checkpoint_of_another_grid_size_is_a_config_error(tmp_path):
 
 
 @needs_source
-def test_meta_records_the_actual_zone_name(tmp_path):
-    """--cgns-zone 前后带空白时选中的还是同一个 zone，_meta 里记它的原名；自动选区的运行
-    能从它续算。"""
+def test_the_block_list_records_the_actual_zone_name(tmp_path):
+    """--cgns-zone 前后带空白时选中的还是同一个 zone，块清单里记它的原名（V1.0 计划 Step 3.5 起
+    ``_meta.mesh`` 只有格式和文件）；不给 --cgns-zone、自己选区的运行能从它续算。"""
     args = _restarting(step7.viscous_args(step7.SOURCE), cgns_zone="  blk-1  ",
                        out_dir=str(tmp_path), end_time=DT, kstep_save=1, kstep_show=1)
     main.run(args)
     [checkpoint] = tmp_path.glob("*.npz")
-    meta, _, _ = io.load_checkpoint(str(checkpoint))
-    assert meta["mesh"]["zone"] == "blk-1"
+    meta, listed, _ = io.load_checkpoint(str(checkpoint))
+    assert set(meta["mesh"]) == {"format", "file"} and listed["blocks"][0]["name"] == "blk-1"
     main.run(_restarting(args, cgns_zone=None, restart=str(checkpoint), end_time=2 * DT,
                          kstep_save=2, kstep_show=2))
 
 
 @needs_source
 def test_starting_and_saving_do_not_open_the_mesh_again(tmp_path, monkeypatch):
-    """zone 的原名是读网格时记下的：装配完以后网格文件读不了，续算、存盘照常，``_meta`` 里还是
-    原名（sol 第 13 轮：以前启动时为了取这个名字又打开一次文件，零步运行也碰网格）。"""
+    """zone 的原名是读网格时记下的：选完网格以后文件读不了，续算、存盘照常，块清单里还是原名
+    （sol 第 13 轮：以前启动时为了取这个名字又打开一次文件，零步运行也碰网格）。"""
     args = _restarting(step7.viscous_args(step7.SOURCE), out_dir=str(tmp_path),
                        end_time=DT, kstep_save=1, kstep_show=1)
     main.run(args)
     [first] = tmp_path.glob("*.npz")
 
     def gone(*args, **kwargs):
-        raise mesh_cgns.CgnsError("(模拟) 网格文件在装配以后读不了了")
+        raise mesh_cgns.CgnsError("(模拟) 网格文件在选完以后读不了了")
 
-    monkeypatch.setattr(mesh_cgns, "zone_title", gone)
-    main.run(_restarting(args, restart=str(first), end_time=2 * DT, kstep_save=2, kstep_show=2))
-    meta, _, _ = io.load_checkpoint(str(tmp_path / io.checkpoint_name(args.out_prefix, 2)))
-    assert meta["mesh"]["zone"] == "blk-1"
+    restarted = _restarting(args, restart=str(first), end_time=2 * DT, kstep_save=2, kstep_show=2)
+    case = runner.prepare(restarted, runner.select_mesh(restarted))
+    monkeypatch.setattr(mesh_cgns, "read_cgns_zones", gone)
+    monkeypatch.setattr(mesh_cgns, "zone_metadata", gone)
+    runner.run(case)
+    _, listed, _ = io.load_checkpoint(str(tmp_path / io.checkpoint_name(args.out_prefix, 2)))
+    assert listed["blocks"][0]["name"] == "blk-1"
 
 
 @needs_source
 def test_restart_rejects_a_checkpoint_whose_block_list_and_meta_disagree(tmp_path):
-    """单块的检查点里，清单记的块名和 ``_meta`` 记的 zone 名对不上：文件改坏了，不续（sol 第 13 轮）。"""
+    """一块的 CGNS 运行拿到入口合并以后写的单块检查点（清单记块名，``_meta`` 记 zone 名），两处对不上：
+    文件改坏了，不续（sol 第 13 轮）。现在写的检查点 ``_meta`` 里没有 zone，无从对起。"""
     args = _restarting(step7.viscous_args(step7.SOURCE), out_dir=str(tmp_path),
-                       end_time=DT, kstep_save=1, kstep_show=1)
-    main.run(args)
-    [first] = tmp_path.glob("*.npz")
-    meta, listed, fields = io.load_checkpoint(str(first))
-    assert listed["blocks"][0]["name"] == meta["mesh"]["zone"] == "blk-1"
+                       end_time=2 * DT, kstep_save=2, kstep_show=2)
     bad = tmp_path / "bad.npz"
-    io.save_checkpoint(str(bad), {"b0": fields[0]}, meta,
-                       blocks={"blocks": [dict(listed["blocks"][0], name="another-zone")]})
+    _old_single_checkpoint(bad, "blk-1", name="another-zone")
     with pytest.raises(SetupError, match="block list names the block"):
-        main.run(_restarting(args, restart=str(bad), end_time=2 * DT, kstep_save=2, kstep_show=2))
+        main.run(_restarting(args, restart=str(bad)))
 
 
 def test_restart_rejects_a_builtin_checkpoint_whose_block_list_name_is_not_b0(tmp_path):

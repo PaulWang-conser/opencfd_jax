@@ -9,7 +9,7 @@
 ```
 命令行参数
    ↓
-runner.py：选网格（单块还是多块）、建算例（cases.py）、装配、启动信息、续算、预热
+runner.py：选网格（内置网格还是 CGNS 网格）、建算例（cases.py）、装配、启动信息、续算、预热
    ↓
 multiblock.py：右端项 L(Q) = 无粘项 + 粘性项 + 源项，单块和多块共用一套
    ↓
@@ -52,14 +52,14 @@ output/sod-istep-00000100.npz
 （单块只有 `b0`，多块是 `b0`、`b1`……），形状 `(5, nk, nj, ni)`：第一根轴依次是原始变量
 ρ、u、v、w、T，空间轴按 `(k, j, i)` 排，i 最快；只有内区，各块用自己的形状。另有
 `_meta`，记时间、步号、步长、算例、格式、物性，以及粘性开关、粘性导数的阶数、精度和
-网格（格式、文件、zone 的名字和尺寸）。另带一份块清单 `_blocks`：多块记等价单块的全局
-顶点数、每块的 zone 名和尺寸，网格旁边有旁记并且与网格对得上时，还记各块的起止下标
-（多块的 `_meta.mesh` 只有格式和文件，块名、尺寸都在 `_blocks` 里）；单块只有一项，记
-zone 名（内置网格记 `b0`）和尺寸。
+网格（内置网格记 `b0` 的尺寸；CGNS 网格只有格式和文件，块名和尺寸都在块清单里）。另带一份
+块清单 `_blocks`：每块的块名（CGNS 是 zone 原名，内置网格是 `b0`）和尺寸；多块网格旁边有
+旁记并且与网格对得上时，还记等价单块的全局顶点数和各块的起止下标。只有一块的 CGNS 网格不读
+旁记，清单里只有块名和尺寸（2026-12-03 起，V1.0 计划 Step 3.5）。
 
 读回用 `io.load_checkpoint(path)`，把各块的数组拼回等价单块的内区用 `io.assemble`。
-更早的单块检查点（键是 `cons_0` 到 `cons_4`，值是守恒量）和没有块清单的单块检查点
-都读得出来，也能续算。
+更早的单块检查点都读得出来，也能续算：2026-12-03 以前写的单块 CGNS 检查点（`_meta.mesh` 里
+带 zone 和尺寸，带或不带块清单）、键是 `cons_0` 到 `cons_4` 的最早那一种。
 
 续算用 `--restart 检查点`，JSON 里是 `time.restart`。步号和时间从检查点接着算，保存和
 显示按累计的步号触发；其余配置以这一次为准。启动时只核对网格（算例名，每个 zone 的
@@ -86,11 +86,11 @@ JSON 里那一个不看；合并以后只核对最终生效的那一个，不存
 | 参数                        | 含义                                                      |
 | ------------------------- | ------------------------------------------------------- |
 | `--case`                  | 算例：`sod` / `tg` / `poiseuille` / `plate`（内置网格）、`external_flow`（配 CGNS 网格，单块和多块）；`channel` 只保留为内部库    |
-| `--ni --nj --nk`          | 计算 i/j/k 方向内区离散点数，缺省 256/64/4；CGNS 时按 `VertexSize` 校验 |
+| `--ni --nj --nk`          | 内置网格 i/j/k 方向内区离散点数，缺省 256/64/4；配 CGNS 网格不能显式给（7.1.2） |
 | `--mesh-format`           | `builtin`（默认）或 `cgns`；只给 `--mesh` 时自动推断为 `cgns`       |
-| `--mesh`                  | CGNS/HDF5 文件路径；单 zone 的文件走单块路径，多 zone 且没给 `--cgns-zone` 时走多块路径（7.1.2） |
-| `--cgns-zone`             | 只读文件里这一个 zone；不给时读全部 zone，`external_flow` 上不止一个就走多块路径          |
-| `--flux-scale`            | 多块必填：三轴参考尺度 `SX SY SZ`，取法见 7.1.2；对应 JSON 的 `numerics.flux_scale`   |
+| `--mesh`                  | CGNS/HDF5 文件路径；一个 zone 和多个 zone 走同一个入口（7.1.2）       |
+| `--cgns-zone`             | 只读文件里这个名字的 zone（两头的空白、名字里的连续空格不算），按一块的网格走；不给时读全部 zone          |
+| `--flux-scale`            | CGNS 网格必填（单 zone 也一样）：三轴参考尺度 `SX SY SZ`，取法见 7.1.2；对应 JSON 的 `numerics.flux_scale`   |
 | `--scheme`                | 无粘重构格式，默认 `UP7`                                         |
 | `--dt` | 固定时间步长，**必填且必须为正的有限数**；CFL 自适应已删除。启动时报告对流 CFL 数，只报告，不改步长 |
 | `--inflow-profile` | 入口剖面文件（OCFD 1D 格式）。`external_flow` 的网格有入口面（`BCInflow`）时必须给，没有入口面时不能给；内置的 `plate` 可以不给。对应 JSON 的 `boundary.inflow_profile`（内置 `plate` 是 `case.inflow_profile`） |
@@ -161,8 +161,8 @@ CGNS 路径只用于 `external_flow`（`poiseuille` 的 CGNS 分支 2026-12-03 �
 `mesh.file` 指向 HDF5/CGNS 文件，`mesh.format="cgns"` 可由
 `file` 自动推断；`VertexSize` 是离散点数，`CellSize` 只校验 `+1`，不做全局八点平均。未知字段、
 不属于当前算例的字段、`CellCenter`、`Rind>0`、`PointList`、二维 zone 和单侧对称面都会在启动前
-或 reader 中报错。多 zone 的文件在没有给 `--cgns-zone` 时走多块路径：只放行 `external_flow`，
-并且要给 `numerics.flux_scale`（7.1.2）；给了 `--cgns-zone` 就只读那一块，照旧走单块。
+或 reader 中报错。CGNS 网格都走同一个入口（7.1.2）：只放行 `external_flow`，都要给
+`numerics.flux_scale`；`--cgns-zone` 只读名字对得上的那一个 zone，按一块的网格走。
 
 ### 1.2 在 WSL 的 GPU 上运行
 
@@ -380,10 +380,11 @@ python -m opencfd_jax.src.main --config D:/work/multiblock/input.json
 是整块 j 方向的点数。出口的 `outlet_ghost` 多块和单块一样给（`keep` 是缺省，`copy` 是零梯度
 延拓，见 1.3 的“出口”）。
 
-**参考尺度** `numerics.flux_scale`（命令行 `--flux-scale`，多块必填）。WENO 的 ε 要按等价整块的
+**参考尺度** `numerics.flux_scale`（命令行 `--flux-scale`，CGNS 网格必填，单 zone 也一样）。WENO 的 ε 要按等价整块的
 顶点数换算：把等价整块的顶点数记作 (Ni, Nj, Nk)，第 axis 个分量是其余两轴 (N−1) 的乘积。它不是
 某一块的尺寸，按某一块填会让接口上的值差出 2×10⁻⁵。拼整块的工具会把这三个数打印出来，照抄
-就行。整块走单块路径时不用给，程序按同一个算法自己算。
+就行。只有一个 zone 时就是它自己的顶点数：100×40×40 的单块网格给 `1521 3861 3861`（2026-12-03
+起不再替单块自动算）。
 
 **启动时报告 CFL 数。** 检查点读完以后打印一行，这张网格、`dt = 1e-5` 时是：
 
@@ -426,11 +427,11 @@ uv pip install --python D:/Desktop/ocfd2jax/.venv/Scripts/python.exe --no-deps -
 
 | 入口 | 做什么 |
 | --- | --- |
-| `oj.load("input.json")` | 读配置，连带读网格，返回一个对象。配置可以给 `input.json` 的路径，也可以直接给同样结构的字典，相对路径按当前目录解析。配置写错了抛 `ConfigError` 或 `SetupError`，消息就是命令行写的那一行去掉开头的类别。多 zone 的网格按 1.4 走多块路径，校验和命令行同一套 |
+| `oj.load("input.json")` | 读配置，连带读网格，返回一个对象。配置可以给 `input.json` 的路径，也可以直接给同样结构的字典，相对路径按当前目录解析。配置写错了抛 `ConfigError` 或 `SetupError`，消息就是命令行写的那一行去掉开头的类别。CGNS 网格（一个 zone 或多个）都按 1.4 走同一个入口，校验和命令行同一套 |
 | `oj.run(case)` | 从头算到尾，返回最终的流场：`{"iblk0": 数组, "iblk1": 数组, …}`，按块的顺序，单块、多块一样。每个数组是 NumPy 数组，形状 `(5, nk, nj, ni)`，依次是 ρ、u、v、w、T，只有内区。一步都没走时返回起点的流场 |
 | `oj.steps(case)` | 一步一步算，每算完一步交出 `(步号, 时间, 流场)`。流场同 `run`。交出去的流场已经换成了原始变量，留住它不受下一步的影响 |
 
-`run` 和 `steps` 都可以再传一个 `boundary=`，单块还可以再传一个 `source=`（源项函数，见下面"源项
+`run` 和 `steps` 都可以再传一个 `boundary=`，只有一块的网格还可以再传一个 `source=`（源项函数，见下面"源项
 函数"）。检查点、诊断、续算都照 `input.json`，和命令行一样；边界函数和源项函数都不传时，库交出
 来的流场和命令行存下的检查点在同一台设备上逐位相同（库交出的 `iblk0`、`iblk1`… 就是检查点里的
 `b0`、`b1`…，顺序相同）。
@@ -554,8 +555,8 @@ print(np.abs(forced[1] - plain[1]).max())           # 1.0e-04，就是 G·dt
   dtype=q.dtype)`：两次取步之间全局精度是调用者的，在 FP32 下先用 JAX 建了剖面、再交给 FP64
   的算例，舍掉的位数就找不回来了。库会把回调的返回值转成 `q.dtype`，加进右端项的源项精度
   由它管住。
-- 多块网格暂不收源项，给了报 `source= is only supported on the single-block path`（`run` 在
-  调用时就报，`steps` 在第一次取步时报）；从多 zone 文件里只选一个 zone 走单块路径时能传。
+- 多块的 CGNS 网格不收源项，给了报 `source= is only supported on a mesh with one block`（`run`
+  在调用时就报，`steps` 在第一次取步时报）；从多 zone 文件里只选一个 zone 时能传。
 - 每重新调用一次 `run` 或 `steps`，程序重新准备、重新追踪一次，编译能不能复用没有保证。实测
   （GPU、FP64、WENO7、CD8，192×180×144 约 500 万个点）新调用的第一步 18 到 20 秒，之后每步
   0.86 秒。逐站换剖面就是每站重新调用一次；取步开始后改脚本里的变量不生效。
@@ -632,7 +633,7 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 壁面上一段按全局 i 下标给法向速度。同一个函数交给五块和拼出来的整块，无粘、粘性 CD8
 各走两步，每一步的末态在四层里都在阈值内，见 `experiment/test_multiblock_real.py`。
 
-现在的范围：单块和多块 CGNS 网格都能算，边界函数单块和多块都收，源项函数只收单块；随时间变的
+现在的范围：单块和多块 CGNS 网格都能算，边界函数单块和多块都收，源项函数只收只有一块的网格；随时间变的
 边界函数以后。
 
 
@@ -699,9 +700,9 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 | 步骤 | 做什么             | 文件和关键函数                            | 处理方式                                            |
 | -- | --------------- | ---------------------------------- | ----------------------------------------------- |
 | 1  | 读取命令行，核对输入文件，建输出目录 | `main.py::main`、`runtime_config.py` | 配置错误、初始化错误各只往 stderr 写一行，退出码 2 |
-| 2  | 判断走单块还是多块        | `runner.py::select_mesh`（`multiblock.py::enter`） | 给了 CGNS 网格、没有给 `--cgns-zone`、文件里不止一个 zone 就走多块：先做放行校验（读坐标以前），再读入全部 zone 的坐标和边条，然后做拓扑校验 |
-| 3  | 建算例            | `runner.py::prepare` → `init.py::prepare`、`cases.py::build_case`、`mesh_cgns.py` | 先设精度（默认 JAX x64，`--fp32` 时关闭；在建任何数组以前），再创建 `Grid`、`PhysParams`、初始守恒量、边界类型、求解方向、步长和源项。CGNS 网格在这里读（`poiseuille`、`external_flow`）：补鬼胞坐标、算曲线度量；旧 `.in`/场/OCFD 网格入口已删除。多块这时只带着校验过的拓扑 |
-| 4  | 装配求解函数，打印启动信息  | `runner.py::start`。单块：`runner.py::single_kernels` → `multiblock.py::build_single`、`compile_blocks`，整步编成一个 jit；多块：先设精度，`multiblock.py::build_blocks`、挂回调、`compile_blocks` | 单块装成“一块、没有接口”的块集，和多块用同一套 jit 函数：物理准备、无粘、粘性的两段、源项。编译粒度不同：单块整步一个 jit，多块逐块逐段 |
+| 2  | 判断走内置网格还是 CGNS 网格 | `runner.py::select_mesh`（`multiblock.py::enter`） | 内置网格往下走 `init.prepare`；CGNS 网格（一个 zone 或多个）：先挑 zone（`--cgns-zone`），做放行校验（读坐标以前），再读入 zone 的坐标和边条，然后做拓扑校验 |
+| 3  | 建算例            | `runner.py::prepare` → `init.py::prepare`、`cases.py::build_case` | 先设精度（默认 JAX x64，`--fp32` 时关闭；在建任何数组以前），再创建内置网格的 `Grid`、`PhysParams`、初始守恒量、边界类型、求解方向、步长和源项；旧 `.in`/场/OCFD 网格入口已删除。CGNS 网格不在这里建，只带着入口里校验过的拓扑，只有一块时给库的 `case.info` 从拓扑造 |
+| 4  | 装配求解函数，打印启动信息  | `runner.py::start`。内置网格：`runner.py::single_kernels` → `multiblock.py::build_single`、`compile_blocks`；CGNS 网格：先设精度，`multiblock.py::build_blocks`、挂回调、`compile_blocks` | 都装成块集，用同一套 jit 函数：物理准备、无粘、粘性的两段、源项。只有一块的块集（内置网格，或只有一个 zone 的 CGNS 文件）整步编成一个 jit；多块逐块逐段 |
 | 5  | 续算、报告 CFL、预热   | `runner.py::start`、`io.py::restore_run` | 给了 `--restart` 就读检查点、核对网格，把各块的内区换成检查点的场；CFL 按起点算，只报告，不改步长；预热是从实际起点空走一整步，结果丢掉，编译都在这一步完成 |
 | 6  | 确定时间步长          | `advance.py::run`                    | 只接受显式固定 `dt`；不再有 CFL 自适应或 `compute_dt` |
 | 7  | 执行一个 SSP-RK3 整步 | `multiblock.py::solve_step`（单块经 `runner.py::single_stepper` 整个编成一个 jit）       | 三个阶段各做准备、算右端项、组合状态；整步末尾再做一次准备，交给下一步 |
@@ -725,8 +726,8 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 给的还是 JSON 给的（` (from CLI)`、` (from JSON)`），例如
 `config error: restart (CLI --restart, JSON time.restart): file from CLI does not exist or is unreadable: …`。
 出处不是哪个参数时写阶段：`reading JSON config`、`cannot create the output directory`，或者
-消息里原有的开头（`initialization failed`、`not allowed in the multi-block path`、
-`the multi-block mesh failed validation`、`cannot restart from the checkpoint`）。
+消息里原有的开头（`initialization failed`、`not allowed on a CGNS mesh`、
+`the CGNS mesh failed validation`、`the CGNS mesh cannot be read`、`cannot restart from the checkpoint`）。
 
 进入计算以后的错误是 `errors.RuntimeExecutionError`，保留 traceback 和原始异常链，
 消息的开头是阶段：`runtime error (building RHS)`、`(RHS warm-up)`、`(time stepping)`、
@@ -769,7 +770,7 @@ Q(n+1) = 1/3 Qn + 2/3 [Q** + dt L(Q**)]
 
 ### 4.3 每个 RK 阶段的右端项组装顺序
 
-文件：`multiblock.py`（`BlockKernels`、`solve_step`）；单块由 `runner.py::single_kernels` 装成一块的块集（`build_single`），多块由 `build_blocks` 装。两条路径是同一份代码，单块没有接口，交换表是空的。
+文件：`multiblock.py`（`BlockKernels`、`solve_step`）；内置网格由 `runner.py::single_kernels` 装成一块的块集（`build_single`），CGNS 网格由 `build_blocks` 装。是同一份代码，没有接口的块集交换表是空的。
 
 顺序固定为：
 
@@ -921,7 +922,7 @@ du = -(F_right - F_left) / h
 | 平板下壁 / 顶部 | `plate.py` / `boundary.py` | 下壁只写壁面点（ρ 两点外推 + 无滑移 + ρ Cv Tw）；顶部远场只写最后一层内点，鬼层清零 + 该侧单侧带 |
 | 通用体积力     | `cases.py::apply_forcing` | 动量源 `rho*G`，可选能量做功源 `rho*u*G`        |
 | 槽道专用体积力   | `channel.py::body_force`  | 按 `ChannelBC.F` 生成源项；是否做功由 `work` 控制 |
-| 库的源项函数（单块） | `runner.py::_single_state` → `multiblock.py::build_single`（`Block.sources`） | `source(q, info)` 返回五个守恒量的增量，每个 RK 阶段在无粘、黏性、`apply_forcing` 之后逐点相加；形状必须和 `q` 相同，库显式查；多块不收（见 1.5） |
+| 库的源项函数（只有一块的网格） | 内置网格：`multiblock.py::build_single`（`Block.sources`）；一块的 CGNS 网格：`runner.py::_start_multi` → `multiblock.py::attach_source` | `source(q, info)` 返回五个守恒量的增量，每个 RK 阶段在无粘、黏性、`apply_forcing` 之后逐点相加；形状必须和 `q` 相同，库显式查；多块不收（见 1.5） |
 
 与原码 channel 逐项对拍时使用 `--forcing-work off`，因为原码对应内核只添加动量源。正式 `main.py` 的默认值为 `on`。
 `forcing_work` 管的是 `apply_forcing` 的做功项，不管用户回调的第五分量。
@@ -972,8 +973,8 @@ SIDS 字面是"全部外推"，与此不同；零梯度出流用 `outflow` 加 `
 
 ### 7.1.2 多块 CGNS 接入（第 6、7 步）
 
-文件：`multiblock.py`。给了 CGNS 网格、没有给 `--cgns-zone`、文件里不止一个 zone 时，
-`runner.select_mesh` 判定走多块路径；其余情况照旧走单块。多块路径只认一种网格：
+文件：`multiblock.py`。给了 CGNS 网格就走它（V1.0 计划 Step 3.5：一个 zone 和多个 zone
+同一个入口）；`--cgns-zone` 只读名字对得上的那一个 zone，按一块的网格走。只认一种网格：
 
 - 一个 `CGNSBase_t`，所有 zone 都是三维 `Structured`；
 - 块与块之间用 `GridConnectivity1to1_t` 相接，`Transform` 是 `(1,2,3)`（缺省即是），
@@ -986,11 +987,10 @@ SIDS 字面是"全部外推"，与此不同；零梯度出流用 `outflow` 加 `
 
 启动后依次做两件事：
 
-1. **放行**：多块路径先核对配置，不在放行范围里的在读坐标之前报错。这一步只读
-   各 zone 的名字、类型和尺寸；文件里不止一个 zone 而其中有读不出来的（不是
-   `Structured`、节点残缺、尺寸解不出），也在这里按多块网格的校验报错。只有一个
-   zone 的文件出了任何问题都交回单块路径，由它报初始化错误：消息以 `initialization failed` 开头，
-   带着原始异常的类型和文字。
+1. **放行**：先核对配置，不在放行范围里的在读坐标之前报错。这一步只读各 zone 的名字、类型
+   和尺寸（`--cgns-zone` 先挑，没选中的 zone 坏不坏不影响）；文件打不开、没有 Base 或 Zone 也
+   在这里报（`the CGNS mesh cannot be read`）；有 zone 读不出来的（不是 `Structured`、节点残缺、
+   尺寸解不出）按网格校验报错，消息以 `the CGNS mesh failed validation` 开头。
    - 生效值：算例 `external_flow`、固定的正步长。格式、精度、粘性、特殊边界脚本都放行，
      范围和单块一样。验收过的组合：`WENO7` + FP64 配无粘、CD6、CD8（出口 `keep` 和
       `copy` 都验了）；其余六种格式（`UP7`、`NND2`、`WENO5`、`OMP6` 系列）各验了无粘两步、粘性 CD8 两步和
@@ -998,14 +998,14 @@ SIDS 字面是"全部外推"，与此不同；零梯度出流用 `outflow` 加 `
    - 粘性项可以打开（第 7 步）。打开时粘性导数的阶数取 `CD6` 或 `CD8` 都放行（CD6 是
      补尾巴 C1 加的）；粘性关闭时阶数不参与计算。
    - 不能显式给出，取值与缺省相同也不行：`--ni`、`--nj`、`--nk`、`--tw`、`--plate-x0`、
-     `--plate-x1`、`--plate-h`、`--plate-dif-bound`（单块的内置 plate 用它显式给 DIF_BOUND
-     的六个开关，写法是六个 0 或 1，用空格或逗号分开）。这几项多块用不着：尺寸由各 zone
-     的 `VertexSize` 定，壁温走 `boundary.wall_temperature`，平板参数属于内置网格。
+     `--plate-x1`、`--plate-h`、`--plate-dif-bound`（内置的 plate 用它显式给 DIF_BOUND 的六个
+     开关，写法是六个 0 或 1，用空格或逗号分开）。这几项 CGNS 网格用不着：尺寸由各 zone 的
+     `VertexSize` 定，壁温走 `boundary.wall_temperature`，平板参数属于内置网格。
    - 自由来流的两个角和壁温只从 JSON 的 `boundary` 读，壁温要大于 0，命令行没有对应的
      选项。入口剖面可以由 JSON 或命令行给：网格有入口面时必须给，没有时不能给。
-   - 参考尺度（`numerics.flux_scale` 或 `--flux-scale SX SY SZ`，多块必填）：WENO 的
-     ε 要按等价单块的全局顶点数换算。把等价单块的全局顶点数记作 (Ni, Nj, Nk)，第 axis
-     个分量是其余两轴 (N−1) 的乘积，与单块路径按网格尺寸推断的是同一个算法。
+   - 参考尺度（`numerics.flux_scale` 或 `--flux-scale SX SY SZ`，CGNS 网格必填，单 zone 也
+     一样）：WENO 的 ε 要按等价单块的全局顶点数换算。把等价单块的全局顶点数记作 (Ni, Nj, Nk)，
+     第 axis 个分量是其余两轴 (N−1) 的乘积；只有一个 zone 时就是它自己的顶点数。
      100×40×40 对应 `1521 3861 3861`。它不是顶点数，也不是某一块的尺寸：按某一块填
      会让界面上的面值差出 2×10⁻⁵。校验只拦得住明显填小的，即某个分量小于任何一块按
      自身尺寸算出的值；各块尺寸相同时，按单块尺寸填也能通过，所以数值要按上面的算法算。
@@ -1047,7 +1047,7 @@ JSON（旁记），记着源网格、
 里没记这一项时，各块按自己的轴长选。文件在而读不出来，或者这一项不是三个 1 到
 2³¹−1 的整数，报错。
 
-输出与单块是同一种布局：每个保存步一个 NPZ，里面每块一个数组 `b{块号}`（原始变量，形状
+输出与内置网格是同一种布局：每个保存步一个 NPZ，里面每块一个数组 `b{块号}`（原始变量，形状
 `(5, nk, nj, ni)`），带一份块清单 `_blocks`。块清单照旁记的结构写，另加每块的 `size`：
 旁记里的块名按顺序与网格的 zone 一致、每块的起止下标与尺寸对得上时，记全局顶点数和
 各块的起止下标；块名对不上时打印一句提示，不记位置。读回用 `io.load_checkpoint`，把
@@ -1125,8 +1125,8 @@ JSON（旁记），记着源网格、
 
 `write_faces` 对 INFLOW 面写“边界点 + 四层鬼层”，值取自 `case["inflow"]`：
 
-- `external_flow`（CGNS 网格，单块和多块）：`case["inflow"]` 是剖面文件读进来的守恒量，单块是
-  `(5, 1, nj)`，多块每块是自己那几行。剖面文件由 `boundary.inflow_profile` 或 `--inflow-profile`
+- `external_flow`：每块执行器的 `inflow` 是剖面文件里属于本块的那几行 `(5, 1, nj)`；只有一个
+  zone 时就是整份剖面。剖面文件由 `boundary.inflow_profile` 或 `--inflow-profile`
   给，整张网格有没有入口面决定它是必须给还是不能给（1.3）。`inflow.py` 读文件：首行表头，其后
   `y rho u v T`，`w≡0`，与格点逐点对应、不插值，行数要等于整张网格 j 方向的点数。
 - 内置的平板（不配 CGNS 网格）：`case["inflow"]` 是 `(5, nk, nj)`，可以由 `case.inflow_profile`
@@ -1159,23 +1159,21 @@ JSON（旁记），记着源网格、
 | `tg`         | `make_initial_tg()` 生成周期正余弦速度场        | x/y；周期边界                 | 可叠加粘性              | `experiment/test_taylor_green.py`      |
 | `poiseuille` | 内置 `make_initial_poiseuille()` | x/y；x/z 周期，y 双壁          | 始终计算粘性；x 向恒体积力 | 稳态层流剖面 |
 | `plate`      | 均匀来流，边界层从入口向下游发展                      | x/y；入口 / 出口、下壁 / 顶部、z 周期 | 使用平板专用边界和鬼层口径      | 第 4.9 步与原码的逐步对拍（`docs/archive/experiment/`） |
-| `external_flow` | 读 CGNS 网格：初场是均匀的自由来流 | 由文件里的边条决定；单块和多块 | 壁面等温；自由来流、入口剖面和壁温由 JSON 给；多块要给参考尺度 | 第六步、第七步的验收；多块对整块 |
+| `external_flow` | 读 CGNS 网格：初场是均匀的自由来流 | 由文件里的边条决定；一个 zone 或多个 | 壁面等温；自由来流、入口剖面、壁温和参考尺度都要给 | 第六步、第七步的验收；多块对整块 |
 
 ### 9.1 CGNS 网格路径
 
-CGNS 网格只走 `external_flow`（单块和多块）；`poiseuille` 的 CGNS 分支 2026-12-03 删了，
-只剩内置网格。只给 `--mesh` 时运行配置自动把 `mesh_format` 推断为 `cgns`。CGNS 的 `VertexSize`
-（离散点数）与物理间距进入 `Ajac`，`dxs` 固定为索引空间 `(1,1,1)`；因此不再需要
-`dt_dxs`。单块路径只支持单块、三维、整面边界；`multi_hdf5.cgns` 这类多 zone 文件要用
-`--cgns-zone` 指定一个 zone，且默认严格模式会拒绝 `BCInflow*`/`BCWallViscous*` 等
-未执行边界；`BCFarfield` 已执行，但来流状态需由算例提供。
+CGNS 网格只走 `external_flow`；`poiseuille` 的 CGNS 分支 2026-12-03 删了，只剩内置网格。
+只给 `--mesh` 时运行配置自动把 `mesh_format` 推断为 `cgns`。CGNS 的 `VertexSize`（离散点数）与
+物理间距进入 `Ajac`，`dxs` 固定为索引空间 `(1,1,1)`，不需要 `dt_dxs`。所有 CGNS 网格走同一个
+入口（7.1.2，V1.0 计划 Step 3.5）：单个 Base、三维 `Structured` zone、每个面元恰好被一条边条或
+一段连接覆盖；`--cgns-zone` 只读名字对得上的那一个 zone，按一块的网格走。
 
 #### 多块 external_flow
 
-多 zone 的 CGNS 文件不给 `--cgns-zone`，在 `external_flow` 上走多块路径（7.1.2）。自由来流的
-两个角和壁温只有 JSON 能给，还必须给参考尺度，所以配一份 `input.json`，网格路径相对这个
-文件。自己的多块网格怎么配旁记、怎么算参考尺度，见 1.4。下面是一份能跑的例子：x2 是从
-参考网格切出来的两块，连着旁记可以用
+多 zone 的 CGNS 文件不给 `--cgns-zone`，所有 zone 一起算。自由来流的两个角和壁温只有 JSON 能给，
+还必须给参考尺度，所以配一份 `input.json`，网格路径相对这个文件。自己的多块网格怎么配旁记、
+怎么算参考尺度，见 1.4。下面是一份能跑的例子：x2 是从参考网格切出来的两块，连着旁记可以用
 `python Grid/split_cgns.py --preset x2 --out-dir 多块目录` 切出来；它的第一块有入口面，所以要把
 常数剖面 `Grid/testcgnstest-inlet-const.dat` 拷到同一个目录（这两条都在仓库根目录 `opencfd_jax/` 下
 运行）。
@@ -1245,7 +1243,7 @@ python -m opencfd_jax.src.main --case plate `
 | 文件                 | 责任                                |
 | ------------------ | --------------------------------- |
 | `main.py` | 命令行：参数定义、输入文件检查、输出目录、启动出错时的退出方式；`run` 把选网格、建算例、启动、推进串起来 |
-| `runner.py` | 启动，命令行和库共用：`select_mesh`（判单块还是多块）、`prepare`（建算例，返回 `Case`）、`start`（装配、启动信息、续算、CFL、预热，返回 `StartedRun`）；单块的 `single_kernels`、`single_stepper` |
+| `runner.py` | 启动，命令行和库共用：`select_mesh`（选网格：内置网格还是 CGNS 网格）、`prepare`（建算例，返回 `Case`）、`start`（装配、启动信息、续算、CFL、预热，返回 `StartedRun`）；内置网格的 `single_kernels`、`single_stepper` |
 | `advance.py` | 推进循环（`run`）和它拿到的 `StartedRun`：取步长、走一步、按节奏诊断和存盘；单块和多块共用 |
 | `library.py` | 库接口：`load`、`run`、`steps`，边界函数拿到的网格信息（1.5） |
 | `init.py`           | 初始化编排：解析配置、精度、网格、数组、初场和边界组装 |
@@ -1258,7 +1256,7 @@ python -m opencfd_jax.src.main --case plate `
 | `schemes.py`       | Steger–Warming 分裂、各对流格式、边界面通量带    |
 | `viscous.py`       | 物性、CD6/CD8、单侧导数、应力与粘性通量散度；`viscous_fluxes` 和 `viscous_divergence` 两段供多块在中间交换 `Ev` |
 | `mesh_cgns.py`     | CGNS/HDF5 读取（单块与多 zone）、执行子集校验、BlockMesh 适配与度量（第 4、6 步） |
-| `multiblock.py`    | 多块路径：入口判定与放行、拓扑校验、交换表、逐 RK 阶段的编排（第 6 步）；粘性通量的交换和粘性分支（第 7 步）；求解函数单块和多块共用（`build_single`、`compile_blocks`、`solve_step`、`whole_step`） |
+| `multiblock.py`    | CGNS 网格：入口（选 zone、放行、拓扑校验）、交换表、逐 RK 阶段的编排（第 6 步）；粘性通量的交换和粘性分支（第 7 步）；求解函数单块和多块共用（`build_single`、`compile_blocks`、`solve_step`、`whole_step`） |
 | `channel.py`       | 内部槽道壁面/体积力库；不再是 CLI 算例               |
 | `plate.py`         | 平板形态封装：自由来流常数、入口剖面形状、`apply` = 只写壁面点 |
 | `inflow.py`        | OCFD 1D 入口剖面文件读取（`y rho u v T`，`w≡0`，不插值） |

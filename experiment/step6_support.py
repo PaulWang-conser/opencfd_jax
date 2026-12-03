@@ -123,6 +123,15 @@ def const_profile(mesh) -> Path:
     return path
 
 
+def scale_of(mesh) -> tuple:
+    """只有一个 zone 的 CGNS 网格的参考尺度：按它自己的顶点数算，其余两轴 (N-1) 的乘积。
+    Step 3.5 起单 zone 也要给 ``flux_scale``，值就是以前程序替单块自动算的那个。"""
+    from opencfd_jax.src import mesh_cgns
+    from opencfd_jax.src.solver import scales_from_sizes
+    [zone] = mesh_cgns.zone_metadata(mesh)
+    return scales_from_sizes(zone.vertex_size)
+
+
 def external_flow_args(mesh) -> argparse.Namespace:
     """external_flow 的运行参数：无粘、WENO7、固定步长，网格取 ``mesh``。
 
@@ -145,6 +154,8 @@ def external_flow_args(mesh) -> argparse.Namespace:
         "output": {"dir": str(MESH_DIR / "out"), "kstep_show": 1,
                    "kstep_save": 2},
     }
+    if len(zones_of(mesh)) == 1:          # 单 zone 的网格要给参考尺度（多 zone 的由 run_args 给）
+        config["numerics"]["flux_scale"] = list(scale_of(mesh))
     try:
         stale = json.loads(path.read_text(encoding="utf-8")) != config
     except (OSError, ValueError):
@@ -168,9 +179,37 @@ def run_args(preset: str, **changes) -> argparse.Namespace:
 def reference():
     """等价的单块：验收网格的源（y 向拉伸的 plate，100×40×40），装配一次并缓存。"""
     if "single" not in _BUILT:
-        from opencfd_jax.src import init
-        _BUILT["single"] = init.prepare(external_flow_args(SOURCE))
+        _BUILT["single"] = single_state(external_flow_args(SOURCE))
     return _BUILT["single"]
+
+
+def single_state(args):
+    """一个 zone 的 CGNS 网格按正式入口的装配（多块的 ``build_blocks``）装出来的单块状态。
+
+    V1.0 计划 Step 3.5 起单 zone 也走多块的入口，不再有单块那条装配；这里给的外形和以前
+    ``init.prepare`` 的 ``InitState`` 一样——``args``、``case``（带 ``params``、``gamma``）、``desc``
+    （``grid``、内区 ``coords``、``dxs``、``axes``、``metrics``、``faces``、``dif_axis_map``）、
+    ``execution``、``cons0``——对着状态做的检查、``runner.single_kernels``、``multiblock.build_single``
+    照旧能用。``built`` 是那一块的块集，``name`` 是块名（zone 的原名）。``args.cgns_zone`` 给出时
+    只读那一个 zone。参考尺度不在装配里：``runner.single_kernels`` 自动算的那个和 ``args.flux_scale``
+    相同。"""
+    from types import SimpleNamespace
+    from opencfd_jax.src import mesh_cgns, multiblock
+    from opencfd_jax.src.cases import physical_params
+    assert not getattr(args, "specificboundary", None), "single_state 不挂特殊边界脚本"
+    topology = multiblock.build_topology(
+        mesh_cgns.read_cgns_zones(args.mesh, zone=getattr(args, "cgns_zone", None)))
+    built = multiblock.build_blocks(topology, args, None)
+    [block] = built.blocks
+    inner = block.grid.inner()[1:]
+    params = physical_params(args)
+    desc = SimpleNamespace(grid=block.grid, dxs=block.dxs, axes=block.axes, bcs=block.execution.bcs,
+                           dif_bound=None, dif_axis_map=block.dif_axis_map, metrics=block.metrics,
+                           coords={key: np.asarray(value)[inner] for key, value in block.coords.items()},
+                           faces=block.execution.faces, zone=block.name)
+    case = {"params": params, "gamma": params.gamma, "forcing": None, "source": None}
+    return SimpleNamespace(args=args, case=case, desc=desc, execution=block.execution,
+                           cons0=block.cons0, built=built, name=block.name)
 
 
 def box_single() -> Path:
@@ -193,8 +232,7 @@ def box_single() -> Path:
 def box_reference():
     """box27 的等价单块，走正式入口的装配（同 ``reference``：无粘、WENO7）。"""
     if "box" not in _BUILT:
-        from opencfd_jax.src import init
-        _BUILT["box"] = init.prepare(external_flow_args(box_single()))
+        _BUILT["box"] = single_state(external_flow_args(box_single()))
     return _BUILT["box"]
 
 

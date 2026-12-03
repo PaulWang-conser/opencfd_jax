@@ -108,7 +108,7 @@ def test_viscous_run_through_the_entry_matches_the_viscous_single_block(tmp_path
 ], ids=["JSON", "命令行", "JSON 的阶数加命令行的开关", "开关和阶数都在命令行"])
 def test_cd6_with_viscosity_is_released_before_coordinates_are_read(tmp_path, overrides, argv):
     broken = step6._broken_mesh(tmp_path)          # 读坐标会报错
-    with pytest.raises(SetupError, match="the multi-block mesh failed validation") as info:
+    with pytest.raises(SetupError, match="the CGNS mesh failed validation") as info:
         multiblock.enter(step6._resolve(tmp_path, overrides, argv, mesh=broken))
     assert "not allowed" not in str(info.value)         # 放行校验过了，拦住的是后面的读坐标
 
@@ -155,7 +155,8 @@ def test_default_reference_temperature_warns_like_the_single_block(tmp_path, cap
         out.mkdir()
         args = step6._resolve(tmp_path, {
             "physics.ref_t": None, "numerics.viscous": viscous_on,
-            "numerics.flux_scale": None if mesh.stem.startswith("step7-") else [1521, 3861, 3861],
+            "numerics.flux_scale": list(support.scale_of(mesh)) if mesh.stem.startswith("step7-")
+            else [1521, 3861, 3861],   # 一个 zone 的文件也自己给尺度
             "boundary.inflow_profile": str(support.const_profile(mesh)),   # 行数随网格
             "time.end_time": DT, "output.dir": str(out)}, mesh=mesh)
         capsys.readouterr()

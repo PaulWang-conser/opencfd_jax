@@ -16,6 +16,7 @@ from opencfd_jax.src.boundary import (FARFIELD, LAP, PERIODIC, WALL,
                                       zero_nonperiodic_ghosts)
 from opencfd_jax.src.cases import build_case
 from opencfd_jax.src.fields import Grid
+from opencfd_jax.src import mesh_cgns
 from opencfd_jax.src.mesh_cgns import CgnsBC, read_cgns_zone, to_block_mesh
 from opencfd_jax.src.mesh_data import FaceBoundary
 
@@ -137,10 +138,13 @@ def test_default_cgns_farfield_is_plus_x_free_stream(tmp_path):
         config_sources={}, ni=None, nj=None, nk=None, boundary_wall_temperature=1.0,
         boundary_aoa=0.0, boundary_aoss=0.0, inflow_profile=None,
         Re=1000.0, Ama=0.1, ref_t=288.15, pr=0.7)
-    case = build_case(args)
-    expected = jnp.array([1.0, 1.0, 0.0, 0.0,
-                          1.0 * case["params"].Cv + 0.5])
-    np.testing.assert_allclose(np.asarray(case["farfield"]),
+    from opencfd_jax.src import multiblock
+    from opencfd_jax.src.cases import physical_params
+    topology = multiblock.build_topology(mesh_cgns.read_cgns_zones(mesh))
+    [block] = multiblock.build_blocks(topology, args, None).blocks
+    params = physical_params(args)
+    expected = jnp.array([1.0, 1.0, 0.0, 0.0, 1.0 * params.Cv + 0.5])
+    np.testing.assert_allclose(np.asarray(block.execution.farfield),
                                np.asarray(expected), rtol=1e-14, atol=0.0)
 
 
@@ -179,10 +183,9 @@ def test_cgns_bcfarfield_builds_a_farfield_state(tmp_path):
         config_sources={}, ni=None, nj=None, nk=None, boundary_wall_temperature=1.0,
         boundary_aoa=0.0, boundary_aoss=0.0, inflow_profile=None,
         Re=1000.0, Ama=0.1, ref_t=288.15, pr=0.7)
-    case = build_case(args)
-    assert case["bcs"] == (PERIODIC, FARFIELD, PERIODIC)
-    assert case["farfield"] is not None
-    assert tuple(case["farfield"].shape) == (5,)
-    execution = build_execution(case)
-    assert execution.farfield is not None
-    assert tuple(execution.farfield.shape) == (5,)
+    from opencfd_jax.src import multiblock
+    topology = multiblock.build_topology(mesh_cgns.read_cgns_zones(mesh))
+    [block] = multiblock.build_blocks(topology, args, None).blocks
+    assert tuple(block.execution.bcs) == (PERIODIC, FARFIELD, PERIODIC)
+    assert block.execution.farfield is not None
+    assert tuple(block.execution.farfield.shape) == (5,)

@@ -95,7 +95,7 @@ def _states():
                                                  ("Ihi", "BCOutflow")))])
     out = {}
     for name, mesh in (("small", SMALL_MESH), ("plate", PLATE)):
-        state = init.prepare(support.external_flow_args(mesh))
+        state = support.single_state(support.external_flow_args(mesh))
         start = jnp.asarray(support.with_field(state, support.acceptance_state))
         prepared = np.asarray(state.execution.prepare(jnp.asarray(start)))
         out[name] = SimpleNamespace(state=state, start=start, prepared=prepared)

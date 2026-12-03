@@ -414,54 +414,6 @@ def _build_channel(args, params, nk):
                 scheme_vis=s.get("SCHEME_VIS"))
 
 
-def _build_external_flow(args, params, nk):
-    # 外部网格（CGNS，单块）：边条从文件里读，逐面执行。远场的来流和初场都按两个角给；inflow
-    # 边界不用这两个角，入口面的值来自剖面文件。平板、压缩拐角这类壁面绕流都用它。多块网格不
-    # 在这里，走 multiblock。
-    from . import mesh_cgns
-    if getattr(args, "mesh_format", "builtin") != "cgns":
-        raise ValueError("external_flow requires a CGNS mesh: give mesh.file (or --mesh)")
-    if getattr(args, "plate_dif_bound", None) is not None:
-        raise ValueError(
-            "--plate-dif-bound is only for the built-in plate; the boundary bands of a CGNS mesh "
-            "are derived from the BC patch kind (WALL band on, FARFIELD band off), manual input is "
-            "not supported")
-    keys = ("boundary_wall_temperature",)
-    missing = [key for key in keys if getattr(args, key, None) is None]
-    if missing:
-        raise ValueError(f"external_flow is missing boundary parameters: {missing}")
-    if args.boundary_wall_temperature <= 0:
-        raise ValueError("the boundary.wall_temperature of the external_flow isothermal wall must "
-                         "be greater than 0")
-    zone = mesh_cgns.read_cgns_zone(args.mesh, zone=getattr(args, "cgns_zone", None))
-    explicit = getattr(args, "config_sources", {})
-    for name, got in (("ni", zone.ni), ("nj", zone.nj), ("nk", zone.nk)):
-        value = getattr(args, name, None)
-        if explicit.get(name) == "cli" and int(value) != got:
-            raise ValueError(
-                f"explicit --{name}={value} does not match the CGNS VertexSize value {got}")
-    block = mesh_cgns.build_cgns_block(zone, axes=(0, 1, 2))
-    grid = block.grid
-    stream = free_stream(getattr(args, "boundary_aoa", 0.0),
-                         getattr(args, "boundary_aoss", 0.0), params)
-    cons = grid.alloc().at[grid.inner()].set(stream.reshape(5, 1, 1, 1))
-    inlet_sides = [f.side for f in block.faces if f.kind == INFLOW]
-    check_inlet_profile(args, bool(inlet_sides))
-    inlet = inlet_profile(args, inlet_sides, grid.nj, params) if inlet_sides else None
-    # 出口状态鬼层缺省保持原值（原码口径）；boundary.outlet_ghost="copy"
-    # 时按零梯度延拓。只改状态鬼层，黏性通量 Ev 的出口鬼层仍清零。
-    outlet_ghost = getattr(args, "boundary_outlet_ghost", None) or "keep"
-    faces = external_flow_faces(block.faces, args.boundary_wall_temperature,
-                               outlet_ghost)
-    return CaseSpec(grid=grid, cons0=cons, bcs=block.bcs, faces=faces,
-                    dxs=block.dxs, axes=block.axes, params=params,
-                    forcing=None, gamma=params.gamma, metrics=block.metrics,
-                    coords=block.coords, dif_bound=block.dif_bound,
-                    dif_axis_map=block.dif_axis_map,
-                    inflow=None if inlet is None else inlet.reshape(5, 1, grid.nj),
-                    farfield=stream, zone=zone.name)
-
-
 def _build_plate(args, params, nk):
     # 平板层流边界层（JAX 自身正确性验证）：均匀来流（入口=顶面=远场），
     # 底板无滑移等温壁，x 上侧零梯度，z 周期。边界层从入口（前缘）自然发展。
@@ -527,10 +479,10 @@ def _build_plate(args, params, nk):
 # ---- Step 5 交付 3：函数级注册表（名字的单一来源） ----
 # 公开算例：CLI choices 与 JSON case.name 都从这里派生
 # （runtime_config.CASE_NAMES 引用 PUBLIC_CASE_NAMES）。
+# ``external_flow`` 读 CGNS 网格，不经 build_case：走多块的入口（``multiblock.enter``）
 CASE_BUILDERS = {"sod": _build_sod, "tg": _build_tg,
-                 "poiseuille": _build_poiseuille, "plate": _build_plate,
-                 "external_flow": _build_external_flow}
-PUBLIC_CASE_NAMES = tuple(CASE_BUILDERS)
+                 "poiseuille": _build_poiseuille, "plate": _build_plate}
+PUBLIC_CASE_NAMES = (*CASE_BUILDERS, "external_flow")
 # 支持 CGNS 网格的算例（runtime_config 的两处白名单引用）。``plate`` 是内置网格的平板，
 # 不在其中：2026-11-27 起 CGNS 这条路叫 ``external_flow``。``poiseuille`` 的 CGNS 分支
 # 2026-12-03 删了（jisen 定），只剩内置网格
@@ -543,6 +495,9 @@ def build_case(args):
     nk = int(_dimension(args, "nk", 4) or 4)
     params = physical_params(args)
     builder = CASE_BUILDERS.get(args.case)
+    if args.case == "external_flow":
+        raise ValueError("case external_flow runs on a CGNS mesh through the multi-block entry "
+                         "(multiblock.enter), it has no builder here")
     if builder is None and args.case == "channel":
         # channel 已降级为内部库（README 口径）：内部测试仍可达，但不在
         # CLI/JSON 公开名字表

@@ -55,8 +55,7 @@ def _config(mesh, profile=None, aoa=0.0, aoss=0.0, flux_scale=None, out="out"):
     if profile is not None:
         boundary["inflow_profile"] = str(profile)
     numerics = {"scheme": "WENO7", "viscous": False, "vis_order": "CD8"}
-    if flux_scale is not None:
-        numerics["flux_scale"] = list(flux_scale)
+    numerics["flux_scale"] = list(flux_scale if flux_scale is not None else support.scale_of(mesh))
     return {"case": {"name": "external_flow"}, "mesh": {"format": "cgns", "file": str(mesh)},
             "boundary": boundary,
             "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
@@ -113,7 +112,7 @@ def _free_stream(cv):
 
 
 def _state(tmp_path, cfg):
-    return init.prepare(_resolve(_write(tmp_path, cfg)))
+    return support.single_state(_resolve(_write(tmp_path, cfg)))
 
 
 def _cv(state):
@@ -134,10 +133,10 @@ def test_two_angles_set_the_direction_of_the_free_stream(tmp_path):
     u, v, w = np.cos(aoa) * np.cos(aoss), np.sin(aoa), np.cos(aoa) * np.sin(aoss)
     expected = [1.0, u, v, w, _cv(state) + 0.5 * (u * u + v * v + w * w)]
     start = np.asarray(state.cons0)[state.desc.grid.inner()][:, 0, 0, 0]
-    for where in (np.asarray(state.case["farfield"]), start):
+    for where in (np.asarray(state.execution.farfield), start):
         np.testing.assert_allclose(where, expected, rtol=1e-14)
     # 入口面不跟角转：还是剖面文件里的值（这里每一行都是 u = 1 沿 x）
-    inlet = np.asarray(state.case["inflow"])
+    inlet = np.asarray(state.execution.inflow)
     np.testing.assert_array_equal(inlet[1], np.ones_like(inlet[1]))
     np.testing.assert_array_equal(inlet[2], np.zeros_like(inlet[2]))
     saved = _run(tmp_path, _config(SOURCE, CONST, aoa=5.0, aoss=3.0, out=str(tmp_path / "out")), "run.json")
@@ -149,7 +148,7 @@ def test_zero_angles_are_the_old_free_stream(tmp_path):
     """两个角都是 0：自由来流和初场与原来写 (1, 1, 0, 0, 1) 逐位相同。"""
     state = _state(tmp_path, _config(SOURCE, CONST))
     old = _free_stream(_cv(state))
-    np.testing.assert_array_equal(np.asarray(state.case["farfield"]), old)
+    np.testing.assert_array_equal(np.asarray(state.execution.farfield), old)
     inner = state.desc.grid.inner()
     np.testing.assert_array_equal(np.asarray(state.cons0)[inner], np.broadcast_to(
         old[:, None, None, None], np.asarray(state.cons0)[inner].shape))
@@ -204,7 +203,7 @@ def test_the_inlet_column_holds_the_profile(tmp_path):
     np.testing.assert_array_equal(column[:, :, :, 0], np.broadcast_to(
         _conserved(u, _cv(state))[:, 1:grid.nj - 1][:, None, :], (5, grid.nk, grid.nj - 2)))
     np.testing.assert_array_equal(q[1:4, LAP, LAP, LAP], 0.0)         # 壁面点：无滑移
-    np.testing.assert_array_equal(q[:, LAP, LAP + grid.nj - 1, LAP], np.asarray(state.case["farfield"]))
+    np.testing.assert_array_equal(q[:, LAP, LAP + grid.nj - 1, LAP], np.asarray(state.execution.farfield))
 
 
 @needs_mesh
@@ -340,6 +339,6 @@ def test_the_constant_profile_is_the_free_stream(tmp_path):
     free = _free_stream(_cv(state))
     np.testing.assert_array_equal(inflow.read_inflow_profile(CONST, 40, _cv(state)),
                                   np.broadcast_to(free[:, None], (5, 40)))
-    assert np.asarray(state.case["inflow"]).shape == (5, 1, 40)
-    np.testing.assert_array_equal(np.asarray(state.case["inflow"])[:, 0, :],
+    assert np.asarray(state.execution.inflow).shape == (5, 1, 40)
+    np.testing.assert_array_equal(np.asarray(state.execution.inflow)[:, 0, :],
                                   np.broadcast_to(free[:, None], (5, 40)))

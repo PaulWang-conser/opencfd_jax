@@ -46,7 +46,8 @@ needs_mesh = pytest.mark.skipif(not support.SOURCE.exists(), reason="reference m
 
 
 def _config(out, mesh, restart=None, viscous=False, scale=None):
-    """external_flow 的一份配置（字典）：常数剖面、WENO7，走 ``STEPS`` 步。多块给参考尺度。"""
+    """external_flow 的一份配置（字典）：常数剖面、WENO7，走 ``STEPS`` 步。参考尺度：多块由
+    ``scale`` 给，单块按自己的尺寸算。"""
     time = {"dt": DT, "end_time": STEPS * DT}
     if restart is not None:
         time["restart"] = str(restart)
@@ -56,7 +57,8 @@ def _config(out, mesh, restart=None, viscous=False, scale=None):
                          "inflow_profile": str(support.CONST_PROFILE)},
             "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
             "numerics": {"scheme": "WENO7", "viscous": viscous, "vis_order": "CD8",
-                         **({"flux_scale": list(scale)} if scale else {})},
+                         **({"flux_scale": list(scale)} if scale
+                            else {"flux_scale": list(support.scale_of(mesh))})},
             "time": time,
             "output": {"dir": str(out), "kstep_show": STEPS, "kstep_save": STEPS}}
 

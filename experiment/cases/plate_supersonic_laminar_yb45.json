@@ -8,7 +8,7 @@
     "inflow_profile": "../../Grid/testcgnstest-inlet-const.dat"
   },
   "physics": {"Re": 1000.0, "Ama": 2.0, "ref_t": 288.15, "pr": 0.72},
-  "numerics": {"scheme": "WENO7", "vis_order": "CD8", "viscous": true},
+  "numerics": {"scheme": "WENO7", "vis_order": "CD8", "viscous": true, "flux_scale": [1521, 3861, 3861]},
   "time": {"dt": 0.0005, "end_time": 0.5},
   "output": {"dir": "supersonic-yb45-output", "kstep_show": 250, "kstep_save": 1000}
 }

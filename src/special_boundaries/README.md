@@ -1,8 +1,8 @@
 # special_boundaries/ —— specificboundary 脚本目录
 
 `input.json` 顶层键 `"specificboundary"`（或 CLI `--specificboundary`）的值
-只填本目录下的**纯 .py 文件名**。脚本由 `init.attach_specificboundary`（单块）或
-`multiblock.attach_script_boundaries`（多块）在 JIT 之前加载，两者是同一段挂载代码；
+只填本目录下的**纯 .py 文件名**。脚本由 `init.attach_specificboundary`（内置网格）或
+`multiblock.attach_script_boundaries`（CGNS 网格，一块或多块）在 JIT 之前加载，两者是同一段挂载代码；
 和 `plate`/`channel` 特殊边界互斥。
 
 ## 信任边界（必读）
@@ -49,5 +49,7 @@ def build_special_boundary(case):
 - 文件名 / `.py` 后缀 / 目录归属 / 缺入口：`init.load_script`；工厂里的异常、缺 `bc_apply`：
   `init.call_script`；单参的 `bc_apply`、非空的 `faces`：`multiblock.attach_script_boundaries`。
   都在 JIT 之前；和 `plate`/`channel` 的互斥在挂载以前查。
+- 时点随网格：内置网格在 `oj.load` 时查（那时就建好算例）；CGNS 网格在 `oj.run` 时查，`oj.load`
+  只读网格、做校验，不装配（V1.0 计划 Step 3.5 起）。
 - 回调本身在每个 RK 子步执行（`BoundaryExecution.prepare` 的"写边界点 → 填鬼层 → 回调"顺序，
   整步结束后再 `prepare` 一次）。

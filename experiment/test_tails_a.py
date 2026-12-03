@@ -44,7 +44,7 @@ import test_step6_config as step6  # noqa: E402
 PROJECT = REPO.parent
 DT = 1e-4
 needs_mesh = pytest.mark.skipif(not support.SOURCE.exists(), reason="source mesh missing")
-RELEASE_NOTE = ("this option was given explicitly; the multi-block path only allows its "
+RELEASE_NOTE = ("this option was given explicitly; a run on a CGNS mesh only allows its "
                 "default value, and giving a value equal to the default counts as given")
 
 
@@ -286,11 +286,8 @@ def test_non_positive_output_interval_from_the_command_line(tmp_path, capsys):
 # ---- 8. 多块：放行校验和配置 ----
 
 MULTI_RELEASE = [
-    # (JSON 的改动, 命令行, 出处, 原因, 原因后面注明的来源)
-    ({"case.name": "poiseuille", "boundary.wall_temperature": None,
-      "boundary.inflow_profile": None, "numerics.flux_scale": None}, (),
-     "case (CLI --case, JSON case.name)", "the case is 'poiseuille', only external_flow is allowed",
-     "from JSON"),
+    # (JSON 的改动, 命令行, 出处, 原因, 原因后面注明的来源)。算例配得不对（poiseuille 配 CGNS
+    # 网格）在配置层就报了，到不了放行校验，见 test_step3_config
     ({}, ("--ni", "100"), "ni (CLI --ni)", RELEASE_NOTE, "from CLI"),
     ({}, ("--tw", "1.0"), "tw (CLI --tw, JSON physics.tw)", RELEASE_NOTE, "from CLI"),
 ]
@@ -298,13 +295,13 @@ MULTI_RELEASE = [
 
 @needs_mesh
 @pytest.mark.parametrize("overrides, argv, origin, reason, given", MULTI_RELEASE,
-                         ids=["算例", "命令行的 ni", "命令行的 tw"])
+                         ids=["命令行的 ni", "命令行的 tw"])
 def test_multiblock_release_errors_carry_the_origin(
         tmp_path, capsys, overrides, argv, origin, reason, given):
     path = _config_of(tmp_path, support.mesh_path("x2"), overrides)
     line = one_line(startup(capsys, "--config", str(path),
                             "--out-dir", str(tmp_path / "out"), *argv))
-    assert line == f"init error: not allowed in the multi-block path: {origin}: {reason} ({given})"
+    assert line == f"init error: not allowed on a CGNS mesh: {origin}: {reason} ({given})"
 
 
 @needs_mesh
@@ -312,7 +309,7 @@ def test_multiblock_flux_scale_missing(tmp_path, capsys):
     path = _config_of(tmp_path, support.mesh_path("x2"), {"numerics.flux_scale": None})
     line = one_line(startup(capsys, "--config", str(path), "--out-dir", str(tmp_path / "out")))
     assert line == ("config error: flux_scale (CLI --flux-scale, JSON numerics.flux_scale): "
-                    "a multi-block run must give the three-axis reference scale: the product of "
+                    "a run on a CGNS mesh must give the three-axis reference scale: the product of "
                     "the other two axes' (N-1) of the global vertex count of the equivalent "
                     "whole block, 100x40x40 gives 1521 3861 3861")
 
@@ -335,21 +332,22 @@ def test_multiblock_flux_scale_filled_per_block(tmp_path, capsys):
 def test_multiblock_mesh_check_reports_one_line(tmp_path, capsys):
     path = _config_of(tmp_path, step6._broken_mesh(tmp_path))
     line = one_line(startup(capsys, "--config", str(path), "--out-dir", str(tmp_path / "out")))
-    assert line.startswith("init error: the multi-block mesh failed validation: ")
+    assert line.startswith("init error: the CGNS mesh failed validation: ")
 
 
 def test_initialisation_failure_reports_one_line(tmp_path, capsys):
-    """建算例失败（这里给一个读不出来的网格文件）：一行，原因里带着原始异常。"""
+    """网格文件读不出来（这里给一个不是 HDF5 的文件）：一行，原因里带着文件名。V1.0 计划
+    Step 3.5 起在读元数据时就报，不再写“initialization failed”。"""
     bad = tmp_path / "bad.cgns"
     bad.write_text("这不是一个 HDF5 文件", encoding="utf-8")
     config = tmp_path / "run.json"
     config.write_text(json.dumps({
         "case": {"name": "external_flow"}, "mesh": {"format": "cgns", "file": str(bad)},
-        "boundary": {"wall_temperature": 1.0}, "time": {"dt": 1e-4, "end_time": 1e-4}}),
-        encoding="utf-8")
+        "boundary": {"wall_temperature": 1.0}, "time": {"dt": 1e-4, "end_time": 1e-4},
+        "numerics": {"flux_scale": [1521, 3861, 3861]}}), encoding="utf-8")
     line = one_line(startup(capsys, "--config", str(config), "--out-dir", str(tmp_path / "out")))
-    assert line.startswith("init error: initialization failed: case=external_flow ")
-    assert "original exception=" in line and str(bad) in line
+    assert line.startswith("init error: the CGNS mesh cannot be read: ")
+    assert str(bad) in line
 
 
 @pytest.mark.parametrize("name, text, reason", [
@@ -447,7 +445,7 @@ def test_multiblock_assembly_failure(tmp_path, monkeypatch):
     args, _ = _multi_args(tmp_path)
     setup = multiblock.enter(args)
     monkeypatch.setattr(multiblock, "build_blocks", _boom)
-    with pytest.raises(SetupError, match="^multi-block mesh assembly failed: boom") as info:
+    with pytest.raises(SetupError, match="^CGNS mesh assembly failed: boom") as info:
         runner.run(runner.prepare(args, setup))
     assert isinstance(info.value.__cause__, RuntimeError)
 
@@ -538,7 +536,8 @@ STANDARD_CONTENT = {
         "inflow_profile": "../Grid/testcgnstest-inlet-const.dat",
     },
     "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
-    "numerics": {"scheme": "WENO7", "viscous": True, "vis_order": "CD8"},
+    "numerics": {"scheme": "WENO7", "viscous": True, "vis_order": "CD8",
+                 "flux_scale": [1521, 3861, 3861]},
     "time": {"dt": 0.0001, "end_time": 0.0001},
     "output": {"dir": "../../output", "kstep_show": 1, "kstep_save": 1},
 }
@@ -553,7 +552,7 @@ def _resolve_config(path, *argv):
 
 
 def test_standard_input_json_has_the_agreed_content():
-    """单块 external_flow 的全部键，一个不多一个不少；相对路径相对 JSON 所在的目录。"""
+    """external_flow 的全部键，一个不多一个不少；相对路径相对 JSON 所在的目录。"""
     assert json.loads(STANDARD.read_text(encoding="utf-8")) == STANDARD_CONTENT
 
 

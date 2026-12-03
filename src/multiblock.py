@@ -1,8 +1,8 @@
 """多块串行的拓扑、装配、交换与编排（第六步）。
 
-``enter`` 是多块网格的入口：只用 zone 元数据判定要不要走多块路径，并在读取
-坐标之前做完放行校验（R31）。走多块路径时它读入全部 zone，交给
-``build_topology`` 校验，打印接口报告。单块路径只调用 ``enter`` 做判定。
+``enter`` 是 CGNS 网格的入口（V1.0 计划 Step 3.5：一个 zone 和多个 zone 都走它）：在读取
+坐标之前做完放行校验（R31），然后读入要算的 zone，交给 ``build_topology`` 校验，打印接口
+报告。内置网格不经过它。
 
 ``build_topology`` 把读进来的全部 zone 变成一个校验过的 :class:`Topology`。
 校验按固定的顺序做，前一步有问题就不进入下一步：
@@ -438,7 +438,7 @@ def _report(zones, interfaces, faces) -> str:
     periodic = [(zone.name, name, faces[(zone.name, name + "-")])
                 for zone in zones for name in AXIS_NAMES
                 if faces[(zone.name, name + "-")].kind == PERIODIC_FACE]
-    lines = [f"multiblock mesh: {len(zones)} zones; {len(interfaces)} interface pair(s) "
+    lines = [f"CGNS mesh: {len(zones)} zone{'' if len(zones) == 1 else 's'}; {len(interfaces)} interface pair(s) "
              f"(all plain cuts); {len(periodic)} in-block periodic axes"]
     for number, it in enumerate(interfaces, 1):
         line = (f"interface {number}: {it.names[0]} <-> {it.names[1]}; "
@@ -992,13 +992,15 @@ def build_blocks(topology, args, whole=None) -> BlockSet:
         execution = boundary.build_block_execution(
             grid, faces, inflow=None if inlet is None else inlet.reshape(5, 1, grid.nj),
             farfield=stream, phys=params)
+        initial = grid.alloc().at[grid.inner()].set(stream.reshape(5, 1, 1, 1))
         blocks.append(Block(
             name=zone.name, grid=grid, dxs=(1.0, 1.0, 1.0), axes=(0, 1, 2),
             coords=MappingProxyType(coords[zone.name]),
             metrics=MappingProxyType(metrics[zone.name]), faces=faces,
-            execution=execution,
-            cons0=grid.alloc().at[grid.inner()].set(stream.reshape(5, 1, 1, 1)),
-            window=windows[number] if windows else None, prepare=bool(faces)))
+            execution=execution, cons0=initial,
+            window=windows[number] if windows else None, prepare=bool(faces),
+            # 只有一块时按守恒量的精度累加黏性散度（单块一直是这样）；多块按 Ev 的精度
+            viscous_dtype=initial.dtype if len(topology.zones) == 1 else None))
     return BlockSet(blocks=tuple(blocks), tables=tables, gamma=params.gamma)
 
 
@@ -1057,6 +1059,22 @@ def single_info(grid, coords, faces) -> MeshInfo:
     （``_block_info``）是同一个。"""
     return MeshInfo(grid, coords, tuple(faces),
                     position=_window_kji(((0, 0, 0), (grid.ni, grid.nj, grid.nk))))
+
+
+def single_zone_info(topology) -> MeshInfo:
+    """只有一块的 CGNS 网格给库的 ``case.info``（:func:`runner.prepare`）：那一块的六面边条、
+    内区坐标、整块的窗口。用拓扑里的边条造，不用先算度量、不重读网格。"""
+    [zone] = topology.zones
+    kinds = _face_kinds(topology, zone.name)
+    return single_info(Grid(*zone.vertex_size), zone.coords,
+                       [SimpleNamespace(side=side, kind=kind) for side, kind in kinds.items()])
+
+
+def attach_source(built: BlockSet, source) -> BlockSet:
+    """把库的 ``source=`` 装到只有一块的块集上：加在无粘和黏性之后（和内置网格的那一块一样）。
+    多块的网格不收源项，由调用方先拒。"""
+    [block] = built.blocks
+    return replace(built, blocks=(replace(block, sources=block.sources + (source,)),), kernels={})
 
 
 def _block_info(topology, block) -> MeshInfo:
@@ -1648,7 +1666,7 @@ _NOT_GIVEN = (
 
 @dataclass(frozen=True)
 class MultiSetup:
-    """多块路径的入口结果：校验过的拓扑和放行的配置。"""
+    """CGNS 网格的入口结果：校验过的拓扑和参考尺度。"""
 
     topology: Topology
     flux_scale: tuple[float, float, float]
@@ -1665,7 +1683,7 @@ def _check_release(args) -> None:
 
     def stop(name: str, text: str) -> None:
         raise SetupError(
-            f"not allowed in the multi-block path: {runtime_config.blame(sources, name, text)}")
+            f"not allowed on a CGNS mesh: {runtime_config.blame(sources, name, text)}")
 
     if getattr(args, "case", None) != "external_flow":
         stop("case", f"the case is {getattr(args, 'case', None)!r}, only external_flow is allowed")
@@ -1677,7 +1695,7 @@ def _check_release(args) -> None:
         stop("end_time", f"end_time={end_time!r}, a positive finite end time is needed")
     for name in _NOT_GIVEN:
         if _given(args, name):
-            stop(name, "this option was given explicitly; the multi-block path only allows its "
+            stop(name, "this option was given explicitly; a run on a CGNS mesh only allows its "
                        "default value, and giving a value equal to the default counts as given")
 
 
@@ -1691,7 +1709,7 @@ def _check_flux_scale(args, meta) -> tuple[float, float, float]:
 
     scale = getattr(args, "flux_scale", None)
     if scale is None:
-        stop("a multi-block run must give the three-axis reference scale: the product of the "
+        stop("a run on a CGNS mesh must give the three-axis reference scale: the product of the "
              "other two axes' (N-1) of the global vertex count of the equivalent whole block, "
              "100x40x40 gives 1521 3861 3861")
     scale = tuple(float(value) for value in scale)
@@ -1719,65 +1737,58 @@ def _check_config(args, meta) -> tuple[float, float, float]:
                                f"got {getattr(args, name)}"))
     if getattr(args, "boundary_wall_temperature", None) is None:
         raise runtime_config.ConfigError(
-            "the multi-block run of external_flow lacks the boundary parameter "
+            "a run on a CGNS mesh lacks the boundary parameter "
             "['boundary.wall_temperature']; the wall temperature is given in the JSON, there "
             "is no corresponding command-line option")
     if args.boundary_wall_temperature <= 0:
         raise runtime_config.ConfigError(runtime_config.blame(
             sources, "boundary_wall_temperature",
-            "a multi-block run of external_flow requires the isothermal wall "
+            "external_flow on a CGNS mesh requires the isothermal wall "
             f"boundary.wall_temperature to be greater than 0, got "
             f"{args.boundary_wall_temperature:g}"))
     return _check_flux_scale(args, meta)
 
 
-def reject_single_block_extras(args) -> None:
-    """不是多块的运行（内置网格、单 zone 的文件、显式选了一个 zone）显式给了多块专属的
-    参数就报错。命令行入口和库接口共用，两边的判定保持一致。
-    """
-    if getattr(args, "flux_scale", None) is not None:
-        raise runtime_config.ConfigError(runtime_config.blame(
-            getattr(args, "config_sources", None), "flux_scale",
-            "only used on multi-block meshes: do not give it for a built-in mesh, a single-zone "
-            "file or a run with an explicit --cgns-zone"))
-
-
 def enter(args) -> MultiSetup | None:
-    """入口判定与放行校验。返回 None 表示走单块路径。
+    """CGNS 网格的入口：放行校验、选 zone、拓扑校验。返回 None 表示走内置网格。
 
-    ``runner.select_mesh`` 就是它：命令行（``main.run``）和库接口的 ``load`` 开头都走它（校验
-    同一套）。有网格、没有 ``--cgns-zone``、文件里不止一个 zone 时走多块路径。判定只用 zone
-    元数据：文件打不开、只有一个 zone 时交给单块路径，它的报错与没有多块路径时相同；不止一个
-    zone 而其中有读不出来的，按多块网格的校验报错。放行校验在读取坐标之前完成。
-    精度不在这里设置（库的调用者有自己的全局精度），挪到了 ``runner.start``——``enter``
-    往后的读网格和剖面校验都不受精度开关影响。
+    命令行（``main.run``）和库接口的 ``load`` 开头都走它（校验同一套）。给了 CGNS 网格就都从
+    这儿进（V1.0 计划 Step 3.5，jisen 2026-12-03 定）：一个 zone 和多个 zone 同一套放行检查、
+    同一个读取器、同一段拓扑校验。``--cgns-zone`` 只读名字对得上的那一个 zone，按一块的网格走。
+
+    顺序：先用 zone 元数据定下要算的 zone（显式选了就先挑，没选中的坏 zone 不挡路），再做放行
+    校验和参考尺度的下界——都在读取坐标以前；然后读坐标做拓扑校验；有没有入口面要知道全部边条
+    才定得下来，放在读完网格以后。文件打不开、没有 Base 或 Zone，在读元数据时就报。
+    精度不在这里设置（库的调用者有自己的全局精度），挪到了 ``runner.start``。
     """
-    meta = None
-    if (getattr(args, "mesh", None)
-            and getattr(args, "cgns_zone", None) is None):
-        try:
-            meta = mesh_cgns.zone_metadata(args.mesh)
-        except Exception:
-            # 探测只为选路径。探不出来（打不开、没有 Base 或 Zone，或别的残缺）就交回
-            # 单块路径，由它报错：探测这一步不许改变单块路径的报错。
-            meta = None
-    if meta is None or len(meta) < 2:
-        reject_single_block_extras(args)
+    if getattr(args, "mesh_format", None) != "cgns":
+        if getattr(args, "flux_scale", None) is not None:   # 走配置到不了这儿，留着挡内部直接调用
+            raise runtime_config.ConfigError(runtime_config.blame(
+                getattr(args, "config_sources", None), "flux_scale",
+                "only used on CGNS meshes: do not give it for a built-in mesh"))
         return None
+    try:
+        meta = mesh_cgns.zone_metadata(args.mesh)
+        chosen = getattr(args, "cgns_zone", None)
+        if chosen is not None:
+            meta = (meta[mesh_cgns.pick_zone([zone.name for zone in meta], chosen, args.mesh)],)
+    except mesh_cgns.CgnsError as exc:
+        raise SetupError(f"the CGNS mesh cannot be read: {exc}") from exc
     problems = [zone.problem for zone in meta if zone.problem is not None]
     if problems:
-        raise SetupError(f"the multi-block mesh failed validation: {problems[0]}")
+        raise SetupError(f"the CGNS mesh failed validation: {problems[0]}")
     _check_release(args)
     scale = _check_config(args, meta)
     try:
-        topology = build_topology(mesh_cgns.read_cgns_zones(args.mesh))
+        topology = build_topology(
+            mesh_cgns.read_cgns_zones(args.mesh, zone=getattr(args, "cgns_zone", None)))
     except mesh_cgns.CgnsError as exc:
-        raise SetupError(f"the multi-block mesh failed validation: {exc}") from exc
+        raise SetupError(f"the CGNS mesh failed validation: {exc}") from exc
     except Exception as exc:
         # 读的是用户的文件：节点残缺的方式枚举不完，读取器抛出的任何异常都是网格
         # 没通过校验。消息里带着原始异常的类型和文字。
         raise SetupError(
-            f"the multi-block mesh failed validation: {type(exc).__name__}: {exc}") from exc
+            f"the CGNS mesh failed validation: {type(exc).__name__}: {exc}") from exc
     # 有没有入口面，要知道全部 zone 的边条才定得下来，所以放在读完网格以后
     check_inlet_profile(args, bool(_inlet_sides(topology)))
     print(topology.report)

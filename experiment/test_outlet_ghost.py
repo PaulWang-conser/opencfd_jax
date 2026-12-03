@@ -53,7 +53,7 @@ def _state(outlet_ghost=None, extra_cli=()):
     if outlet_ghost is not None:
         cfg.values["boundary_outlet_ghost"] = outlet_ghost
         cfg.sources["boundary_outlet_ghost"] = "test"
-    return init.prepare(_resolve(cfg, extra_cli))
+    return support.single_state(_resolve(cfg, extra_cli))
 
 
 def _col(q):
@@ -204,10 +204,8 @@ def _multi_state(preset, outlet_ghost, viscous, vis_order):
 
 def _single_state(outlet_ghost, viscous, vis_order):
     """等价整块（源网格）的单块状态。"""
-    from opencfd_jax.src import init
-
     base = support.external_flow_args(support.SOURCE)
-    return init.prepare(argparse.Namespace(
+    return support.single_state(argparse.Namespace(
         **{**vars(base), "boundary_outlet_ghost": outlet_ghost,
            "viscous": viscous, "vis_order": vis_order}))
 

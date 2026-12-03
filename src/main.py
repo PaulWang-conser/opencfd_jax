@@ -71,9 +71,9 @@ def build_parser(explicit_only=False):
     add("--mesh", default=None,
         help="CGNS/HDF5 mesh path; read as cgns by default when given, may be a multi-zone file")
     add("--cgns-zone", default=None,
-        help="read only this one zone of the CGNS file (single-block path); when not given, all "
-             "zones in the file are read"
-             " and more than one takes the multi-block path")
+        help="read only the zone of the CGNS file with this name (blanks at either end and "
+             "repeated blanks in the name do not count); when not given, all zones in the file "
+             "are read")
     add("--ni", type=int, default=256, help="number of grid points in the i direction")
     add("--nj", type=int, default=64, help="number of grid points in the j direction")
     add("--nk", type=int, default=4, help="number of grid points in the k direction")
@@ -84,7 +84,7 @@ def build_parser(explicit_only=False):
              "the product of the "
              "other two axes' (N-1) of the equivalent whole block's global vertex count, 100x40x40 "
              "gives 1521 3861 3861;"
-             " required for multi-block meshes, JSON key numerics.flux_scale")
+             " required for every CGNS mesh, JSON key numerics.flux_scale")
     add("--dt", type=float, default=None,
         help="fixed time step (required; CFL adaptation is no longer offered)")
     add("--end-time", type=float, default=0.2,
@@ -154,12 +154,12 @@ def run(args):
     """执行一次完整计算：选网格、建算例、启动，然后推进到 ``end_time``。
 
     ``args`` 通常由 :func:`main` 的命令行解析器生成；从起点走完到 ``end_time`` 的整步数
-    （:func:`io.steps_to_end`）时停止。输出只写物理内区，不包含鬼胞。单块和多块走同一个
-    :func:`runner.start` 和 :func:`runner.advance`；库接口（``library.py``）走的也是这两段。
+    （:func:`io.steps_to_end`）时停止。输出只写物理内区，不包含鬼胞。内置网格和 CGNS 网格走
+    同一个 :func:`runner.start` 和 :func:`runner.advance`；库接口（``library.py``）走的也是这两段。
     """
     selection = runner.select_mesh(args)
     if selection is None:
-        runner.check_output_intervals(args)     # 单块：输出间隔先查，再建算例（同合并以前的次序）
+        runner.check_output_intervals(args)     # 内置网格：输出间隔先查，再建算例；CGNS 在入口查
     for _ in runner.advance(runner.start(runner.prepare(args, selection))):
         pass
 

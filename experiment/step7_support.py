@@ -53,16 +53,14 @@ def reference(vis_order: str = "CD8"):
     第六步的单块参考缓存着按无粘编好的右端项，它的配置不能原地改，所以另建一份。
     """
     if ("viscous", vis_order) not in _BUILT:
-        from opencfd_jax.src import init
-        _BUILT[("viscous", vis_order)] = init.prepare(viscous_args(SOURCE, vis_order))
+        _BUILT[("viscous", vis_order)] = support.single_state(viscous_args(SOURCE, vis_order))
     return _BUILT[("viscous", vis_order)]
 
 
 def box_reference(vis_order: str = "CD8"):
     """box27 的等价单块，粘性打开：25×25×25 的全远场长方体，走正式入口的装配。"""
     if ("box", vis_order) not in _BUILT:
-        from opencfd_jax.src import init
-        _BUILT[("box", vis_order)] = init.prepare(viscous_args(support.box_single(), vis_order))
+        _BUILT[("box", vis_order)] = support.single_state(viscous_args(support.box_single(), vis_order))
     return _BUILT[("box", vis_order)]
 
 
@@ -261,8 +259,7 @@ def single_path(key: str):
 def single(key: str, vis_order: str = "CD8"):
     """合成小网格的等价单块：一个均匀的长方体 zone，走正式入口的装配，粘性打开。"""
     if ("single", key, vis_order) not in _BUILT:
-        from opencfd_jax.src import init
-        _BUILT[("single", key, vis_order)] = init.prepare(
+        _BUILT[("single", key, vis_order)] = support.single_state(
             viscous_args(single_path(key), vis_order))
     return _BUILT[("single", key, vis_order)]
 

@@ -5,13 +5,11 @@
   2. 没验收过的开关都在读坐标之前被拦住：生效值（精度、格式、步长、算例、特殊边界脚本）
      和显式给出的参数（网格尺寸、内置 plate 专用的
      几个参数）各查各的；粘性从第七步起放行，粘性导数的阶数 CD6、CD8 都放行；
-  3. 参考尺度必须给出、是有限正数、不小于任何一块按自身尺寸算出的分量；没有走
-     多块路径时给出了也报错；
-  4. 没有多 zone 的时候走原路径，报错与改动前相同；显式给了 ``--cgns-zone ""`` 算
-     显式选了 zone；
-  5. 文件残缺时不漏裸异常：入口探测只为选路径，探不出来就交回原路径；多 zone 文件
-     里有读不出来的 zone、坐标写成组或文字、Base 下有打不开的链接，都报成“多块网格
-     没有通过校验”；
+  3. 参考尺度必须给出、是有限正数、不小于任何一块按自身尺寸算出的分量；内置网格不收；
+  4. 一个 zone 的文件和多个 zone 的走同一个入口：放行校验、拓扑校验都过，返回一块的拓扑；
+     显式给了 ``--cgns-zone ""`` 算显式选了 zone，报错；
+  5. 文件残缺时不漏裸异常：文件打不开、没有 Base 或 Zone 报“读不了”；读取和校验出的
+     任何异常都算“CGNS 网格没有通过校验”，消息里带着 zone 名；
   6. 命令行入口：不放行的运行只输出一行“初始化错误”，退出码 2；帮助文本写明
      不带 ``--cgns-zone`` 时读全部 zone。
 """
@@ -198,36 +196,61 @@ def test_flux_scale_filled_from_one_block_is_rejected(tmp_path):
     assert "blk-i0j0k0" in message and "1911" in message and "1950" in message
 
 
-def test_flux_scale_outside_the_multiblock_path_is_rejected(tmp_path):
+def test_flux_scale_is_required_on_every_cgns_mesh(tmp_path):
+    """参考尺度：内置网格的 plate 不收；一个 zone 的文件、显式选了 zone 的文件都要给（以前
+    这两种由程序自动算，V1.0 计划 Step 3.5 起自己给）。"""
     explicit = _cli("--case", "plate", "--dt", "1e-4",
                     "--flux-scale", "1521", "3861", "3861")
     with pytest.raises(ConfigError, match="flux_scale"):        # 内置网格的 plate
         multiblock.enter(runtime_config.resolve_args(
             explicit, None, main.build_parser().parse_args([])))
-    with pytest.raises(ConfigError, match="flux_scale"):        # 单 zone 的文件
-        multiblock.enter(_resolve(tmp_path, mesh=PLATE))
+    with pytest.raises(ConfigError, match="flux_scale"):        # 一个 zone 的文件
+        multiblock.enter(_resolve(tmp_path, {"numerics.flux_scale": None}, mesh=PLATE))
     with pytest.raises(ConfigError, match="flux_scale"):        # 显式选了 zone
-        multiblock.enter(_resolve(tmp_path, argv=("--cgns-zone", "blk-i0j0k0")))
+        multiblock.enter(_resolve(tmp_path, {"numerics.flux_scale": None},
+                                  argv=("--cgns-zone", "blk-i0j0k0")))
 
 
-# ---- 4. 没有多 zone 时走原路径 ----
+# ---- 4. 一个 zone 的文件也走同一个入口（以前交回单块路径） ----
 
-def test_unreadable_single_zone_mesh_keeps_its_old_error(tmp_path):
+def test_one_zone_file_goes_through_the_same_entry(tmp_path):
+    """一个 zone 的文件不再走单块路径：放行校验、拓扑校验和多 zone 的文件是同一套，返回一块的
+    拓扑，参考尺度照给；显式选 zone 也是一块。"""
+    ready = {"numerics.flux_scale": list(support.scale_of(PLATE)),
+             "boundary.inflow_profile": str(support.const_profile(PLATE))}
+    setup = multiblock.enter(_resolve(tmp_path, ready, mesh=PLATE))
+    assert [zone.name for zone in setup.topology.zones] == ["blk-1"]
+    assert setup.flux_scale == support.scale_of(PLATE)
+    assert len(setup.topology.interfaces) == 0
+    picked = multiblock.enter(_resolve(tmp_path, ready, argv=("--cgns-zone", "blk-1"), mesh=PLATE))
+    assert [zone.name for zone in picked.topology.zones] == ["blk-1"]
+
+
+def test_an_unreadable_mesh_is_reported_by_the_entry(tmp_path):
+    """文件打不开（不是 HDF5）：在读元数据时就报，消息里带着文件；不再写 initialization failed。"""
     bad = tmp_path / "bad.cgns"
     bad.write_text("not an HDF5 file", encoding="utf-8")
-    args = _resolve(tmp_path, {"numerics.flux_scale": None}, mesh=bad)
-    assert multiblock.enter(args) is None                    # 交给原路径
-    with pytest.raises(SetupError, match="cannot open") as info:
-        main.run(args)
-    assert str(info.value).startswith("initialization failed: case=external_flow")
+    with pytest.raises(SetupError, match="the CGNS mesh cannot be read: cannot open") as info:
+        multiblock.enter(_resolve(tmp_path, mesh=bad))
+    assert str(bad) in str(info.value)
 
 
-def test_zone_count_decides_the_path_when_the_file_has_two_bases(tmp_path):
+def test_a_file_with_two_bases_is_rejected_even_with_one_zone(tmp_path):
+    """入口只认单个 Base：一个 zone 的文件带两个 Base，以前交给单块路径读得进来，现在和多 zone
+    的文件一样拒绝。"""
     one = tmp_path / "one_zone_two_bases.cgns"
     shutil.copyfile(POISEUILLE, one)
     _second_base(one, "Base 2")
-    assert multiblock.enter(_resolve(tmp_path, {"numerics.flux_scale": None}, mesh=one)) is None
-    assert mesh_cgns.read_cgns_zone(one).name == mesh_cgns.read_cgns_zone(POISEUILLE).name
+    assert len(mesh_cgns.zone_metadata(one)) == 1
+    with pytest.raises(SetupError, match="CGNSBase_t"):
+        multiblock.enter(_resolve(tmp_path, {"numerics.flux_scale": list(support.scale_of(one))},
+                                  mesh=one))
+
+    many = tmp_path / "two_zones_two_bases.cgns"
+    shutil.copyfile(support.mesh_path("x2"), many)
+    _second_base(many, "Base 2")
+    with pytest.raises(SetupError, match="CGNSBase_t"):
+        multiblock.enter(_resolve(tmp_path, mesh=many))
 
     many = tmp_path / "two_zones_two_bases.cgns"
     shutil.copyfile(support.mesh_path("x2"), many)
@@ -248,53 +271,63 @@ def _second_zone_data(path, data, zone_type=None):
                 " data", data=np.frombuffer(zone_type.encode(), dtype=np.int8))
 
 
-def test_unreadable_zone_in_a_multizone_file_is_reported_by_the_multiblock_path(tmp_path):
-    """文件里不止一个 zone、其中有读不出来的：由多块路径报错，不能悄悄退回单块路径。"""
+def test_unreadable_zone_in_a_multizone_file_is_reported_by_the_entry(tmp_path):
+    """文件里不止一个 zone、其中有读不出来的：由入口报错，不能悄悄退回别的路径。"""
     mixed = tmp_path / "unstructured.cgns"
     shutil.copyfile(support.mesh_path("x2"), mixed)
     _second_zone_data(mixed, np.array([[7], [6], [0]], dtype=np.int32), "Unstructured")
-    with pytest.raises(SetupError, match="the multi-block mesh failed validation") as info:
+    with pytest.raises(SetupError, match="the CGNS mesh failed validation") as info:
         multiblock.enter(_resolve(tmp_path, mesh=mixed))
     assert "blk-i1j0k0" in str(info.value) and "Unstructured" in str(info.value)
     unreadable = tmp_path / "text_size.cgns"
     shutil.copyfile(support.mesh_path("x2"), unreadable)
     _second_zone_data(unreadable, np.full((3, 3), b"x", dtype="S1"))
-    with pytest.raises(SetupError, match="the multi-block mesh failed validation") as info:
+    with pytest.raises(SetupError, match="the CGNS mesh failed validation") as info:
         multiblock.enter(_resolve(tmp_path, mesh=unreadable))
     assert "blk-i1j0k0" in str(info.value)
 
 
-def test_undecodable_size_in_a_single_zone_file_keeps_the_old_error(tmp_path):
+def test_an_explicit_zone_choice_skips_a_damaged_neighbour(tmp_path):
+    """没选中的 zone 坏了不挡路：只读选中的那一个。选中的 zone 还连着没纳入的邻块时，由
+    拓扑校验报出缺的供体（读取器那层“坏了的不挡路”见 test_step6_reader）。"""
+    mixed = tmp_path / "unstructured.cgns"
+    shutil.copyfile(support.mesh_path("x2"), mixed)
+    _second_zone_data(mixed, np.array([[7], [6], [0]], dtype=np.int32), "Unstructured")
+    with pytest.raises(SetupError, match="the CGNS mesh failed validation") as info:
+        multiblock.enter(_resolve(tmp_path, argv=("--cgns-zone", "blk-i0j0k0"), mesh=mixed))
+    message = str(info.value)
+    assert "Unstructured" not in message and "donor zone 'blk-i1j0k0' does not exist" in message
+
+
+def test_an_undecodable_size_in_a_single_zone_file_is_reported_by_the_entry(tmp_path):
+    """一个 zone 的尺寸读不出来：以前交回单块路径报 initialization failed，现在在入口按网格
+    校验报错，消息里带着 zone 名。"""
     bad = tmp_path / "text_size.cgns"
     shutil.copyfile(PLATE, bad)
     with h5py.File(bad, "r+") as f:
         node = next(obj for obj in f["Base"].values() if "ZoneType" in obj)
         del node[" data"]
         node.create_dataset(" data", data=np.full((3, 3), b"x", dtype="S1"))
-    args = _resolve(tmp_path, {"numerics.flux_scale": None}, mesh=bad)
-    assert multiblock.enter(args) is None                 # 交给原路径
-    with pytest.raises(SetupError, match="initialization failed: case=external_flow") as info:
-        main.run(args)
-    assert "invalid literal" in str(info.value)
+    with pytest.raises(SetupError, match="the CGNS mesh failed validation") as info:
+        multiblock.enter(_resolve(tmp_path, mesh=bad))
+    assert "blk-1" in str(info.value) and "cannot be read" in str(info.value)
 
 
-def test_empty_cgns_zone_keeps_the_single_block_path(tmp_path):
-    """显式给了 ``--cgns-zone ""`` 就是显式选了 zone，和没给不是一回事。"""
-    args = _resolve(tmp_path, {"numerics.flux_scale": None}, argv=("--cgns-zone", ""))
-    assert multiblock.enter(args) is None
-    with pytest.raises(SetupError, match="initialization failed") as info:
-        main.run(args)
-    assert "no unique zone ''" in str(info.value)
+def test_an_explicit_empty_zone_name_is_still_an_explicit_choice(tmp_path):
+    """显式给了 ``--cgns-zone ""`` 就是显式选了 zone，和没给不是一回事：入口报错，不悄悄算全部。"""
+    args = _resolve(tmp_path, argv=("--cgns-zone", ""), mesh=PLATE)
+    with pytest.raises(SetupError, match="the zone name '' is empty"):
+        multiblock.enter(args)
 
 
-def test_damaged_zone_type_node_is_reported_without_a_raw_exception(tmp_path):
-    """``ZoneType`` 的数据集被删：多 zone 文件按多块校验报错并点名 zone；单 zone
-    文件交回原路径，照旧先报尺寸的问题（与没有多块路径时相同）。"""
+def test_a_damaged_zone_type_node_is_reported_without_a_raw_exception(tmp_path):
+    """``ZoneType`` 的数据集被删：多 zone 文件和单 zone 文件一样，按网格校验报错并点名 zone
+    （读取器先读类型，报的是 Zone_t 读不了，原因带着 h5py 的话）。"""
     many = tmp_path / "no_zone_type.cgns"
     shutil.copyfile(support.mesh_path("x2"), many)
     with h5py.File(many, "r+") as f:
         del f["Base/blk-i1j0k0/ZoneType"][" data"]
-    with pytest.raises(SetupError, match="the multi-block mesh failed validation") as info:
+    with pytest.raises(SetupError, match="the CGNS mesh failed validation") as info:
         multiblock.enter(_resolve(tmp_path, mesh=many))
     assert "blk-i1j0k0" in str(info.value)
     one = tmp_path / "one_no_zone_type.cgns"
@@ -304,21 +337,17 @@ def test_damaged_zone_type_node_is_reported_without_a_raw_exception(tmp_path):
         del node["ZoneType"][" data"]
         del node[" data"]
         node.create_dataset(" data", data=np.array([[7], [6], [0]], dtype=np.int32))
-    args = _resolve(tmp_path, {"numerics.flux_scale": None}, mesh=one)
-    assert multiblock.enter(args) is None
-    with pytest.raises(SetupError, match="initialization failed: case=external_flow") as info:
-        main.run(args)
-    assert "the Zone_t data needs shape (3,3)" in str(info.value)
+    with pytest.raises(SetupError, match="the CGNS mesh failed validation") as info:
+        multiblock.enter(_resolve(tmp_path, mesh=one))
+    message = str(info.value)
+    assert "blk-1" in message and "the Zone_t cannot be read" in message
 
 
 def test_damaged_mesh_files_never_raise_raw_exceptions(tmp_path):
-    """文件残缺的方式很多（Astra 第 18、19 轮各找到几种）。读文件这一层的规则是：
-    入口探测只为选路径，探不出来就交回单块路径，由它照旧报错；多块路径上读取和校验
-    出的任何异常都算“多块网格没有通过校验”。多块路径不许漏出裸异常；单块路径经运行
-    入口跑时，建算例出的任何异常都包成初始化错误，原始异常的类型写在消息里。"""
-    # 单 zone：尺寸数据引用了不存在的外部文件。直接调 init.prepare 时报什么随 h5py 的版本
-    # 而变（有的抛 OSError，有的抛 KeyError），所以拿它的报错当基准：已经是 SetupError 的
-    # 原样往上走，其余的包起来
+    """文件残缺的方式很多（Astra 第 18、19 轮各找到几种）。读文件这一层的规则是：文件打不开、
+    没有 Base 或 Zone 报“读不了”；有 zone 读不出来的、读取和校验出的任何异常都算“CGNS
+    网格没有通过校验”，消息里带着 zone 名。不许漏出裸异常。"""
+    # 单 zone：尺寸数据引用了不存在的外部文件
     one = tmp_path / "external.cgns"
     shutil.copyfile(PLATE, one)
     with h5py.File(one, "r+") as f:
@@ -326,16 +355,9 @@ def test_damaged_mesh_files_never_raise_raw_exceptions(tmp_path):
         where = node[" data"].name
         del node[" data"]
         f[where] = h5py.ExternalLink(str(tmp_path / "missing.h5"), "/sizes")
-    args = _resolve(tmp_path, {"numerics.flux_scale": None}, mesh=one)
-    assert multiblock.enter(args) is None
-    with pytest.raises(Exception) as direct:
-        init.prepare(args)                       # 不经运行入口时的初始化
-    with pytest.raises(SetupError) as wrapped:
-        main.run(args)
-    if isinstance(direct.value, SetupError):
-        assert str(wrapped.value) == str(direct.value)
-    else:
-        assert type(direct.value).__name__ in str(wrapped.value)
+    with pytest.raises(SetupError,
+                       match="the CGNS mesh failed validation: blk-1: the Zone_t cannot be read"):
+        multiblock.enter(_resolve(tmp_path, mesh=one))
     # 多 zone：坐标写成了组；坐标是文字
     for damage in ("group", "text"):
         many = tmp_path / f"coords_{damage}.cgns"
@@ -347,7 +369,7 @@ def test_damaged_mesh_files_never_raise_raw_exceptions(tmp_path):
                 coords.create_group("CoordinateX")
             else:
                 coords.create_dataset("CoordinateX", data=np.full((7, 40, 50), b"abc", "S3"))
-        with pytest.raises(SetupError, match="the multi-block mesh failed validation") as info:
+        with pytest.raises(SetupError, match="the CGNS mesh failed validation") as info:
             multiblock.enter(_resolve(tmp_path, mesh=many))
         assert "blk-i1j0k0" in str(info.value), str(info.value)   # 报错里带着 zone 名
     # Base 下有悬空链接：探测数得出两个 zone，读取器点名报错。不跳过它——一个 zone
@@ -357,7 +379,7 @@ def test_damaged_mesh_files_never_raise_raw_exceptions(tmp_path):
     with h5py.File(linked, "r+") as f:
         f["Base/nowhere"] = h5py.SoftLink("/no/such/node")
     assert len(mesh_cgns.zone_metadata(linked)) == 2
-    with pytest.raises(SetupError, match="the multi-block mesh failed validation") as info:
+    with pytest.raises(SetupError, match="the CGNS mesh failed validation") as info:
         multiblock.enter(_resolve(tmp_path, mesh=linked))
     assert "'nowhere'" in str(info.value)
 

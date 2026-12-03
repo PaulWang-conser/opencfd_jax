@@ -21,8 +21,9 @@
   "numerics": {
     "scheme": "WENO7",
     "vis_order": "CD8",
-    "viscous": true
-  },
+    "viscous": true,
+    "flux_scale": [1521, 3861, 3861]
+},
   "time": {
     "dt": 0.005,
     "end_time": 10.0

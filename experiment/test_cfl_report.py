@@ -63,7 +63,8 @@ def _config(mesh, dt, out, **changes):
            "mesh": {"format": "cgns", "file": str(mesh)},
            "boundary": {"aoa": 0.0, "aoss": 0.0, "wall_temperature": 1.0},
            "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
-           "numerics": {"scheme": "WENO7", "viscous": False, "vis_order": "CD8"},
+           "numerics": {"scheme": "WENO7", "viscous": False, "vis_order": "CD8",
+                        "flux_scale": list(support.scale_of(mesh))},
            "time": {"dt": dt, "end_time": dt},
            "output": {"dir": str(out), "kstep_show": 1, "kstep_save": 1}}
     for dotted, value in changes.items():
@@ -125,7 +126,7 @@ def test_a_restart_reports_the_cfl_of_the_checkpoint_state(tmp_path, capsys):
     main.run(args)                                      # 先看不续算时报告的数
     assert _reported(capsys.readouterr().out) == pytest.approx(
         (dt * (1 + C) / dx, dt * C / dy, dt * C / dz, dt * (1 + C) / dx), rel=1e-5)
-    state = init.prepare(args)
+    state = support.single_state(args)
     grid, params = state.desc.grid, state.case["params"]
     start = np.zeros(grid.shape)
     start[grid.inner()] = np.asarray(cons_from_state(

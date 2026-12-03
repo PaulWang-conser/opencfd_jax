@@ -267,8 +267,9 @@ def test_output_filename_uses_eight_digit_istep():
 def test_cgns_json_paths_are_relative_to_config(tmp_path):
     (tmp_path / "mesh.cgns").write_bytes(b"")
     cfg = write_json(tmp_path, {
-        "case": {"name": "poiseuille"},
+        "case": {"name": "external_flow"},
         "mesh": {"file": "mesh.cgns"},
+        "boundary": {"wall_temperature": 1.0},
     })
     parsed = runtime_config.load_config(cfg)
     assert Path(parsed.values["mesh"]) == tmp_path / "mesh.cgns"
@@ -302,7 +303,7 @@ def test_channel_case_is_gone():
 
 def test_missing_cgns_file_fails():
     proc = subprocess.run(
-        [sys.executable, "-m", "opencfd_jax.src.main", "--case", "poiseuille",
+        [sys.executable, "-m", "opencfd_jax.src.main", "--case", "external_flow",
          "--mesh", "Z:/definitely-missing.cgns", "--dt", "1e-3",
          "--end-time", "1e-3"],
         cwd=str(PROJECT), capture_output=True, text=True)

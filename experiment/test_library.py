@@ -14,12 +14,12 @@ jisen 2026-11-27 定的：在自己的 Python 里 ``import oj``，读 ``input.js
   4. 边界函数：在入口外面的鬼胞里改密度，入口那一列 i=0 不变（入口面每个子步都按剖面重写），
      i=1 变得最多，第 6 列起降到次正规；什么也不改的函数和不传逐位相同。壁面外面的鬼胞不进内区
      的计算（壁面开着单侧差分带），改了逐位不变。
-  5. 多块网格在 ``load`` 里、装配以前就拒绝；文件里不止一个 zone 而只算其中一个时，和命令行的
-     ``--cgns-zone`` 一样走单块路径。单 zone 上给了多块专属的参数（``flux_scale``）也拒。
+  5. CGNS 网格（一个 zone 或多个）在 ``load`` 里过同一套放行校验和拓扑校验；文件里不止一个 zone
+     而只算其中一个时，和命令行的 ``--cgns-zone`` 一样按一块的网格走，同样要给 ``flux_scale``。
   6. 源项（sol 第 6 轮咨询；jisen 2026-11-30 定先只做单块）：``source(q, info)`` 返回五个守恒变量的
      增量，加在无粘、黏性、算例自带源项之后。全零的源项和不传逐位相同；同一个 case 各次调用各取
      各的源项。六面周期的盒子里静止流体加体力，带做功和不带做功两条轨迹对解析解；五个常数源按
-     Q(τ)=Q0+τS 走。多块网格给了 source 报 ``SetupError``，只选一个 zone 走单块路径时能传。源项
+     Q(τ)=Q0+τS 走。多块网格给了 source 报 ``SetupError``，只选一个 zone 时能传。源项
      读得到边界函数刚写的值。坏形状、不是函数、按位置传，各有各的错；FP32 算例里结果是 FP32，
      调用者的精度还得回来。
      逐站续算：同源续算和连续算一致，换一个力以后对解析解。
@@ -44,7 +44,9 @@ for path in (REPO, REPO / "experiment"):
 import oj  # noqa: E402
 import step6_support as support  # noqa: E402
 from opencfd_jax.src import io, library, main, mesh_cgns, runner, runtime_config  # noqa: E402
+from opencfd_jax.src.cases import physical_params  # noqa: E402
 from opencfd_jax.src.errors import RuntimeExecutionError, SetupError  # noqa: E402
+from opencfd_jax.src.fields import Grid  # noqa: E402
 
 SOURCE = support.SOURCE                       # 100×40×40，i- 入口、i+ 出口、j- 壁面、j+ 远场、k 周期
 CONST = support.CONST_PROFILE
@@ -63,7 +65,8 @@ def _config(out, **changes):
            "boundary": {"aoa": 0.0, "aoss": 0.0, "wall_temperature": 1.0,
                         "inflow_profile": str(CONST)},
            "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
-           "numerics": {"scheme": "WENO7", "viscous": False, "vis_order": "CD8"},
+           "numerics": {"scheme": "WENO7", "viscous": False, "vis_order": "CD8",
+                        "flux_scale": list(support.FLUX_SCALE)},     # 100×40×40 的网格都要给（Step 3.5）
            "time": {"dt": DT, "end_time": DT},
            "output": {"dir": str(out), "kstep_show": 1, "kstep_save": 1}}
     for dotted, value in changes.items():
@@ -389,21 +392,25 @@ def test_an_advance_error_gives_the_current_precision_back(tmp_path, monkeypatch
 
 
 def test_a_failing_case_gives_the_precision_back(tmp_path):
-    """第 4 轮必须改 1：FP32 算例在 load 或 run 里抛错，调用者不留在 float32。"""
+    """第 4 轮必须改 1：FP32 算例在 run 里抛错，调用者不留在 float32。CGNS 网格的脚本在 run 时才查
+    （V1.0 计划 Step 3.5 起 load 只读网格、做校验，不装配），所以缺脚本这个错也从 load 挪到了 run。"""
     config.enable_x64()                              # 前置：调用者以 FP64 进入
     cfg = _config(tmp_path / "bad")
     cfg["precision"], cfg["specificboundary"] = "fp32", "absent.py"
+    bad = oj.load(_write(tmp_path, cfg, "bad"))      # load 时不查脚本
+    assert config.precision_name() == "float64"
     with pytest.raises(SetupError, match="script does not exist"):
-        oj.load(_write(tmp_path, cfg, "bad"))
+        oj.run(bad)
     assert config.precision_name() == "float64"
     with pytest.raises(RuntimeExecutionError):
         oj.run(_fp32(tmp_path, "out"), boundary=lambda q, info: q[0, 0, 0, 0, 0, 0])
     assert config.precision_name() == "float64"
 
 
-def test_flux_scale_is_rejected_on_a_single_block(tmp_path):
-    """单 zone 配置带 flux_scale：库和命令行一样报配置错误（此前库放过了它）。"""
-    cfg = _config(tmp_path / "out", **{"numerics.flux_scale": list(support.FLUX_SCALE)})
+def test_a_single_zone_mesh_needs_the_reference_scale(tmp_path):
+    """单 zone 的网格也要给 flux_scale（V1.0 计划 Step 3.5 起不再替它自动算）：库和命令行一样
+    报配置错误。"""
+    cfg = _config(tmp_path / "out", **{"numerics.flux_scale": None})
     with pytest.raises(runtime_config.ConfigError, match="flux_scale"):
         oj.load(_write(tmp_path, cfg, "single"))
 
@@ -431,7 +438,7 @@ def _multiblock_config(out, **changes):
 
 def test_two_lonely_zones_run_as_two_blocks_and_one_zone_runs_alone(tmp_path):
     """互不相连的两个 zone 也是一份多块网格（每块算自己的边条）：库按 zone 交出两块；
-    显式选一个 zone 的和命令行的 --cgns-zone 一样走单块路径（不给多块专属的参数）。"""
+    显式选一个 zone 的只读那一个，按一块的网格走（同样要给参考尺度）。"""
     mesh = _two_lonely_zones(tmp_path)
     cfg = _config(tmp_path / "out", **{"mesh.file": str(mesh),
                                        "numerics.flux_scale": list(support.FLUX_SCALE),
@@ -448,7 +455,7 @@ def test_two_lonely_zones_run_as_two_blocks_and_one_zone_runs_alone(tmp_path):
 
 def test_multiblock_needs_the_reference_scale(tmp_path):
     """多块不给 flux_scale：load 报配置错误，和命令行一样带出处。"""
-    cfg = _config(tmp_path / "out", **{"mesh.file": str(X2)})
+    cfg = _config(tmp_path / "out", **{"mesh.file": str(X2), "numerics.flux_scale": None})
     with pytest.raises(runtime_config.ConfigError, match="flux_scale"):
         oj.load(_write(tmp_path, cfg, "noscale"))
 
@@ -838,20 +845,24 @@ def _box_config(tmp_path, name, **changes):
     """周期盒子的 external_flow 配置：无粘，dt=1e-3，缺省走 10 步、每 10 步存盘。"""
     return _config(tmp_path / name, **{
         "mesh.file": str(_periodic_box(tmp_path)), "boundary.inflow_profile": None,
+        "numerics.flux_scale": [36, 42, 42],                  # 8×7×7 的盒子：其余两轴 (N-1) 的乘积
         "time.dt": 1e-3, "time.end_time": 1e-2, "output.kstep_save": 10,
         "output.kstep_show": 10, **changes})
 
 
 def _still_fluid(tmp_path, cfg, name, rho=1.0, temp=1.0):
     """把 ``cfg`` 的起点换成静止流体 (ρ0, 0, 0, 0, T0)：写成一张第 0 步的检查点，``cfg`` 从它起算。"""
-    state = oj.load(cfg).state
-    grid, params = state.desc.grid, state.case["params"]
+    case = oj.load(cfg)
+    [zone] = case.setup.topology.zones
+    grid, params = Grid(*zone.vertex_size), physical_params(case.args)
     field = np.zeros((5, grid.nk, grid.nj, grid.ni))
     field[0], field[4] = rho, temp
     path = tmp_path / f"{name}-initial.npz"
-    io.save_checkpoint(path, {"b0": field}, meta=io.checkpoint_meta(
-        state.args, params, 0.0, 0, state.args.dt, viscous=False,
-        mesh=main._mesh_meta(state.args, grid), ni=grid.ni))
+    io.save_checkpoint(                      # 现在的写法：一块的清单，_meta 里只有格式和文件
+        path, {"b0": field},
+        meta=io.checkpoint_meta(case.args, params, 0.0, 0, case.args.dt, viscous=False,
+                                mesh={"format": "cgns", "file": case.args.mesh}),
+        blocks={"blocks": [{"name": zone.name, "size": [grid.ni, grid.nj, grid.nk]}]})
     cfg["time"]["restart"] = str(path)
     return cfg
 
@@ -886,7 +897,7 @@ def test_a_body_force_in_a_periodic_box_matches_the_analytic_solution(tmp_path):
     for work in (True, False):
         cfg = _still_fluid(tmp_path, _box_config(tmp_path, f"work{work}"), f"work{work}")
         case = oj.load(cfg)
-        cv = case.state.case["params"].Cv
+        cv = physical_params(case.args).Cv
         trace = list(oj.steps(case, source=_body_force(g, work)))
         assert [step for step, _, _ in trace] == list(range(1, 11))
         for step, tau, field in trace:
@@ -911,7 +922,7 @@ def test_five_constant_sources_add_up_linearly(tmp_path):
     只激发流向动量和总能量，这条把质量和另外两个动量分量也覆盖到。"""
     rates = np.array([0.1, 0.2, 0.3, 0.05, 0.5])
     case = oj.load(_still_fluid(tmp_path, _box_config(tmp_path, "five"), "five"))
-    cv = case.state.case["params"].Cv
+    cv = physical_params(case.args).Cv
     step, tau, field = list(oj.steps(case, source=_constant_source(rates)))[-1]
     f = np.asarray(_one(field))
     q = np.stack([f[0], f[0] * f[1], f[0] * f[2], f[0] * f[3], _energy(cv)(f)])
@@ -922,11 +933,11 @@ def test_five_constant_sources_add_up_linearly(tmp_path):
 
 def test_a_source_is_refused_on_a_multiblock_mesh_but_taken_on_one_zone(tmp_path):
     """(e)：多块网格传 source：run 立刻报，steps 第一次取步报，都是 SetupError；
-    同一个文件只选一个 zone 走单块路径时能传。"""
+    同一个文件只选一个 zone 时能传。"""
     case = _load(tmp_path, _multiblock_config(tmp_path / "out"), "case")
-    with pytest.raises(SetupError, match="source.*single-block"):
+    with pytest.raises(SetupError, match="source= is only supported on a mesh with one block"):
         oj.run(case, source=ZERO)
-    with pytest.raises(SetupError, match="source.*single-block"):
+    with pytest.raises(SetupError, match="source= is only supported on a mesh with one block"):
         next(oj.steps(case, source=ZERO))
     solo = _config(tmp_path / "solo", **{"mesh.file": str(_two_lonely_zones(tmp_path)),
                                          "boundary.inflow_profile": None})
@@ -943,7 +954,7 @@ def test_a_source_reads_what_the_boundary_function_wrote(tmp_path):
     那里是清零的鬼胞，源项为零，和不传逐位相同。"""
     two = {"time.end_time": 2 * DT}
     case = _load(tmp_path, _config(tmp_path / "out", **two), "case")
-    cv, c, tau = case.state.case["params"].Cv, 0.5, 2 * DT
+    cv, c, tau = physical_params(case.args).Cv, 0.5, 2 * DT
 
     def reads(q, info):
         value = q[(0, *info.ghosts("j-"))][0, 0, 0]
@@ -1010,7 +1021,7 @@ def test_the_adapter_casts_the_increment_to_the_dtype_of_q(tmp_path):
     FP64 的 NumPy 数组，出来的增量是 FP32，不会把 FP32 算例的右端项提升成 FP64。"""
     case = _load(tmp_path, _config(tmp_path / "out"), "case")
     constant = lambda q, info: np.full(q.shape, 1.0)            # noqa: E731
-    adapted = runner._single_state(case, None, constant).case["source"]
+    adapted = runner._source_adapter(constant, case.info)
     out = adapted(jnp.zeros((5, 48, 48, 108), jnp.float32))
     assert np.asarray(out).dtype == np.float32 and np.all(np.asarray(out) == 1.0)
     assert np.asarray(adapted(jnp.zeros((5, 48, 48, 108)))).dtype == np.float64
@@ -1029,7 +1040,7 @@ def test_a_restart_picks_up_the_same_or_a_new_source(tmp_path):
     saved = list(oj.steps(half, source=_body_force(g1)))[-1]
     checkpoint = tmp_path / "half" / io.checkpoint_name("periodic", 3)
     assert checkpoint.exists()
-    cv = half.state.case["params"].Cv
+    cv = physical_params(half.args).Cv
 
     def continued(force):
         cfg = _box_config(tmp_path, f"cont{force}", **{"time.end_time": 6e-3, "output.kstep_save": 3})

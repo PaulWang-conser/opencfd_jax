@@ -39,7 +39,9 @@ config.enable_x64()
 
 import jax.numpy as jnp  # noqa: E402
 
-from opencfd_jax.src import boundary, init, main, mesh_cgns, runner, runtime_config, schemes, solver  # noqa: E402
+from opencfd_jax.src import boundary, main, mesh_cgns, runner, runtime_config, schemes, solver  # noqa: E402
+
+import step6_support as support  # noqa: E402
 from opencfd_jax.src.fields import LAP, Grid  # noqa: E402
 from opencfd_jax.src.mesh_data import FaceBoundary  # noqa: E402
 
@@ -244,7 +246,7 @@ def test_plate_with_nonreflecting_outlet_runs_one_step(tmp_path):
     finally:
         tmp_json.unlink(missing_ok=True)
     args = runtime_config.resolve_args({}, loaded, main.build_parser().parse_args([]))
-    state = init.prepare(args)
+    state = support.single_state(args)
     outlet = state.execution.faces[1]
     assert outlet.kind == NR and outlet.side == "i+"
     assert state.execution.band == (0, 0, 1, 0, 0, 0)

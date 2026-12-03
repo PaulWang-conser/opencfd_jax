@@ -6,7 +6,7 @@ jisen 2026-11-27 定的：在自己的 Python 里 ``import oj``，读 ``input.js
 ``boundary(q, info)``，时间以后加在 ``info.t`` 上，不用改用户写过的函数）；多块按块调用，
 ``run``/``steps`` 交出 ``{"iblk0": 流场, "iblk1": 流场, …}``，按块的顺序，单块、多块一样。
 2026-11-30 起单块还可以传源项函数 ``source(q, info)``，
-五个守恒变量的增量逐点加进右端项；多块暂不收（jisen 定，先只做单块）。精度按算例设、用完
+五个守恒变量的增量逐点加进右端项；只有一块的 CGNS 网格能传（多块不收，jisen 定）。精度按算例设、用完
 就还：交出结果的间隙和抛错时，调用者的全局精度不变。
 
 命令行和库共用同一段准备与推进（``runner.prepare``、``runner.start``、``runner.advance``）：打印、
@@ -50,9 +50,10 @@ def load(config, zone=None):
     ``config`` 是 ``input.json`` 的路径，或者一个结构和它相同的字典——配置直接写在脚本里，
     不用另存文件。字典里的相对路径按当前目录解析（文件按文件所在的目录）。
 
-    多 zone 的文件走多块路径：``runner.select_mesh`` 的放行校验和拓扑校验与命令行同一套，
-    ``case.setup`` 里带着拓扑。只算其中一个 zone 时给 ``zone``，和命令行的 ``--cgns-zone`` 一样
-    走单块路径。配置有错时抛 ``ConfigError`` 或 ``SetupError``，消息和命令行的一样，带出处。
+    CGNS 网格（一个 zone 或多个）都走同一个入口（:func:`runner.select_mesh`）：放行校验和拓扑
+    校验与命令行同一套，都只认 ``external_flow``，都要给参考尺度（``numerics.flux_scale``）和 JSON
+    里的壁温；``case.setup`` 里带着拓扑。只算其中一个 zone 时给 ``zone``：只读名字对得上的那一个，
+    按一块的网格走。配置有错时抛 ``ConfigError`` 或 ``SetupError``，消息和命令行的一样，带出处。
     """
     if isinstance(config, (str, os.PathLike)):       # 路径对象原样交给它：它按 __fspath__ 解析
         parsed = runtime_config.load_config(config)
@@ -87,7 +88,7 @@ def run(case, boundary=None, *, source=None):
     ρ、u、v、w、T 的数组，形状 ``(5, nk, nj, ni)``，只有内区，是 NumPy 数组。检查点照
     ``input.json`` 的设置写。一步都没走（起点已经在终点）时返回起点的流场。
 
-    ``source`` 见 :func:`steps`，只收单块。
+    ``source`` 见 :func:`steps`，只收只有一块的网格。
     """
     with _precision_for(case.args):
         started = runner.start(case, boundary=boundary, source=source)
@@ -103,8 +104,8 @@ def steps(case, boundary=None, *, source=None):
     流场同 :func:`run`：``{"iblk0": 流场, "iblk1": 流场, …}``，按块的顺序。交出去以前就换成了
     原始变量，所以留住它不受下一步的影响。
 
-    ``source`` 是自己写的源项函数 ``source(q, info)``，单块专用（多块网格给了就抛
-    ``SetupError``）。每个 RK 阶段在常规边界处理和无粘、黏性项算完以后调用一次；``q`` 是那时的
+    ``source`` 是自己写的源项函数 ``source(q, info)``，只有一块的网格能用（内置网格没有坐标，
+    不收；多块的 CGNS 网格给了就抛 ``SetupError``）。每个 RK 阶段在常规边界处理和无粘、黏性项算完以后调用一次；``q`` 是那时的
     守恒量（带鬼胞，形状 ``(5, nk+8, nj+8, ni+8)``，边界函数刚写的值读得到），``info`` 和边界
     函数拿到的相同。返回同样形状的数组，依次是 ρ、ρu、ρv、ρw、ρE 每单位无量纲时间的增量：
     逐点加在已经做完度量换算的右端项上，时间步长由 RK 自己乘；有量纲的数据先在脚本里换成

@@ -56,7 +56,7 @@ export XLA_PYTHON_CLIENT_PREALLOCATE=false
 ~/venv-jax/bin/python run_jet.py --form pressure        # 单块，读 input_pressure.json，写到 output_pressure/
 ~/venv-jax/bin/python run_jet.py --form sine            # 单块，读 input_sine.json，写到 output_sine/
 
-# 多块：先把参考网格沿 x 切成两块，再用 *_x2.json 跑（配置里多了参考尺度 flux_scale）
+# 多块：先把参考网格沿 x 切成两块，再用 *_x2.json 跑（参考尺度 flux_scale 按等价整块算，和单块配置里的相同）
 cd ../..
 ~/venv-jax/bin/python Grid/split_cgns.py --preset x2 --out-dir examples/WallJet/mesh
 cd examples/WallJet

@@ -37,8 +37,7 @@ OLD, NEW = "plate", "external_flow"
 
 def _config(mesh, case=NEW, viscous=False, order="CD8", flux_scale=None, out="out"):
     numerics = {"scheme": "WENO7", "viscous": viscous, "vis_order": order}
-    if flux_scale is not None:
-        numerics["flux_scale"] = list(flux_scale)
+    numerics["flux_scale"] = list(flux_scale if flux_scale is not None else support.scale_of(mesh))
     return {"case": {"name": case}, "mesh": {"format": "cgns", "file": str(mesh)},
             "boundary": {"wall_temperature": 1.0,
                          "inflow_profile": str(REPO / "Grid" / "testcgnstest-inlet-const.dat")},

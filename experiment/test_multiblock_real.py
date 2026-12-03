@@ -64,7 +64,8 @@ def _args(tmp_path, mesh, name, **changes):
            "mesh": {"format": "cgns", "file": str(mesh)},
            "boundary": {"aoa": 0.0, "aoss": 0.0, "wall_temperature": 1.0},
            "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
-           "numerics": {"scheme": "WENO7", "viscous": False, "vis_order": "CD8"},
+           "numerics": {"scheme": "WENO7", "viscous": False, "vis_order": "CD8",
+                        "flux_scale": list(SCALE)},        # Step 3.5 起单 zone 也要给；多块的是同一组数
            "time": {"dt": DT, "end_time": DT},
            "output": {"dir": str(tmp_path / name), "kstep_show": 1, "kstep_save": 1}}
     for dotted, value in changes.items():
@@ -125,7 +126,7 @@ def _start(tmp_path, single, multi, sidecar, viscous):
 
     整块的那份带它自己的 zone 和 ``b0``；多块的那份带按文件顺序的块清单和各块的数组。
     """
-    state = init.prepare(single)
+    state = support.single_state(single)
     grid, params = state.desc.grid, state.case["params"]
     assert (grid.ni, grid.nj, grid.nk) == SIZE
     extent = tuple(float(np.asarray(value).max()) for value in state.desc.coords.values())
