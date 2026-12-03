@@ -50,7 +50,7 @@ GROUPS = {
                               "step7_config step7_exchange step7_linear step7_step step7_acceptance "
                               "step8_format step8_restart outlet_ghost multiblock_schemes"),
     "single": _experiment("step1_mesh step2_boundary band_faces external_flow metrics_goldstandard "
-                          "nonreflecting_outlet step4_cgns_run step4n_farfield step4p_halo_contract "
+                          "nonreflecting_outlet step4n_farfield step4p_halo_contract "
                           "step49_plate step6_baseline step7_baseline "
                           "step7_split tails_e single_block_regression "
                           # 格式和物理的单元测试：格式的精度阶、Sod 和 TG 的解析解、守恒、粘性的收敛阶、

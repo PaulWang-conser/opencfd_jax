@@ -165,7 +165,7 @@ python -m pytest experiment/test_step2_boundary.py -q
 `test_step3_config.py` 覆盖：
 
 - 默认值 / JSON / 显式命令行的合并优先级，显式判定不靠与默认值比较；
-- 未知字段、算例不适用字段（如 Sod 的 `p_grad`）、CGNS 缺 `mesh.file` / 非 `poiseuille` 报错；
+- 未知字段、算例不适用字段（如 Sod 的 `p_grad`）、CGNS 缺 `mesh.file`、CGNS 上只放行 `external_flow` 报错；
 - `--no-*` 显式关闭、`time.cfl` / `--adaptive-dt` / `--cfl` 已拒绝、`--fp32/--fp64`；
 - 输出前缀取网格文件名，以及在临时目录里 CLI 与 JSON 两条路径的 NPZ 逐位一致；
 - 输出文件名为 `<前缀>-istep-00000001.npz` 形式，步号至少八位；`_meta.N` 记录实际 `grid.ni`，
@@ -229,7 +229,7 @@ python -m opencfd_jax.src.main --case sod --ni 16 --nj 4 --nk 4 --scheme UP7 `
 
 ## 第 4 步验收：单块 CGNS/HDF5 结构网格
 
-`test_step4_cgns_reader.py`、`test_step4_cgns_adapter.py`、`test_step4_cgns_run.py` 覆盖：
+`test_step4_cgns_reader.py`、`test_step4_cgns_adapter.py` 覆盖：
 
 - fixture `Grid/fixtures/poiseuille_box.cgns` 的 `VertexSize=(16,16,8)`、`CellSize=(15,15,7)`、
   `Vertex` 坐标形状 `(nk,nj,ni)` 和四组同块 identity 1to1；
@@ -239,8 +239,6 @@ python -m opencfd_jax.src.main --case sod --ni 16 --nj 4 --nk 4 --scheme UP7 `
   `multi_hdf5.cgns` 的 Zone 1 在严格模式下首先被 `Ilo_Seg 1 / BCSymmetryPlane` 拒绝；
 - `to_block_mesh()` 的 `(i,j,k)` 顺序、`(periodic,wall,periodic)`、六侧 `halo`；
   `build_cgns_block()` 的 `Ajac` 形状与均匀间距解析值；
-- `poiseuille` 用 CGNS 和内置网格各跑一步，五个守恒分量在 `rtol=1e-12, atol=1e-14` 内一致。
-
 `test_step4n_farfield.py` 另覆盖通用 `FARFIELD` 的边界内点/鬼层写入、`Ev` 零梯度、
 `build_execution` 的来流状态校验，以及 CGNS `BCFarfield` 到通用远场的适配。
 
@@ -248,15 +246,14 @@ python -m opencfd_jax.src.main --case sod --ni 16 --nj 4 --nk 4 --scheme UP7 `
 cd D:\Desktop\ocfd2jax
 python -m pytest opencfd_jax/experiment/test_step4_cgns_reader.py `
   opencfd_jax/experiment/test_step4_cgns_adapter.py `
-  opencfd_jax/experiment/test_step4_cgns_run.py `
   opencfd_jax/experiment/test_step4n_farfield.py -q
 ```
 
 验收结果（2026-11-18，本机）：Step 4 + 4.n 四个文件 22 passed；`experiment/` 全量
-110 passed。CGNS 一步与内置一步的逐分量最大绝对差在 `2.27e-13` 以内；两边 `_meta`
-同为 `N=16`、`dt=0.001`、`step=1`。
+110 passed。2026-12-03 删了 `test_step4_cgns_run.py`：CGNS 上的 `poiseuille` 不再做
+（jisen 定），`poiseuille` 只剩内置网格。
 
-当前未覆盖：非均匀 CGNS 的 `poiseuille` 解析初值、`BCInflow*`/粘性壁面的执行、
+当前未覆盖：`BCInflow*`/粘性壁面的执行、
 CGNS `BCFarfield` 的 `BCDataSet` 来流参数、多块连接与翻转/轴交换、二维 zone、
 `Rind`/`PointList`、以及仓库级 `tests/` 全量套件。
 已知回归差异：`plate_1step` 的旧基准仍按“特殊回调后清零非周期鬼层”生成，新

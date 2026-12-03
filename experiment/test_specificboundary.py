@@ -263,18 +263,21 @@ def test_rejects_non_py_and_directory_escape(tmp_path, monkeypatch):
             init.prepare(_base_args(specificboundary=bad.strip() if bad != "sub/dir.py" else bad))
 
 
-def test_cgns_rejects_hand_written_dif_bound():
-    """CGNS 边条驱动（4.9.13 口径）：--plate-dif-bound 手填六元组必须显式拒绝。"""
-    from pathlib import Path as _P
-    FIXTURE = _P(__file__).resolve().parents[1] / "Grid" / "fixtures" / "poiseuille_box.cgns"
-    for case in ("poiseuille", "external_flow"):
-        kw = dict(case=case, ni=16, nj=16, nk=8, Re=1000.0, Ama=0.1,
-                  p_grad=0.0, scheme="UP7", viscous=True, vis_order="CD8",
-                  ref_t=288.15, pr=0.7, plate_dif_bound="0 0 0 0 1 0",
-                  mesh_format="cgns", mesh=str(FIXTURE),
-                  boundary_wall_temperature=None)
-        with pytest.raises(ValueError, match="manual input is not"):
-            build_case(_base_args(**kw))
+FIXTURE = Path(__file__).resolve().parents[1] / "Grid" / "fixtures" / "poiseuille_box.cgns"
+
+
+@pytest.mark.parametrize("case, words", [
+    ("external_flow", "manual input is not"),      # CGNS 边条驱动（4.9.13 口径）：手填的六元组拒绝
+    ("poiseuille", "poiseuille uses the built-in mesh"),   # 2026-12-03 起 poiseuille 不配 CGNS 网格
+])
+def test_cgns_rejects_a_hand_written_dif_bound(case, words):
+    kw = dict(case=case, ni=16, nj=16, nk=8, Re=1000.0, Ama=0.1,
+              p_grad=0.0, scheme="UP7", viscous=True, vis_order="CD8",
+              ref_t=288.15, pr=0.7, plate_dif_bound="0 0 0 0 1 0",
+              mesh_format="cgns", mesh=str(FIXTURE),
+              boundary_wall_temperature=None)
+    with pytest.raises(ValueError, match=words):
+        build_case(_base_args(**kw))
 
 
 # ---- 走库：端到端 ----

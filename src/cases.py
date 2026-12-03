@@ -335,44 +335,10 @@ def _build_tg(args, params, nk):
 
 
 def _build_poiseuille(args, params, nk):
-    mesh_format = getattr(args, "mesh_format", "builtin")
-    if mesh_format == "cgns":
-        from . import mesh_cgns
-        if not getattr(args, "mesh", None):
-            raise ValueError("mesh_format=cgns needs --mesh / mesh.file")
-        zone = mesh_cgns.read_cgns_zone(
-            args.mesh, zone=getattr(args, "cgns_zone", None), validate=True)
-        explicit = getattr(args, "config_sources", {})
-        for name, got in (("ni", zone.ni), ("nj", zone.nj), ("nk", zone.nk)):
-            value = getattr(args, name, None)
-            if explicit.get(name) == "cli" and int(value) != got:
-                raise ValueError(
-                    f"explicit --{name}={value} does not match the CGNS VertexSize value {got}")
-        # CGNS 路径边条驱动（4.9.13 口径）：DIF_BOUND 由程序按 kind 派生，
-        # 不接受手填六元组——显式拒绝而非静默忽略（2026-11-23 Astra 复审）。
-        if getattr(args, "plate_dif_bound", None) is not None:
-            raise ValueError(
-                "--plate-dif-bound is only for the built-in plate; the boundary bands of a CGNS "
-                "mesh "
-                "are derived from the BC patch kind (WALL/FARFIELD band on), manual input is not "
-                "supported")
-        block = mesh_cgns.build_cgns_block(zone, axes=(0, 1))
-        grid = block.grid
-        G = args.p_grad
-        cons, dy = make_initial_poiseuille(grid, params, G, params.gamma)
-        has_farfield = any(f.kind == FARFIELD for f in block.faces)
-        farfield = _default_farfield(params) if has_farfield else None
-        fw = getattr(args, "forcing_work", True)
-        if isinstance(fw, str):
-            fw = fw.strip().lower() not in ("off", "0", "false", "no")
-        return CaseSpec(grid=grid, cons0=cons, bcs=block.bcs,
-                    dxs=block.dxs, axes=(0, 1), params=params,
-                    needs_viscous=True, faces=block.faces,
-                    forcing=("x", G), forcing_work=bool(fw),
-                    metrics=block.metrics, coords=block.coords,
-                    dif_bound=block.dif_bound,
-                    dif_axis_map=block.dif_axis_map,
-                    farfield=farfield, zone=zone.name)
+    # 只剩内置网格（jisen 2026-12-03 定：CGNS 上不再做 poiseuille）；CGNS 网格走 external_flow
+    if getattr(args, "mesh_format", "builtin") == "cgns":
+        raise ValueError("case poiseuille uses the built-in mesh; to run with a CGNS mesh use case "
+                         "external_flow")
     ni = int(_dimension(args, "ni", 256))
     nj = int(_dimension(args, "nj", 64))
     grid = Grid(ni=ni, nj=nj, nk=nk)
@@ -566,8 +532,9 @@ CASE_BUILDERS = {"sod": _build_sod, "tg": _build_tg,
                  "external_flow": _build_external_flow}
 PUBLIC_CASE_NAMES = tuple(CASE_BUILDERS)
 # 支持 CGNS 网格的算例（runtime_config 的两处白名单引用）。``plate`` 是内置网格的平板，
-# 不在其中：2026-11-27 起 CGNS 这条路叫 ``external_flow``
-CGNS_CASES = ("poiseuille", "external_flow")
+# 不在其中：2026-11-27 起 CGNS 这条路叫 ``external_flow``。``poiseuille`` 的 CGNS 分支
+# 2026-12-03 删了（jisen 定），只剩内置网格
+CGNS_CASES = ("external_flow",)
 
 
 def build_case(args):

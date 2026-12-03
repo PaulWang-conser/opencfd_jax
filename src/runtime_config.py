@@ -89,7 +89,7 @@ _SCHEMA = {
 # 读 boundary.inflow_profile；命令行两边都是 --inflow-profile。判断适用范围时按给出值的
 # 那个键算，见 _scope_ok。
 _CASE_SCOPE = {
-    "mesh.file": {"poiseuille", "external_flow"},
+    "mesh.file": {"external_flow"},
     "boundary.wall_temperature": {"external_flow"},
     "boundary.aoa": {"external_flow"},
     "boundary.aoss": {"external_flow"},
@@ -294,6 +294,9 @@ def _cgns_only(case: str) -> str:
     if case == "plate":
         return ("case plate uses the built-in mesh; to run with a CGNS mesh use case external_flow"
                 " (this CGNS path was called plate before 2026-11-27)")
+    if case == "poiseuille":
+        return ("case poiseuille uses the built-in mesh (its CGNS variant was removed on 2026-12-03); "
+                "to run with a CGNS mesh use case external_flow")
     return (f"{case} does not support CGNS meshes; mesh.format=\"cgns\" only applies to "
             f"{'/'.join(CGNS_CASES)}")
 

@@ -104,14 +104,17 @@ def test_explicit_detection_does_not_compare_values(tmp_path):
 
 
 def test_partial_json_uses_cli_case(tmp_path):
-    """JSON 省略 case.name 时，按显式 --case 判断字段适用范围。"""
+    """JSON 省略 case.name 时，按显式 --case 判断字段适用范围；poiseuille 不再配 CGNS 网格。"""
     cfg = write_json(tmp_path, {
         "mesh": {"file": str(PROJECT / "opencfd_jax/Grid/fixtures/poiseuille_box.cgns")},
+        "boundary": {"wall_temperature": 1.0},
     })
-    args = parse(["--config", cfg, "--case", "poiseuille"])
-    assert args.case == "poiseuille"
+    args = parse(["--config", cfg, "--case", "external_flow"])
+    assert args.case == "external_flow"
     assert args.mesh_format == "cgns"
     assert args.mesh.endswith("poiseuille_box.cgns")
+    with pytest.raises(runtime_config.ConfigError, match="poiseuille uses the built-in mesh"):
+        parse(["--config", cfg, "--case", "poiseuille"])
 
 
 def test_output_dir_relative_to_json(tmp_path):
@@ -167,13 +170,14 @@ def test_cgns_mesh_requires_file(tmp_path):
         runtime_config.load_config(cfg)
 
 
-def test_cgns_mesh_rejects_non_poiseuille(tmp_path):
+@pytest.mark.parametrize("case", ["sod", "poiseuille"])
+def test_cgns_mesh_only_runs_external_flow(tmp_path, case):
     (tmp_path / "mesh.cgns").write_bytes(b"")
     cfg = write_json(tmp_path, {
-        "case": {"name": "sod"},
+        "case": {"name": case},
         "mesh": {"format": "cgns", "file": "mesh.cgns"},
     })
-    with pytest.raises(runtime_config.ConfigError, match="CGNS"):
+    with pytest.raises(runtime_config.ConfigError, match="CGNS meshes|uses the built-in mesh"):
         runtime_config.load_config(cfg)
 
 

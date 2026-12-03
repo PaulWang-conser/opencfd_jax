@@ -133,9 +133,10 @@ def test_single_sided_cgns_farfield_does_not_require_opposite_face():
 def test_default_cgns_farfield_is_plus_x_free_stream(tmp_path):
     mesh = _make_farfield_fixture(tmp_path, sides=("Jhi",))
     args = argparse.Namespace(
-        case="poiseuille", mesh_format="cgns", mesh=str(mesh), cgns_zone=None,
-        config_sources={}, ni=None, nj=None, nk=None, p_grad=1.0,
-        forcing_work=True, Re=1000.0, Ama=0.1, ref_t=288.15, pr=0.7)
+        case="external_flow", mesh_format="cgns", mesh=str(mesh), cgns_zone=None,
+        config_sources={}, ni=None, nj=None, nk=None, boundary_wall_temperature=1.0,
+        boundary_aoa=0.0, boundary_aoss=0.0, inflow_profile=None,
+        Re=1000.0, Ama=0.1, ref_t=288.15, pr=0.7)
     case = build_case(args)
     expected = jnp.array([1.0, 1.0, 0.0, 0.0,
                           1.0 * case["params"].Cv + 0.5])
@@ -171,12 +172,13 @@ def test_the_callback_runs_after_the_general_ghosts():
                    == FAR.reshape(5, 1, 1))
 
 
-def test_poiseuille_cgns_bcfarfield_builds_a_farfield_state(tmp_path):
+def test_cgns_bcfarfield_builds_a_farfield_state(tmp_path):
     mesh = _make_farfield_fixture(tmp_path)
     args = argparse.Namespace(
-        case="poiseuille", mesh_format="cgns", mesh=str(mesh), cgns_zone=None,
-        config_sources={}, ni=None, nj=None, nk=None, p_grad=1.0,
-        forcing_work=True, Re=1000.0, Ama=0.1, ref_t=288.15, pr=0.7)
+        case="external_flow", mesh_format="cgns", mesh=str(mesh), cgns_zone=None,
+        config_sources={}, ni=None, nj=None, nk=None, boundary_wall_temperature=1.0,
+        boundary_aoa=0.0, boundary_aoss=0.0, inflow_profile=None,
+        Re=1000.0, Ama=0.1, ref_t=288.15, pr=0.7)
     case = build_case(args)
     assert case["bcs"] == (PERIODIC, FARFIELD, PERIODIC)
     assert case["farfield"] is not None

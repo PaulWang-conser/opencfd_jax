@@ -342,9 +342,13 @@ def test_initialisation_failure_reports_one_line(tmp_path, capsys):
     """建算例失败（这里给一个读不出来的网格文件）：一行，原因里带着原始异常。"""
     bad = tmp_path / "bad.cgns"
     bad.write_text("这不是一个 HDF5 文件", encoding="utf-8")
-    line = one_line(startup(capsys, "--case", "poiseuille", "--mesh", str(bad), "--dt", "1e-4",
-                            "--out-dir", str(tmp_path / "out")))
-    assert line.startswith("init error: initialization failed: case=poiseuille ")
+    config = tmp_path / "run.json"
+    config.write_text(json.dumps({
+        "case": {"name": "external_flow"}, "mesh": {"format": "cgns", "file": str(bad)},
+        "boundary": {"wall_temperature": 1.0}, "time": {"dt": 1e-4, "end_time": 1e-4}}),
+        encoding="utf-8")
+    line = one_line(startup(capsys, "--config", str(config), "--out-dir", str(tmp_path / "out")))
+    assert line.startswith("init error: initialization failed: case=external_flow ")
     assert "original exception=" in line and str(bad) in line
 
 

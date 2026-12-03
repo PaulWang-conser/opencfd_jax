@@ -820,7 +820,6 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
   <li><b>多块的 case 上没有直接给物性。</b>边界函数里要用定容比热时，目前用 <code>physical_params(case.args)</code> 算。</li>
   <li><b>边界函数不带时间。</b>以后加在 <code>info.t</code> 上。</li>
   <li><b>其余格式和 FP32 配粘性</b>，在多块上没逐一验。</li>
-  <li><b><code>poiseuille</code> 配 CGNS 网格挂脚本</b>：能挂上，没验收。</li>
   <li><b>辅助脚本还打印中文。</b>程序输出改英文只做了求解器本体（<code>src/</code>）和网格工具（<code>Grid/</code>）；<code>experiment/</code> 下的几个对照脚本、<code>outputest/</code> 下的格式转换脚本是另一批，还没改。</li>
   <li><b>FP32 的适应</b>：只切全局精度，没有为它做数值上的适应；sol 给了分档建议，做到哪一档待定。2026-12-02 单块改走统一内核后，FP32 下和旧实现差 1 个 ulp，在阈值内；FP64 逐位相同。原因查到一半：新的整步等于逐阶段算，旧的整步 jit 在 FP32 下多舍入一次，XLA 里具体哪一步没查清。</li>
 </ol>

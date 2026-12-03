@@ -157,7 +157,8 @@ JSON 分七组，另有顶层的两个单值字段：
 
 `channel` 的 `.in`、场文件和旧 `OCFD3d-Mesh.dat` 入口已从 CLI/JSON 删除；`channel.py`、
 `infile.py`、`mesh.read_ocfd_mesh/read_ocfd_field` 只保留为内部库和旧测试依赖，不再从正式入口进入。
-CGNS 路径适用于 `poiseuille` 和 `external_flow`：`mesh.file` 指向 HDF5/CGNS 文件，`mesh.format="cgns"` 可由
+CGNS 路径只用于 `external_flow`（`poiseuille` 的 CGNS 分支 2026-12-03 删了，只剩内置网格）：
+`mesh.file` 指向 HDF5/CGNS 文件，`mesh.format="cgns"` 可由
 `file` 自动推断；`VertexSize` 是离散点数，`CellSize` 只校验 `+1`，不做全局八点平均。未知字段、
 不属于当前算例的字段、`CellCenter`、`Rind>0`、`PointList`、二维 zone 和单侧对称面都会在启动前
 或 reader 中报错。多 zone 的文件在没有给 `--cgns-zone` 时走多块路径：只放行 `external_flow`，
@@ -1156,21 +1157,14 @@ JSON（旁记），记着源网格、
 | ------------ | ------------------------------------- | ------------------------ | ------------------ | --------------------------------- |
 | `sod`        | `make_initial_sod()` 生成左右常数态激波管       | x；x 出流，y/z 周期            | 默认无粘                    | `utils/exact_riemann.py` 提供 Riemann 精确解 |
 | `tg`         | `make_initial_tg()` 生成周期正余弦速度场        | x/y；周期边界                 | 可叠加粘性              | `experiment/test_taylor_green.py`      |
-| `poiseuille` | 内置 `make_initial_poiseuille()`，或 CGNS `Vertex` 坐标 | x/y；x/z 周期，y 双壁          | 始终计算粘性；x 向恒体积力；CGNS 带曲线度量 | 稳态层流剖面；Step 4 NPZ 对齐 |
+| `poiseuille` | 内置 `make_initial_poiseuille()` | x/y；x/z 周期，y 双壁          | 始终计算粘性；x 向恒体积力 | 稳态层流剖面 |
 | `plate`      | 均匀来流，边界层从入口向下游发展                      | x/y；入口 / 出口、下壁 / 顶部、z 周期 | 使用平板专用边界和鬼层口径      | 第 4.9 步与原码的逐步对拍（`docs/archive/experiment/`） |
 | `external_flow` | 读 CGNS 网格：初场是均匀的自由来流 | 由文件里的边条决定；单块和多块 | 壁面等温；自由来流、入口剖面和壁温由 JSON 给；多块要给参考尺度 | 第六步、第七步的验收；多块对整块 |
 
-### 9.1 CGNS 单块网格路径
+### 9.1 CGNS 网格路径
 
-`poiseuille` 可用 HDF5/CGNS 文件替代内置均匀网格：
-
-```powershell
-python -m opencfd_jax.src.main --case poiseuille `
-  --mesh opencfd_jax/Grid/fixtures/poiseuille_box.cgns `
-  --dt 1e-3 --end-time 1e-3 --kstep-save 1
-```
-
-只给 `--mesh` 时运行配置自动把 `mesh_format` 推断为 `cgns`。CGNS 的 `VertexSize`
+CGNS 网格只走 `external_flow`（单块和多块）；`poiseuille` 的 CGNS 分支 2026-12-03 删了，
+只剩内置网格。只给 `--mesh` 时运行配置自动把 `mesh_format` 推断为 `cgns`。CGNS 的 `VertexSize`
 （离散点数）与物理间距进入 `Ajac`，`dxs` 固定为索引空间 `(1,1,1)`；因此不再需要
 `dt_dxs`。单块路径只支持单块、三维、整面边界；`multi_hdf5.cgns` 这类多 zone 文件要用
 `--cgns-zone` 指定一个 zone，且默认严格模式会拒绝 `BCInflow*`/`BCWallViscous*` 等
