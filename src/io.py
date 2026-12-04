@@ -90,16 +90,40 @@ def phys_from_meta(meta):
             f"variables") from exc
 
 
-def save_checkpoint(path, fields, meta=None, blocks=None):
-    """检查点：fields 是 {b{块号}: 数组}；给了 ``blocks`` 就另写块清单 ``_blocks``，编码与 ``_meta`` 相同。"""
+def save_checkpoint(path, fields, meta=None, blocks=None, extra=None, atomic=False):
+    """检查点：fields 是 {b{块号}: 数组}；给了 ``blocks`` 就另写块清单 ``_blocks``，编码与 ``_meta`` 相同。
+
+    ``extra`` 是别的数组（时间平均的累加状态 ``_mean0``、``_mean1``…，V1.0 计划 Step 6）；
+    ``atomic=True`` 时先写临时文件、写完才替换（给 ``_FILEm.npz`` 用）。
+    """
     arrays = dict(fields)
     if blocks is not None:
         arrays["_blocks"] = _json_array(blocks)
-    save_npz(path, arrays, meta)
+    if extra:
+        arrays.update(extra)
+    save_npz(path, arrays, meta, atomic=atomic)
 
 
 def _json_array(value):
     return np.frombuffer(json.dumps(value).encode("utf-8"), dtype=np.uint8)
+
+
+#: 检查点里时间平均的累加状态（V1.0 计划 Step 6）：每个块一个数组和，名字是 ``_mean`` 加块号
+_MEAN_KEY = re.compile(r"_mean(\d+)")
+
+
+def load_mean(path):
+    """检查点里时间平均的累加状态：(按块号排的各个和, ``_meta`` 里的 ``statistics`` 那一节)。
+
+    没有这一项的检查点（没开统计的运行写的，或者 Step 6 以前写的）返回 ``None``。
+    """
+    with np.load(path) as data:
+        keys = sorted((name for name in data.files if _MEAN_KEY.fullmatch(name)),
+                      key=lambda name: int(name[len("_mean"):]))
+        if not keys:
+            return None
+        meta = json.loads(data["_meta"].tobytes().decode("utf-8"))
+        return [data[name] for name in keys], meta.get("statistics")
 
 
 def load_checkpoint(path, phys=None, inner=None):
@@ -120,7 +144,8 @@ def load_checkpoint(path, phys=None, inner=None):
             if not isinstance(meta, dict):
                 raise CheckpointError(f"{path}: _meta is not an object")
             listed = "_blocks" in data.files
-            keys = [name for name in data.files if name not in ("_meta", "_blocks")]
+            keys = [name for name in data.files
+                    if name not in ("_meta", "_blocks") and not _MEAN_KEY.fullmatch(name)]
             if keys and all(_BLOCK_KEY.fullmatch(name) for name in keys):
                 order = sorted(keys, key=lambda name: int(name[1:]))
                 if [int(name[1:]) for name in order] != list(range(len(order))):

@@ -65,6 +65,7 @@ _SCHEMA = {
         "dt": ("dt", "dt"),
         "end_time": ("number", "end_time"),
         "restart": ("restart", "restart"),
+        "resetmean": ("bool", "resetmean"),
     },
     "case": {
         "name": ("str", "case"),
@@ -87,6 +88,11 @@ _SCHEMA = {
         "time_coll": ("number", "collection_time"),
         "stridecoll": ("int", "collection_stride"),
         "slices": ("slices", "collection_slices"),
+    },
+    # 时间平均（V1.0 计划 Step 6）：几步采一个样本、从什么时候开始采
+    "statistics": {
+        "istride": ("int", "statistics_stride"),
+        "time_mean": ("number", "statistics_start"),
     },
 }
 
@@ -306,6 +312,8 @@ _SLICE_KEYS = ("iblk", "ib", "ie", "jb", "je", "kb", "ke")
 #: collection 那一组的参数名 → JSON 键
 _COLLECTION = {"collection_n": "N_coll", "collection_time": "time_coll",
                "collection_stride": "stridecoll", "collection_slices": "slices"}
+#: statistics 那一组的参数名 → JSON 键
+_STATISTICS = {"statistics_stride": "istride", "statistics_start": "time_mean"}
 
 
 def _check_slice(item: Any, dotted: str) -> dict[str, int]:
@@ -431,6 +439,17 @@ def _semantic_checks(values: dict[str, Any], sources: dict[str, str],
             sources, "collection_slices",
             f"collection.slices has {len(values['collection_slices'])} slice(s) but N_coll is "
             f"{values['collection_n']}"))
+
+    # 时间平均：istride 和 time_mean 一起给，time_mean 不为负
+    given = [key for key in _STATISTICS if key in values]
+    if given and len(given) < 2:
+        raise ConfigError(blame(
+            sources, "statistics_stride",
+            "statistics needs istride and time_mean together; missing "
+            f"{[_STATISTICS[key] for key in _STATISTICS if key not in given]}"))
+    if "statistics_start" in values and values["statistics_start"] < 0.0:
+        raise ConfigError(blame(sources, "statistics_start",
+                               "statistics.time_mean cannot be negative"))
 
 
 def load_config(path: str | os.PathLike[str],
@@ -635,6 +654,11 @@ def resolve_args(explicit: Mapping[str, Any], config: Config | None,
             sources, "rolling_plt",
             "output.rolling_plt only applies to a CGNS mesh: the built-in cases have no "
             "coordinates, there is nothing to write"))
+    # time.resetmean 只在续算时有意义：没有检查点可续却给了它，多半是配置写错了
+    if merged.get("resetmean") and not merged.get("restart"):
+        raise ConfigError(blame(
+            sources, "resetmean",
+            "time.resetmean only applies to a restart: give time.restart"))
 
     # 网格尺寸只保留 i/j/k 入口。JSON 不提供维数（Step 3 口径），
     # 命令行与默认值必须给出正整数。

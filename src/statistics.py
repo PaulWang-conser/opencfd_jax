@@ -1,0 +1,124 @@
+"""时间平均（V1.0 计划 Step 6）。
+
+配置组 ``statistics``：``istride``（几步采一个样本）、``time_mean``（从什么时候开始采）。全局步号能被
+``istride`` 整除、且时间过了 ``time_mean`` 的那一步采一个样本。只做时间平均，不做空间平均，也不做 RMS
+（jisen 2026-12-04 定）：结果是每块一个平均场 ρ、u、v、w、T，内区，形状同检查点。
+
+每采一次写一次 ``<前缀>_FILEm.npz``：``b0``、``b1``… 是各块的平均，float64；``_meta`` 记样本数、首末样本的
+时间、``istride``、``time_mean``；带块清单。先写临时文件、写完才替换。
+
+累加状态跟着检查点走：开了统计的运行写检查点时多写每个块一个和（``_mean0``、``_mean1``…）和 ``_meta`` 里的
+``statistics`` 一节。续算默认读回来接着累加，从任何一张检查点续算都接得上；检查点里没有这一项就从零开始；
+``time.resetmean`` 为 ``true`` 时不读旧的（:func:`restore`）。和在主机上用 NumPy 的 float64 累加——FP32 的
+算例里 JAX 没有 float64，在设备上累加会被截成 float32。
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from . import io
+
+
+@dataclass(frozen=True)
+class Plan:
+    """这一次运行的采样计划：每 ``stride`` 步一个样本，从过了 ``start`` 的第一个这样的步开始。"""
+
+    stride: int
+    start: float
+
+
+@dataclass
+class Accumulator:
+    """各块原始量的和（float64，在主机上）、样本数和首末样本的时间。"""
+
+    sums: dict = field(default_factory=dict)      # {块号: (5, nk, nj, ni)}
+    samples: int = 0
+    first_t: float | None = None
+    last_t: float | None = None
+
+
+@dataclass(frozen=True)
+class Running:
+    """挂在那一次运行上的采样计划和累加器。"""
+
+    plan: Plan
+    acc: Accumulator
+
+
+def plan_for(args) -> Plan | None:
+    """从参数里读出采样计划；没配 ``statistics`` 就是 ``None``。"""
+    if getattr(args, "statistics_stride", None) is None:
+        return None
+    return Plan(stride=args.statistics_stride, start=args.statistics_start)
+
+
+def due(plan, step, t) -> bool:
+    """第 ``step`` 步（已经算完、到达 ``t``）采不采样。"""
+    slack = 1e-9 * (abs(t) + plan.start)        # 累加步长的舍入不该让正好到点的那一步晚一步
+    return step % plan.stride == 0 and t >= plan.start - slack
+
+
+def update(acc: Accumulator, fields: dict, t) -> Accumulator:
+    """采一个样本：``fields`` 是 {块号: 这一块内区的原始变量 (5, nk, nj, ni)}，按 float64 累加进去。
+    累加用 NumPy 在主机上做：FP32 的算例里 JAX 没有 float64，在设备上累加会被截成 float32。"""
+    for index, primitive in fields.items():
+        value = np.asarray(primitive, dtype=np.float64)
+        acc.sums[index] = value if index not in acc.sums else acc.sums[index] + value
+    acc.samples += 1
+    acc.last_t = t
+    if acc.first_t is None:
+        acc.first_t = t
+    return acc
+
+
+def mean(acc: Accumulator) -> dict:
+    """各块的平均 {块号: float64 数组}；一个样本都没采过是空的。"""
+    return {index: np.asarray(total) / acc.samples for index, total in acc.sums.items()}
+
+
+def save(out_dir, prefix, step, acc: Accumulator, listing, plan: Plan) -> str:
+    """写 ``<前缀>_FILEm.npz``：布局同检查点，读回也用 ``io.load_checkpoint``。"""
+    path = f"{out_dir}/{prefix}_FILEm.npz"
+    fields = {f"b{index}": field for index, field in mean(acc).items()}
+    io.save_checkpoint(path, fields, {
+        "step": step, "samples": acc.samples, "first_t": acc.first_t, "last_t": acc.last_t,
+        "istride": plan.stride, "time_mean": plan.start}, blocks=listing, atomic=True)
+    return path
+
+
+def to_checkpoint(acc: Accumulator) -> tuple[dict | None, dict | None]:
+    """给检查点的两样：多写的数组 {``_mean块号``: 和} 和 ``_meta`` 里的 ``statistics`` 一节；没采过样本
+    的累加器两样都是 ``None``，检查点和没开统计时一样。"""
+    if not acc.samples:
+        return None, None
+    extra = {f"_mean{index}": np.asarray(total) for index, total in acc.sums.items()}
+    return extra, {"samples": acc.samples, "first_t": acc.first_t, "last_t": acc.last_t}
+
+
+def restore(path, blocks, acc: Accumulator, sources=None) -> Accumulator:
+    """续算时从检查点读回累加状态。没有这一项（没开统计的运行写的、Step 6 以前写的）就用给的新累加器，
+    从零开始。"""
+    from . import runtime_config
+    loaded = io.load_mean(path)
+    if loaded is None:
+        return acc
+    sums, _ = loaded
+    if len(sums) != len(blocks):
+        raise runtime_config.ConfigError(runtime_config.blame(
+            sources, "statistics_stride",
+            f"the restart checkpoint holds the time averages of {len(sums)} block(s) but this run "
+            f"has {len(blocks)}; start the averages anew with time.resetmean"))
+    for index, total in enumerate(sums):
+        grid = blocks[index].grid
+        if total.shape != (5, grid.nk, grid.nj, grid.ni):
+            raise runtime_config.ConfigError(runtime_config.blame(
+                sources, "statistics_stride",
+                f"the time average of block {index} in the restart checkpoint has shape "
+                f"{total.shape}, but this block's interior is {(5, grid.nk, grid.nj, grid.ni)}; "
+                "start the averages anew with time.resetmean"))
+    return Accumulator(sums={index: np.asarray(total, dtype=np.float64) for index, total in enumerate(sums)},
+                      samples=loaded[1]["samples"], first_t=loaded[1]["first_t"],
+                      last_t=loaded[1]["last_t"])

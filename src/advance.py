@@ -19,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from . import io, slices, tecplot
+from . import io, slices, statistics, tecplot
 from .ana import diagnostic_line
 from .errors import RuntimeExecutionError
 from .mesh import COORD_KEYS
@@ -51,6 +51,7 @@ class StartedRun:
     effective_viscous: bool
     where: str
     slices: object = None              # 取片的计划（src/slices.py 的 Plan）；没配 collection 是 None
+    statistics: object = None          # 采样计划和累加器（src/statistics.py 的 Running）；没配 statistics 是 None
 
 
 def run(started: StartedRun):
@@ -79,17 +80,40 @@ def run(started: StartedRun):
             for block in blocks:
                 print(started.diagnose_template.format(name=block.name)
                       + diagnostic_line(cons[block.name], block.grid, t, step, seconds))
-        converted = None                   # 存检查点的那些步，整块换算好的原始量留给切片用
-        if io.time_to_save(step, args.kstep_save, step >= started.total_steps):
+        # 整块换算好的原始量：存检查点、写 plt、取片、时间平均共用，用到才算
+        saving = io.time_to_save(step, args.kstep_save, step >= started.total_steps)
+        sample = started.statistics is not None and statistics.due(started.statistics.plan, step, t)
+        converted = None
+        if saving or sample:
+            try:
+                converted = {index: io.primitive_field(cons[block.name], block.grid, params)
+                             for index, block in enumerate(blocks)}
+            except Exception as exc:
+                raise RuntimeExecutionError(
+                    f"runtime error ({'saving checkpoint' if saving else 'statistics'}): "
+                    f"case={args.case} step={step} t={t} dt={dt} {started.where} "
+                    f"original exception={type(exc).__name__}: {exc}") from exc
+        acc = started.statistics.acc if started.statistics is not None else None
+        if sample:
+            # 先累上这一步的样本，再存检查点：检查点里的平均状态和它的步号对得上（V1.0 计划 Step 6）
+            try:
+                statistics.update(acc, converted, t)
+            except Exception as exc:
+                raise RuntimeExecutionError(
+                    "runtime error (statistics): "
+                    f"case={args.case} step={step} t={t} dt={dt} {started.where} "
+                    f"original exception={type(exc).__name__}: {exc}") from exc
+        if saving:
             path = f"{args.out_dir}/{io.checkpoint_name(started.prefix, step)}"
             try:
-                fields = {f"b{index}": io.primitive_field(cons[block.name], block.grid, params)
-                          for index, block in enumerate(blocks)}
+                extra, info = statistics.to_checkpoint(acc) if acc is not None else (None, None)
                 meta = io.checkpoint_meta(
                     args, params, t, step, dt, viscous=started.effective_viscous,
                     mesh=started.checkpoint_mesh, ni=started.checkpoint_ni)
-                io.save_checkpoint(path, fields, meta, blocks=started.checkpoint_listing)
-                converted = {index: fields[f"b{index}"] for index in range(len(blocks))}
+                if info is not None:
+                    meta["statistics"] = info
+                io.save_checkpoint(path, {f"b{index}": field for index, field in converted.items()},
+                                   meta, blocks=started.checkpoint_listing, extra=extra)
             except Exception as exc:
                 raise RuntimeExecutionError(
                     "runtime error (saving checkpoint): "
@@ -100,7 +124,7 @@ def run(started: StartedRun):
                 # 每次替换同一个文件。写不成就停算：npz 已经写好，旧的 plt 原样不动。
                 path = f"{args.out_dir}/{started.prefix}-field.plt"
                 try:
-                    zones = [_field_zone(block, fields[f"b{index}"], params, t, step)
+                    zones = [_field_zone(block, converted[index], params, t, step)
                              for index, block in enumerate(blocks)]
                     tecplot.write_plt(f"{args.case} step {step} t={t:g}", tecplot.VARIABLES, zones,
                                       path, precision="float32")
@@ -112,6 +136,17 @@ def run(started: StartedRun):
                         f"case={args.case} step={step} t={t} dt={dt} {started.where} "
                         f"output path={path} original exception={type(exc).__name__}: {exc}"
                         f"{notes}") from exc
+        if sample:
+            # 每采一次写一次 <前缀>_FILEm.npz（jisen 2026-12-04 定）。写不成就停算。
+            try:
+                statistics.save(args.out_dir, started.prefix, step, acc, started.checkpoint_listing,
+                                started.statistics.plan)
+            except Exception as exc:
+                raise RuntimeExecutionError(
+                    "runtime error (saving statistics): "
+                    f"case={args.case} step={step} t={t} dt={dt} {started.where} "
+                    f"output path={args.out_dir}/{started.prefix}_FILEm.npz "
+                    f"original exception={type(exc).__name__}: {exc}") from exc
         if started.slices is not None and slices.due(started.slices, t, previous):
             # 这一步越过了下一个取片的目标时刻（V1.0 计划 Step 5）：每一种切片各写一个 npz。
             # 写不成就停算；是哪一个文件写在异常的附注里，一起写出来。

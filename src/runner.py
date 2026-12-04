@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 import jax.numpy as jnp
 import numpy as np
 
-from . import config, init, io, mesh_cgns, multiblock, runtime_config, slices
+from . import config, init, io, mesh_cgns, multiblock, runtime_config, slices, statistics
 from .advance import StartedRun
 from .advance import run as advance
 from .cases import physical_params
@@ -203,6 +203,18 @@ def start(case: Case, *, boundary=None, source=None) -> StartedRun:
         # 续出来的起点是 NumPy 数组，留在主机上，不提前上传：多块逐段的 jit 不捐缓冲，传上去只是白占
         # 显存；单块第一次取步时才传上去，那份缓冲被整步的 jit 捐掉（sol 第 14 轮）
         _print_restart(args, t, step, messages)
+    running = None                          # 时间平均（V1.0 计划 Step 6）：配了 statistics 才有
+    statistics_plan = statistics.plan_for(args)
+    if statistics_plan is not None:
+        acc = statistics.Accumulator()
+        if getattr(args, "restart", None) and not getattr(args, "resetmean", False):
+            # 续算默认接着平均：累加状态从检查点读回来；time.resetmean 为 true 时不读，从零开始
+            acc = statistics.restore(args.restart, started.blocks, acc,
+                                     getattr(args, "config_sources", None))
+            if acc.samples == 0:
+                print("note: the restart checkpoint holds no time averages; the averages start anew")
+        running = statistics.Running(statistics_plan, acc)
+        started = replace(started, statistics=running)
     _report_cfl(cons, started.blocks, started.params, args.dt)
     _warm_up(started.step_once, cons, args.dt, args, t, started.where)
     return replace(started, cons=cons, t=t, step=step,

@@ -78,6 +78,16 @@ u、v、w、T、p、Ma（p = ρT/(γ·Ma∞²)，Ma = Ma∞·|V|/√T），一�
 启动时对着这次的块核，错了报带出处的配置错误。写失败就停算，报错里带着是哪个文件；先写临时文件、写完才
 换成正式的文件名。
 
+时间平均在配置组 `statistics` 里（2026-12-04 起，V1.0 计划 Step 6）：`istride` 是几步采一个样本，
+`time_mean` 是从什么时候开始采，两个键一起给。全局步号能被 `istride` 整除、且时间过了 `time_mean` 的那一步采
+一个样本。只做时间平均，不做空间平均，也不做 RMS：结果是每块一个平均场 ρ、u、v、w、T，内区，形状同检查点。
+每采一次写一次 `<前缀>_FILEm.npz`（前缀同检查点），布局同检查点，读回也用 `io.load_checkpoint`：`b0`、
+`b1`… 是各块的平均，float64（FP32 的算例里也按 float64 累加）；`_meta` 记样本数、首末样本的时间、`istride`、
+`time_mean`。先写临时文件、写完才替换，写失败就停算。续算默认接着平均：累加状态存在检查点里（开了统计的
+运行写的检查点，每块多一个和，`_meta` 里多一节 `statistics`），从任何一张检查点续算都接得上；没开统计时写的
+检查点里没有这一项，就从零开始，启动时提示一句。要重新平均，在 `time` 里给 `resetmean: true`（只在续算时
+才有意义）。开着统计时检查点变大，多出来的和是 float64：FP64 的算例差不多大一倍，FP32 的算例是原来的三倍。
+
 读回用 `io.load_checkpoint(path)`，把各块的数组拼回等价单块的内区用 `io.assemble`。
 更早的单块检查点都读得出来，也能续算：2026-12-03 以前写的单块 CGNS 检查点（`_meta.mesh` 里
 带 zone 和尺寸，带或不带块清单）、键是 `cons_0` 到 `cons_4` 的最早那一种。
@@ -88,6 +98,7 @@ u、v、w、T、p、Ma（p = ρT/(γ·Ma∞²)，Ma = Ma∞·|V|/√T），一�
 错误。这次的输出会把那张检查点覆盖掉时（它被改过名，文件名里的步号比它记的大），也报
 配置错误。续算的起点以初场 `cons0` 为底，只把内区换成检查点的值。检查点不记边界函数，也不
 记源项（1.5）：要复现同一站的结果，续算时传等价的 `source`；开新站可以换。程序不核对这一项。
+开着时间平均时，检查点里的累加状态也读回来，续算接着平均（见前面“时间平均”）。
 
 `time.restart` 有两条规则。写空字符串等于没给，和 `--restart ""` 一样从头算。读 JSON 时
 只把它的相对路径解析出来，不核对文件在不在：命令行给了 `--restart` 时以命令行的为准，
@@ -154,7 +165,7 @@ JSON 的字段保持程序默认值：
 python -m opencfd_jax.src.main --config opencfd_jax/experiment/cases/sod_1step.json
 ```
 
-JSON 分八组，另有顶层的两个单值字段：
+JSON 分九组，另有顶层的两个单值字段：
 
 | 组 | 字段 |
 |---|---|
@@ -163,9 +174,10 @@ JSON 分八组，另有顶层的两个单值字段：
 | `boundary` | `aoa`、`aoss`（自由来流的攻角、侧滑角，单位是度，缺省 0）；`wall_temperature`（壁面的无量纲温度，`external_flow` 必须给）；`inflow_profile`（入口剖面文件，网格有 `BCInflow` 面时必须给，见 1.3）；`outlet_ghost`（出口状态鬼层，`keep` 是缺省，`copy` 是零梯度）。这几项只有 JSON 能给，命令行没有对应的选项（入口剖面另可以用 `--inflow-profile`） |
 | `physics` | `Re`、`Ama`、`ref_t`、`pr`、`tw`（内置网格的 plate 用的壁温，缺省与来流同温） |
 | `numerics` | `scheme`、`vis_order`、`viscous`、`flux_scale`（CGNS 网格的三轴参考尺度，每张都要给，见 1.4） |
-| `time` | `dt`（必填）、`end_time`、`restart` |
+| `time` | `dt`（必填）、`end_time`、`restart`、`resetmean` |
 | `output` | `dir`、`kstep_show`、`kstep_save`、`rolling_plt` |
 | `collection` | `N_coll`、`time_coll`、`stridecoll`、`slices` |
+| `statistics` | `istride`、`time_mean` |
 
 顶层的两个单值字段是 `precision`（`fp64` 或 `fp32`）和 `specificboundary`
 （`src/special_boundaries/` 下的脚本名，与 plate、channel 互斥；单块和多块都能配）。
@@ -1268,7 +1280,7 @@ python -m opencfd_jax.src.main --case plate `
 | ------------------ | --------------------------------- |
 | `main.py` | 命令行：参数定义、输入文件检查、输出目录、启动出错时的退出方式；`run` 把选网格、建算例、启动、推进串起来 |
 | `runner.py` | 启动，命令行和库共用：`select_mesh`（选网格：内置网格还是 CGNS 网格）、`prepare`（建算例，返回 `Case`）、`start`（装配、启动信息、续算、CFL、预热，返回 `StartedRun`）；内置网格的 `single_kernels`、`single_stepper` |
-| `advance.py` | 推进循环（`run`）和它拿到的 `StartedRun`：取步长、走一步、按节奏诊断和存盘，开了 `rolling_plt` 时存完顺手写 plt，到了取片的步写切片；单块和多块共用 |
+| `advance.py` | 推进循环（`run`）和它拿到的 `StartedRun`：取步长、走一步、按节奏诊断和存盘，开了 `rolling_plt` 时存完顺手写 plt，到了取片的步写切片，采样本的步累加平均；单块和多块共用 |
 | `library.py` | 库接口：`load`、`run`、`steps`，边界函数拿到的网格信息（1.5） |
 | `init.py`           | 初始化编排：解析配置、精度、网格、数组、初场和边界组装 |
 | `runtime_config.py`| `input.json` 读取 / 校验 / 合并 / 输出前缀（第 3 步） |
@@ -1288,9 +1300,10 @@ python -m opencfd_jax.src.main --case plate `
 | `mesh_data.py`     | 单块网格与六侧边界的只读描述（第 1 步）             |
 | `infile.py`        | 原码 in 文件键值解析（内部库；无正式入口）              |
 | `ana.py`           | 平均总能量、NaN 检查和诊断行                  |
-| `io.py`            | NPZ 检查点读写、续算的起点（`restore_run`：读检查点、核对网格、换内区）、原始量与守恒量的换算 |
+| `io.py`            | NPZ 检查点读写、续算的起点（`restore_run`：读检查点、核对网格、换内区）、原始量与守恒量的换算、检查点里的时间平均状态（`load_mean`） |
 | `tecplot.py`       | Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 `outputest/snapshot_to_plt.py` 共用的编码器 |
 | `slices.py`        | 切片保存：读 `collection` 的取片计划、块号和区间对着块核、每片写一个 npz |
+| `statistics.py`    | 时间平均：采样计划、各块的累加器、`_FILEm.npz`、检查点里的累加状态 |
 | `utils/exact_riemann.py` | Sod 的 Riemann 精确解，仅用于验证           |
 | `utils/clbl.py` | 可压层流边界层的逐站推进（CLBL 的转写），给算例算入口剖面 |
 | `utils/wall_jets.py` | 壁面射流的边界函数：速度入口 `sine_jet`、压力入口 `pressure_jet`（圆孔、矩形区），运行脚本里交给库的 `boundary=` |
