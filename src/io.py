@@ -13,6 +13,7 @@ import json
 import math
 import os
 import re
+import tempfile
 import zipfile
 
 import numpy as np
@@ -444,13 +445,32 @@ def mesh_meta(grid):
     return {"format": "builtin", "file": "", "zone": "", "size": [grid.ni, grid.nj, grid.nk]}
 
 
-def save_npz(path, fields: dict, meta: dict | None = None):
-    """未压缩 npz 存档。fields: {name: ndarray}; meta 任意可 json 化对象。"""
+def save_npz(path, fields: dict, meta: dict | None = None, *, atomic: bool = False):
+    """未压缩 npz 存档。fields: {name: ndarray}; meta 任意可 json 化对象。
+
+    ``atomic=True``（切片文件用）先在同一个目录里独占建一个临时文件，写完、关掉才替换 ``path``：
+    写到一半出错时不留下正式名字的坏文件，原来的文件也不动；清不掉临时文件时把它作为附注带上
+    （``__notes__``）。
+    """
     arrays = {k: np.asarray(v) for k, v in fields.items()}
     if meta is not None:
         arrays["_meta"] = np.frombuffer(
             json.dumps(meta).encode("utf-8"), dtype=np.uint8)
-    np.savez(path, **arrays)
+    if not atomic:
+        np.savez(path, **arrays)
+        return
+    handle, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)),
+                                   prefix=os.path.basename(path) + ".", suffix=".tmp")
+    try:
+        with os.fdopen(handle, "wb") as fh:
+            np.savez(fh, **arrays)
+        os.replace(tmp, path)
+    except BaseException as exc:
+        try:
+            os.remove(tmp)
+        except OSError as cleanup:       # 清不掉：留下它在哪，不盖住真正的原因
+            exc.add_note(f"the temporary file {tmp} could not be removed: {cleanup}")
+        raise
 
 
 def load_npz(path) -> tuple[dict, dict | None]:

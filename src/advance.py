@@ -64,6 +64,7 @@ def run(started: StartedRun):
     t0 = time.time()
     while step < started.total_steps:
         dt = min(args.dt, args.end_time - t)
+        previous = t
         try:
             cons = started.step_once(cons, dt)
         except Exception as exc:
@@ -78,6 +79,7 @@ def run(started: StartedRun):
             for block in blocks:
                 print(started.diagnose_template.format(name=block.name)
                       + diagnostic_line(cons[block.name], block.grid, t, step, seconds))
+        converted = None                   # 存检查点的那些步，整块换算好的原始量留给切片用
         if io.time_to_save(step, args.kstep_save, step >= started.total_steps):
             path = f"{args.out_dir}/{io.checkpoint_name(started.prefix, step)}"
             try:
@@ -87,6 +89,7 @@ def run(started: StartedRun):
                     args, params, t, step, dt, viscous=started.effective_viscous,
                     mesh=started.checkpoint_mesh, ni=started.checkpoint_ni)
                 io.save_checkpoint(path, fields, meta, blocks=started.checkpoint_listing)
+                converted = {index: fields[f"b{index}"] for index in range(len(blocks))}
             except Exception as exc:
                 raise RuntimeExecutionError(
                     "runtime error (saving checkpoint): "
@@ -109,16 +112,18 @@ def run(started: StartedRun):
                         f"case={args.case} step={step} t={t} dt={dt} {started.where} "
                         f"output path={path} original exception={type(exc).__name__}: {exc}"
                         f"{notes}") from exc
-        if started.slices is not None and slices.due(started.slices, step):
-            # 到了取片的步（V1.0 计划 Step 5）：每一种切片各写一个 npz。写不成就停算。
+        if started.slices is not None and slices.due(started.slices, t, previous):
+            # 这一步越过了下一个取片的目标时刻（V1.0 计划 Step 5）：每一种切片各写一个 npz。
+            # 写不成就停算；是哪一个文件写在异常的附注里，一起写出来。
             try:
                 slices.save(args.out_dir, started.prefix, step, t, dt, cons, blocks, params,
-                             started.slices)
+                             started.slices, converted)
             except Exception as exc:
+                notes = "".join(f" {note}" for note in getattr(exc, "__notes__", ()))
                 raise RuntimeExecutionError(
                     "runtime error (saving slices): "
                     f"case={args.case} step={step} t={t} dt={dt} {started.where} "
-                    f"original exception={type(exc).__name__}: {exc}") from exc
+                    f"original exception={type(exc).__name__}: {exc}{notes}") from exc
         yield step, t, cons
     print(f"done: t={t:.4f}, steps={step}, wall={time.time() - t0:.2f}s")
 

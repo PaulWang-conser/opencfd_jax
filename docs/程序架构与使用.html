@@ -633,7 +633,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
 <tr><td><code>main.py</code></td><td>227</td><td>命令行入口。<code>main</code> 解析参数、核对输入文件、建输出目录、分发出错；<code>run</code> 把选网格、建算例、启动、推进串起来。</td></tr>
 <tr><td><code>runner.py</code></td><td>375</td><td>启动，命令行和库共用：<code>select_mesh</code> 选网格（CGNS 的过入口校验、交回拓扑）；<code>prepare</code> 建算例（内置网格建好，CGNS 只存拓扑），返回 <code>Case</code>；<code>start</code> 装配（内置网格、CGNS 各一个私有函数）、打印启动信息，然后是两边同一段的续算、报告 CFL、从实际起点预热，返回 <code>StartedRun</code>。内置网格的 <code>single_kernels</code>、<code>single_stepper</code> 也在这里。</td></tr>
-<tr><td><code>advance.py</code></td><td>143</td><td>推进循环 <code>run(started)</code> 和它拿到的 <code>StartedRun</code>：取步长、走一步、按节奏诊断和存盘，开了 <code>rolling_plt</code> 时存完顺手写 plt。单块和多块共用。</td></tr>
+<tr><td><code>advance.py</code></td><td>148</td><td>推进循环 <code>run(started)</code> 和它拿到的 <code>StartedRun</code>：取步长、走一步、按节奏诊断和存盘，开了 <code>rolling_plt</code> 时存完顺手写 plt。单块和多块共用。</td></tr>
 <tr><td><code>library.py</code></td><td>148</td><td>库接口 <code>load</code>、<code>run</code>、<code>steps</code>；精度按算例设、用完就还。</td></tr>
 <tr><td><code>runtime_config.py</code></td><td>629</td><td>读 <code>input.json</code> 或配置字典、校验、和命令行合并、推导输出前缀；报错时写清出处。</td></tr>
 <tr><td><code>init.py</code></td><td>158</td><td>内置网格的初始状态组装 <code>prepare</code>、<code>state_of</code>；特殊边界脚本的加载。</td></tr>
@@ -671,9 +671,9 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <h3>输出</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>io.py</code></td><td>466</td><td>检查点的读写；续算的起点 <code>restore_run</code>；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
+<tr><td><code>io.py</code></td><td>486</td><td>检查点的读写；续算的起点 <code>restore_run</code>；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
 <tr><td><code>ana.py</code></td><td>24</td><td>每个显示步的一行诊断。</td></tr>
-<tr><td><code>slices.py</code></td><td>100</td><td>切片保存：读 <code>collection</code> 的取片计划、块号和区间对着块核、每片写一个 npz。</td></tr>
+<tr><td><code>slices.py</code></td><td>129</td><td>切片保存：读 <code>collection</code> 的取片计划、块号和区间对着块核、每片写一个 npz。</td></tr>
 <tr><td><code>tecplot.py</code></td><td>228</td><td>Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 <code>outputest/snapshot_to_plt.py</code> 共用的编码器。</td></tr>
 <tr><td><code>infile.py</code></td><td>94</td><td>读原码的 in 文件，内置算例和测试用。</td></tr>
 </table>
@@ -789,12 +789,18 @@ Ma = Ma∞·|V|/√T；一律 float32。zone 的时间是这一步的无量纲�
     {"iblk": 1, "ib": 1, "ie": 40, "jb": 1, "je": 20, "kb": 1, "ke": 10}
   ]
 }</code></pre>
-<p>到 <code>time_coll</code> 的第一个完成步取第一片，之后每 <code>stridecoll</code> 步把每种各取一片，一直
-取到算完，没有总片数的上限。每片一个文件 <code>&lt;前缀&gt;-slice-&lt;种类号&gt;-&lt;八位步号&gt;.npz</code>，
+<p>取片的目标时刻是 <code>time_coll</code>、<code>time_coll + stridecoll·dt</code>、
+<code>time_coll + 2·stridecoll·dt</code>……每一步算完，看这一步实际到达的时间越过了下一个目标没有，越过的
+那一步把每种各取一片，一直取到算完，没有总片数的上限。按实际到达的时间判，所以一段算到最后一步时步长
+被截短也不会提前取片。每片一个文件 <code>&lt;前缀&gt;-slice-&lt;种类号&gt;-&lt;八位步号&gt;.npz</code>（种类号从 0 起），
 和检查点在同一个目录：<code>slice</code> 是这一片内区的原始变量 ρ、u、v、w、T，形状 <code>(5, kj, ji, ii)</code>，
-精度跟着算例；<code>_meta</code> 记步号、时间、步长、种类号、块号、块名和区间。</p>
-<p>取片的步按步号算，不另存状态，续算时接着取；续算的步长要和上一段相同，不然“每几步一片”的节奏接不上。
-块号和区间在启动时对着这一次的块核一遍，块号超出块数、区间落到内区以外都报配置错误。写失败就停算。</p>
+精度跟着算例；<code>_meta</code> 记步号、时间、步长、种类号、块号、块名和区间。读回用 <code>numpy.load</code>
+（或 <code>io.load_npz</code>）。</p>
+<p>四个键要一起给。块号和区间在启动时对着这一次的块核一遍，块号超出块数、区间落到内区以外都报配置错误。
+写失败就停算，报错里带着是哪个文件；先写临时文件、写完才换成正式的文件名，不会留下写了一半的坏片。</p>
+<p>不另存状态，续算时接着取；续算的配置要保留同一份 <code>collection</code>（<code>time_coll</code>、
+<code>stridecoll</code> 和列表的顺序都不改）。有一个恢复的边界：正好停在某一个取片步上时，那一步可能已经
+写出了前面几种切片、后面几种没有；从那一步的检查点续算不会补取。</p>
 <h3>怎么续算</h3>
 <p>配置里 <code>time.restart</code>，命令行 <code>--restart 检查点</code>。步号和时间从检查点接着算，其余配置以这一次为准。启动时只核对网格：算例名，每个 zone 的名字和顶点数，文件里记了网格格式的连格式一起核；对不上报一行配置错误。检查点里有几个数组，这一次的运行就得有几块：一块的运行只能续一块的检查点（一块的 CGNS 网格，新旧两种写法都能续；内置网格只续内置网格的），多块的只能续多块的。</p>
 <p>这一步是 <code>io.restore_run</code>，单块和多块共用。读回用 <code>io.load_checkpoint(path)</code>，返回 <code>(meta, 块清单, 各块数组)</code>；多块拼回整块用 <code>io.assemble</code>。</p>

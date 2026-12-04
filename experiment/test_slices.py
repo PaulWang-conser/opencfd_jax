@@ -1,19 +1,23 @@
 """切片保存（V1.0 计划 Step 5）：配置组 ``collection`` 和每片的 npz。
 
-锁七件事：
+锁九件事：
   1. 没配 collection 就什么都不写；
   2. 配置本身的校验：四个键一起给，slices 的项数等于 N_coll，每项恰好七个整数，块号不小于 0、
      下标不小于 1，time_coll 不为负；
   3. 每种切片一个文件，<前缀>-slice-<种类号>-<八位步号>.npz；片里是内区的原始变量，逐位等于同一
-     步检查点那一块的窗口；新数据记着步号、时间、块、区间；
-  4. 时间：到 time_coll 的第一个完成步取第一片，之后每 stridecoll 步一片，取到算完；
+     步检查点那一块的窗口（存检查点的步用现成的整块换算，别的步只换算窗口）；新数据记着步号、时间、
+     块、区间；
+  4. 时间：按每一步实际到达的时间判，越过 time_coll、time_coll + stridecoll·dt、… 的那一步取片；
+     末步截短不会提前取片，从截短的检查点续算不错位，正好到点的不漏；
   5. 续算接着取，和一口气算出来的文件一样；
   6. 块号和区间对着这次的块核：块号超出、区间落到内区以外，启动时报带出处的配置错误；
-  7. 内置算例也能取；写失败就停算。
+  7. 内置算例也能取；
+  8. 写失败就停算，报错里带着是哪个文件；写到一半失败不留正式名字的坏文件，也不留临时文件。
 """
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -208,7 +212,67 @@ def test_a_failed_write_stops_the_run(tmp_path, monkeypatch):
     monkeypatch.setattr(slices.io, "save_npz", full)
     args = support.run_args("x2", out_dir=str(out), end_time=2 * DT, kstep_save=1, kstep_show=1,
                             **_collection(n=1, listed=(TWO[0],)))
-    with pytest.raises(RuntimeExecutionError, match=r"saving slices.*No space left on device"):
+    with pytest.raises(RuntimeExecutionError, match=r"saving slices.*No space left on device") as bad:
         main.run(args)
+    assert f"while writing slice 0 of block 0: {out}{os.sep}x2-slice-0-00000001.npz" in str(bad.value)
     assert not _slices_written(out)
     assert (out / io.checkpoint_name("x2", 1)).exists()        # 这一步的 npz 已经写好，留着
+
+
+def test_a_write_that_fails_halfway_leaves_no_file_under_the_final_name(tmp_path, monkeypatch):
+    """写出 4 个字节磁盘就满了：正式名字的文件不留，临时文件也不留（先写临时文件、写完才替换）。"""
+    out = tmp_path / "out"
+    out.mkdir()
+
+    real = np.savez
+
+    def half(target, *args, **kwargs):          # 切片文件是写进文件句柄的：写出 4 个字节就满
+        if not hasattr(target, "write"):
+            return real(target, *args, **kwargs)
+        target.write(b"PK\x03\x04")
+        raise OSError("No space left on device")
+    monkeypatch.setattr(slices.np, "savez", half)
+    args = support.run_args("x2", out_dir=str(out), end_time=DT, kstep_save=1, kstep_show=1,
+                            **_collection(n=1, listed=(TWO[0],)))
+    with pytest.raises(RuntimeExecutionError, match="No space left on device"):
+        main.run(args)
+    assert not _slices_written(out) and not list(out.glob("*.tmp"))
+    assert (out / io.checkpoint_name("x2", 1)).exists()
+
+
+# ---- 时间：按这一步实际到达的时间判 ----
+
+def test_a_shortened_last_step_does_not_take_a_slice_before_time_coll(tmp_path):
+    """sol 第 20 轮的例子：算到 1.5e-4，第 2 步只到 1.5e-4，没到 time_coll = 1.75e-4，不取片。"""
+    out = tmp_path / "out"
+    out.mkdir()
+    args = support.run_args("x2", out_dir=str(out), end_time=1.5 * DT, kstep_save=1, kstep_show=1,
+                            **_collection(n=1, listed=(TWO[0],), time=1.75 * DT))
+    main.run(args)
+    assert not _slices_written(out)
+    assert (out / io.checkpoint_name("x2", 2)).exists()
+
+
+def test_a_restarted_run_keeps_the_rhythm_after_a_shortened_step(tmp_path):
+    """从截短的那张检查点以同样的步长续算：按实际到达的时间判，第一片在第 7 步、第二片在第 9 步；
+    按步号算是第 6、8 步，都早了半拍（sol 第 20 轮）。"""
+    out = tmp_path / "out"
+    out.mkdir()
+    main.run(support.run_args("x2", out_dir=str(out), end_time=1.5 * DT, kstep_save=1, kstep_show=1))
+    again = tmp_path / "again"
+    again.mkdir()
+    main.run(support.run_args(
+        "x2", out_dir=str(again), end_time=9.5 * DT, kstep_save=100, kstep_show=100,
+        restart=str(out / io.checkpoint_name("x2", 2)),
+        **_collection(n=1, listed=(TWO[0],), time=5.65 * DT, stride=2)))
+    assert _slices_written(again) == ["x2-slice-0-00000007.npz", "x2-slice-0-00000009.npz"]
+    assert _read(again / "x2-slice-0-00000007.npz")[1]["t"] == pytest.approx(6.5 * DT)
+
+
+def test_a_time_that_is_reached_exactly_is_not_missed():
+    """0.3 + 0.3 + 0.3 在浮点里是 0.8999999999999999，比 0.9 小：第 3 步正好到点，要取片。"""
+    plan = slices.Plan(start=0.9, stride=1, dt=0.3, windows=())
+    assert not slices.due(plan, 0.3 + 0.3, 0.3)
+    assert slices.due(plan, 0.3 + 0.3 + 0.3, 0.3 + 0.3)
+    assert not slices.due(plan, 0.9 - 1e-6, 0.6)               # 真没到点的还是不取
+    assert not slices.due(slices.Plan(start=1e300, stride=1, dt=0.3, windows=()), 1.0, 0.3)
