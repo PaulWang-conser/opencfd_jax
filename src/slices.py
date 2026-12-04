@@ -97,12 +97,13 @@ def check(plan, blocks, sources=None) -> None:
 
 def window_field(cons, grid, window, params):
     """一块上这一片窗口的原始变量 (5, kj, ji, ii)：只把含鬼胞的守恒量里窗口那一块换成原始量，
-    不换算整块（和整块换算再切窗口逐位相同）。"""
+    不换算整块（和整块换算再切窗口逐位相同）；窗口在设备上就切好，只把这一片传回主机。"""
     inner = grid.inner()
     window = tuple(slice(base.start + low - 1, base.start + high)
                    for base, low, high in zip(inner[1:], (window.kb, window.jb, window.ib),
                                                (window.ke, window.je, window.ie)))
-    return io.primitive_of(np.asarray(cons)[(slice(None),) + window], params)
+    piece = cons[(slice(None),) + window]      # 先切窗口再传回主机，不把整块传回来
+    return io.primitive_of(np.asarray(piece), params)
 
 
 def save(out_dir, prefix, step, t, dt, cons, blocks, params, plan, converted=None) -> list[str]:

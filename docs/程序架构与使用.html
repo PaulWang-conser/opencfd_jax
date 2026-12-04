@@ -792,7 +792,8 @@ Ma = Ma∞·|V|/√T；一律 float32。zone 的时间是这一步的无量纲�
 <p>取片的目标时刻是 <code>time_coll</code>、<code>time_coll + stridecoll·dt</code>、
 <code>time_coll + 2·stridecoll·dt</code>……每一步算完，看这一步实际到达的时间越过了下一个目标没有，越过的
 那一步把每种各取一片，一直取到算完，没有总片数的上限。按实际到达的时间判，所以一段算到最后一步时步长
-被截短也不会提前取片。每片一个文件 <code>&lt;前缀&gt;-slice-&lt;种类号&gt;-&lt;八位步号&gt;.npz</code>（种类号从 0 起），
+被截短也不会提前取片；<code>time_coll</code> 写 0（或者小到可以当成 0）的时候，第一片在第 <code>stridecoll</code> 步，
+不是第一步。每片一个文件 <code>&lt;前缀&gt;-slice-&lt;种类号&gt;-&lt;八位步号&gt;.npz</code>（种类号从 0 起），
 和检查点在同一个目录：<code>slice</code> 是这一片内区的原始变量 ρ、u、v、w、T，形状 <code>(5, kj, ji, ii)</code>，
 精度跟着算例；<code>_meta</code> 记步号、时间、步长、种类号、块号、块名和区间。读回用 <code>numpy.load</code>
 （或 <code>io.load_npz</code>）。</p>
