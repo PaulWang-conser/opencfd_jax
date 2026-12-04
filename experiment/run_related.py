@@ -44,7 +44,7 @@ GROUPS = {
     "reader": _experiment("step6_reader step6_topology "
                           "step6_meshes assemble_single freestream_inlet"),
     "config": _experiment("step3_config step3_5_axes step8_config tails_a case_spec cfl_report rolling_plt slices "
-                          "statistics printout run_related"),
+                          "statistics printout digitalfilter run_related"),
     "library": _experiment("library specificboundary multiblock_real wall_jet"),
     "multiblock": _experiment("step6_blocks step6_config step6_exchange step6_run step6_acceptance "
                               "step7_config step7_exchange step7_linear step7_step step7_acceptance "
