@@ -26,7 +26,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import config, init, io, mesh_cgns, multiblock, runtime_config, slices, statistics
+from . import (config, digitalfilter, init, io, mesh_cgns, multiblock,
+               runtime_config, slices, statistics)
 from .advance import StartedRun
 from .advance import run as advance
 from .cases import physical_params
@@ -221,9 +222,33 @@ def start(case: Case, *, boundary=None, source=None) -> StartedRun:
         # 检查点里有时间平均、这次没配 statistics：这次写出的检查点不再带它。提示一句（jisen 2026-12-04 定）
         print("note: the restart checkpoint holds time averages but statistics is not configured; "
               "the checkpoints this run writes will not hold them")
+    # 数字滤波的入口状态跟着步走（V1.0 计划 Step 7）：先校搬动不超一层，再定起点（续算读到
+    # 就用，读不到从种子起步并提示）；状态挂到 started.inlet 上，推进循环拿着它走。
+    if started.digital is not None:
+        digital = started.digital
+        sources = getattr(args, "config_sources", None)
+        move = getattr(args, "digitalfilter_u0", 1.0) * args.dt / 2
+        if move > min(digital.plan.gaps):
+            raise runtime_config.ConfigError(runtime_config.blame(
+                sources, "digitalfilter_u0",
+                f"the inlet history moves u0*dt/2 = {move:g} per half step, more than the "
+                f"smallest gap between the inlet ghost cells {min(digital.plan.gaps):g}; the "
+                "history moves at most one layer per step, reduce time.dt or digitalfilter.u0",
+                case=args.case))
+        if getattr(args, "restart", None):
+            arrays, info = io.load_df(args.restart)
+            if arrays is not None:
+                inlet = digitalfilter.restore(arrays, info, digital)
+            else:
+                inlet = digitalfilter.initial_state(digital, args.digitalfilter_seed)
+                print("note: the restart checkpoint holds no digital-filter inlet state; "
+                      "the inlet starts anew from the seed")
+        else:
+            inlet = digitalfilter.initial_state(digital, args.digitalfilter_seed)
+        started = replace(started, inlet=inlet)
     _report_cfl(cons, started.blocks, started.params, args.dt)
     compile_started = time.time()
-    _warm_up(started.step_once, cons, args.dt, args, t, started.where)
+    _warm_up(started.step_once, cons, args.dt, args, t, started.where, inlet=started.inlet)
     # 所有编译都在预热那一步完成（见 _warm_up）：它花的时间就是编译耗时，打出来（jisen 2026-12-04 定）
     print(f"compile-time={time.time() - compile_started:.2f}s")
     return replace(started, cons=cons, t=t, step=step,
@@ -260,12 +285,17 @@ def _device_line() -> str:
     return f"device={jax.devices()[0].device_kind}"
 
 
-def _warm_up(step_once, cons, dt, args, t, where):
+def _warm_up(step_once, cons, dt, args, t, where, inlet=None):
     """进循环以前先用起点状态空走一步、结果丢掉：所有编译都在这一步完成，编译出的错和第一步
     跑出来的错分得开。起点各拷一份再交出去：单块的整步 jit 会把输入的缓冲捐掉。两边都在续算、
-    报 CFL 以后从实际起点预热（jisen 2026-12-02 定）。"""
+    报 CFL 以后从实际起点预热（jisen 2026-12-02 定）。数字滤波的运行把入口的状态原样传给
+    step_once（整步的 jit 不捐它，推进返回新的一份，原来那份不动），返回的新状态丢掉：预热
+    不能推进真实的状态。"""
     try:
-        step_once({name: jnp.array(q) for name, q in cons.items()}, dt)
+        if inlet is None:
+            step_once({name: jnp.array(q) for name, q in cons.items()}, dt)
+        else:
+            step_once({name: jnp.array(q) for name, q in cons.items()}, dt, inlet)
     except Exception as exc:
         raise RuntimeExecutionError(
             "runtime error (RHS warm-up): "
@@ -387,6 +417,11 @@ def _start_multi(args, setup, boundary, source=None) -> StartedRun:
     lines += [f"dt-mode=fixed({args.dt}) out-prefix={prefix}",
               f"config={runtime_config.config_origin(args)}"]
     print("\n".join(lines))
+    if kernels.digital is not None:
+        # 数字滤波的运行多打一行（V1.0 计划 Step 7）：半宽按截断误差自适应，启动时打出来
+        print(f"digital-filter: half={kernels.digital.plan.half} u0={kernels.digital.plan.u0} "
+              f"temperature={kernels.digital.temperature} seed={args.digitalfilter_seed} "
+              f"target={args.digitalfilter_target}")
     if vis_order is not None and args.ref_t is None:
         print(REF_T_WARNING)
 
@@ -395,7 +430,13 @@ def _start_multi(args, setup, boundary, source=None) -> StartedRun:
         stepper = multiblock.whole_step(kernels)
         # 起点拷一份自己的：推进时整步的 jit 会把起点的缓冲捐出去，装配里存的那一份不能动它
         cons0 = {block.name: jnp.array(block.cons0)}
-        step_once = lambda q, dt: {block.name: stepper(q[block.name], dt)}  # noqa: E731
+        if block.execution.digital is None:
+            step_once = lambda q, dt: {block.name: stepper(q[block.name], dt)}  # noqa: E731
+        else:
+            # 数字滤波：整步的 jit 多拿一个入口的状态，返回 (场, 新状态, 各行的最小温度)
+            def step_once(q, dt, inlet):
+                field, new_inlet, cold = stepper(q[block.name], dt, inlet)
+                return {block.name: field}, new_inlet, cold
     else:
         cons0 = {block.name: block.cons0 for block in built.blocks}
         step_once = lambda q, dt: multiblock.solve_step(kernels, q, dt).final  # noqa: E731
@@ -406,4 +447,5 @@ def _start_multi(args, setup, boundary, source=None) -> StartedRun:
         diagnose_template="{name}: ",
         checkpoint_mesh={"format": "cgns", "file": args.mesh},
         checkpoint_listing=listing, checkpoint_ni=None,
-        effective_viscous=bool(args.viscous), where=f"blocks={len(built.blocks)}")
+        effective_viscous=bool(args.viscous), where=f"blocks={len(built.blocks)}",
+        digital=kernels.digital)

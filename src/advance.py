@@ -18,9 +18,10 @@ import time
 from typing import Any
 
 import jax
+import jax.numpy as jnp
 import numpy as np
 
-from . import io, slices, statistics, tecplot
+from . import digitalfilter, io, slices, statistics, tecplot
 from .ana import diagnostic_line
 from .errors import RuntimeExecutionError
 from .mesh import COORD_KEYS
@@ -53,6 +54,8 @@ class StartedRun:
     where: str
     slices: object = None              # 取片的计划（src/slices.py 的 Plan）；没配 collection 是 None
     statistics: object = None          # 采样计划和累加器（src/statistics.py 的 Running）；没配 statistics 是 None
+    digital: object = None             # 数字滤波入口的 Inlet；没开是 None（V1.0 计划 Step 7）
+    inlet: object = None               # 入口在 tₙ 的 State；由 start 填（initial_state 或 restore）
 
 
 def run(started: StartedRun):
@@ -63,19 +66,34 @@ def run(started: StartedRun):
     """
     args, blocks, params = started.args, started.blocks, started.params
     cons, t, step = started.cons, started.t, started.step
+    inlet = started.inlet              # 数字滤波入口在 tₙ 的状态；没开是 None
     t0 = time.time()
     # 上一条显示行的时间和步号：两条显示行之间平均每步走多久。步号从起步的算起，续算时不是 0
     shown_at, shown_step = t0, step
     while step < started.total_steps:
         dt = min(args.dt, args.end_time - t)
         previous = t
+        cold = None
         try:
-            cons = started.step_once(cons, dt)
+            if inlet is None:
+                cons = started.step_once(cons, dt)
+            else:
+                # 数字滤波：状态跟着步走（V1.0 计划 Step 7）；cold 是中点和终点两份各行的最小温度
+                cons, inlet, cold = started.step_once(cons, dt, inlet)
         except Exception as exc:
             raise RuntimeExecutionError(
                 "runtime error (time stepping): "
                 f"case={args.case} step={step + 1} t={t} dt={dt} {started.where} "
                 f"original exception={type(exc).__name__}: {exc}") from exc
+        if cold is not None and float(jnp.min(cold)) <= 0.0:
+            # χ 不为 0 时每步查一次：哪一阶段、哪一行的温度不正，写清楚再停算（V1.0 计划 Step 7）
+            stage, row = divmod(int(jnp.argmin(cold)), cold.shape[1])
+            where = ("midpoint (t+dt/2)" if stage == 0 else "endpoint (t+dt)")
+            raise RuntimeExecutionError(
+                "runtime error (digital filter inflow): "
+                f"case={args.case} step={step + 1} t={t} dt={dt} {started.where} "
+                f"the inlet temperature of row {row} is non-positive in the {where} stage "
+                f"(min {float(jnp.min(cold)):g})")
         t += dt
         step += 1
         if step % args.kstep_show == 0:
@@ -119,6 +137,13 @@ def run(started: StartedRun):
                     mesh=started.checkpoint_mesh, ni=started.checkpoint_ni)
                 if info is not None:
                     meta["statistics"] = info
+                if inlet is not None:
+                    # 数字滤波的状态跟着检查点走（V1.0 计划 Step 7）：三个 _df_ 数组进 extra，
+                    # _meta 里记一节决定滤波行为的配置（种子和目标文件另加）。
+                    extra_df, info_df = digitalfilter.to_checkpoint(inlet, started.digital)
+                    extra = {**(extra or {}), **extra_df}
+                    meta["digitalfilter"] = {**info_df, "seed": args.digitalfilter_seed,
+                                             "target": args.digitalfilter_target}
                 io.save_checkpoint(path, {f"b{index}": field for index, field in converted.items()},
                                    meta, blocks=started.checkpoint_listing, extra=extra)
             except Exception as exc:

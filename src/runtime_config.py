@@ -29,6 +29,8 @@ from .cases import CGNS_CASES, PUBLIC_CASE_NAMES
 
 CASE_NAMES = PUBLIC_CASE_NAMES
 MESH_FORMATS = ("builtin", "cgns")
+# boundary.inflow 的两个合法值：定常剖面（缺省）或数字滤波的湍流入口（V1.0 计划 Step 7）
+INFLOW_MODES = ("profile", "digital_filter")
 
 
 class ConfigError(ValueError):
@@ -54,6 +56,7 @@ _SCHEMA = {
         "aoss": ("number", "boundary_aoss"),
         "outlet_ghost": ("str", "boundary_outlet_ghost"),
         "inflow_profile": ("path", "inflow_profile"),
+        "inflow": ("str", "boundary_inflow"),
     },
     "numerics": {
         "scheme": ("str", "scheme"),
@@ -94,6 +97,13 @@ _SCHEMA = {
         "istride": ("int", "statistics_stride"),
         "time_mean": ("number", "statistics_start"),
     },
+    # 数字滤波的湍流入口（V1.0 计划 Step 7）：目标列文件、随机数种子、温度脉动的系数和来流速度
+    "digitalfilter": {
+        "target": ("path", "digitalfilter_target"),          # 目标列文件
+        "seed": ("seed", "digitalfilter_seed"),              # 随机数种子（非负整数）
+        "temperature": ("number", "digitalfilter_temperature"),  # chi，缺省 0.0
+        "u0": ("number", "digitalfilter_u0"),                # 来流速度，缺省 1.0，必须大于 0
+    },
 }
 
 # 字段只在列出的算例中生效；其余算例出现即报错，避免静默忽略。
@@ -110,6 +120,11 @@ _CASE_SCOPE = {
     "boundary.outlet_ghost": {"external_flow"},
     "case.inflow_profile": {"plate"},
     "boundary.inflow_profile": {"external_flow"},
+    "boundary.inflow": {"external_flow"},
+    "digitalfilter.target": {"external_flow"},
+    "digitalfilter.seed": {"external_flow"},
+    "digitalfilter.temperature": {"external_flow"},
+    "digitalfilter.u0": {"external_flow"},
     "case.p_grad": {"poiseuille"},
     "case.forcing_work": {"poiseuille"},
     "case.plate_x0": {"plate"},
@@ -284,6 +299,9 @@ def _validate_value(kind: str, value: Any, dotted: str, directory: Path) -> Any:
         return _check_number(value, dotted)
     if kind == "int":
         return _check_int(value, dotted)
+    if kind == "seed":
+        # 随机数种子：非负整数；负数在这里就报（带出处），语义检查不重复
+        return _check_int(value, dotted, minimum=0)
     if kind == "bool":
         return _check_bool(value, dotted)
     if kind == "dt":
@@ -314,6 +332,9 @@ _COLLECTION = {"collection_n": "N_coll", "collection_time": "time_coll",
                "collection_stride": "stridecoll", "collection_slices": "slices"}
 #: statistics 那一组的参数名 → JSON 键
 _STATISTICS = {"statistics_stride": "istride", "statistics_start": "time_mean"}
+#: digitalfilter 那一组的参数名 → JSON 键（V1.0 计划 Step 7）
+_DIGITALFILTER = {"digitalfilter_target": "target", "digitalfilter_seed": "seed",
+                  "digitalfilter_temperature": "temperature", "digitalfilter_u0": "u0"}
 
 
 def _check_slice(item: Any, dotted: str) -> dict[str, int]:
@@ -450,6 +471,40 @@ def _semantic_checks(values: dict[str, Any], sources: dict[str, str],
     if "statistics_start" in values and values["statistics_start"] < 0.0:
         raise ConfigError(blame(sources, "statistics_start",
                                "statistics.time_mean cannot be negative"))
+
+    # 数字滤波的湍流入口（V1.0 计划 Step 7）：模式二选一；选了 digital_filter 就要目标和种子（一起给）
+    # 加均值剖面；给了 digitalfilter 却没选 digital_filter 是配错了。temperature 和 u0 没给时
+    # 不补缺省值，用的人自己 getattr（缺省 0.0 和 1.0）。
+    given_df = [key for key in _DIGITALFILTER if key in values]
+    if "boundary_inflow" in values and values["boundary_inflow"] not in INFLOW_MODES:
+        raise ConfigError(blame(
+            sources, "boundary_inflow",
+            f"boundary.inflow needs \"profile\" or \"digital_filter\", got "
+            f"{values['boundary_inflow']!r}"))
+    if values.get("boundary_inflow") == "digital_filter":
+        missing = [key for key in ("digitalfilter_target", "digitalfilter_seed")
+                   if key not in values]
+        if missing:
+            raise ConfigError(blame(
+                sources, missing[0],
+                "boundary.inflow=\"digital_filter\" needs digitalfilter.target and "
+                "digitalfilter.seed together; missing "
+                f"{[_DIGITALFILTER[key] for key in missing]}"))
+        if "inflow_profile" not in values:
+            raise ConfigError(blame(
+                sources, "inflow_profile",
+                "boundary.inflow=\"digital_filter\" needs the mean inflow profile "
+                "boundary.inflow_profile: the digital-filter inlet fluctuates around it"))
+    elif given_df:
+        raise ConfigError(blame(
+            sources, "boundary_inflow",
+            "the digitalfilter group only applies with boundary.inflow=\"digital_filter\"; "
+            "give the mode or remove "
+            f"{sorted(_DIGITALFILTER[key] for key in given_df)}"))
+    if "digitalfilter_u0" in values and values["digitalfilter_u0"] <= 0.0:
+        raise ConfigError(blame(
+            sources, "digitalfilter_u0",
+            f"digitalfilter.u0 must be a positive number, got {values['digitalfilter_u0']:g}"))
 
 
 def load_config(path: str | os.PathLike[str],

@@ -43,6 +43,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from .axes import SIDES, grid_extent, side_axis
+from .errors import SetupError
 
 LAP = 4
 NVARS = 5
@@ -548,6 +549,15 @@ def write_faces(cons, faces, grid, inflow=None, farfield=None, phys=None):
     return cons
 
 
+def inlet_ghosts(cons, grid):
+    """从带鬼胞的守恒量里取出 i− 侧的四层鬼胞，返回 ``(5, LAP, nj, nk)``。
+
+    是数字滤波的 ``prepare`` 里那个转置的逆：历史的最外层在前面（:class:`digitalfilter.State`
+    的 ``history[:, 0]`` 是最外面一层），和检查点里的 ``_df_history`` 一个布局。"""
+    kz, jy, _ = _interior_window(grid)
+    return cons[:, kz, jy, :LAP].transpose(0, 3, 2, 1)
+
+
 def zero_nonperiodic_ghosts(f, bcs, preserve_inflow=False):
     """清除非周期方向的鬼层，周期方向保留交换值。
 
@@ -698,12 +708,15 @@ class BoundaryExecution:
     inflow: Any = None
     band: Optional[Tuple[int, ...]] = None
     phys: Any = None
+    # 数字滤波入口（V1.0 计划 Step 7）：那一块的 digitalfilter.Inlet；"profile"（缺省）是 None，
+    # 这时 prepare 的行为和以前逐位相同。
+    digital: Any = None
 
     def apply(self, q):
         """兼容入口：执行一次 ``prepare``，不再单独应用特殊回调。"""
         return self.prepare(q)
 
-    def prepare(self, q, zero_state_ghosts=False):
+    def prepare(self, q, inlet_history=None, zero_state_ghosts=False):
         """按“边界点赋值 → 鬼层 → 特殊回调”准备一次状态。
 
         ``write_faces`` 先写边界点，``fill_faces`` 再处理周期和清零面；
@@ -711,17 +724,37 @@ class BoundaryExecution:
 
         ``zero_state_ghosts`` 仅为旧调用兼容保留：鬼层规则已经统一到 halo，
         不再按算例开关。
+
+        数字滤波的块（``digital`` 不是 ``None``）跳过 i− 面的定常写入，把 ``inlet_history``
+        ``(5, LAP, nj, nk)``（这一阶段要用的入口四层鬼胞历史，最外层在前）装进 i− 侧的四层
+        鬼胞，第一个内点不写、让它自己演化；其余的面和回调都照旧。没开数字滤波时
+        ``inlet_history`` 必须是 ``None``，走的代码和以前完全一样。
         """
         del zero_state_ghosts
-        if self.faces:
-            q = write_faces(q, self.faces, self.grid,
-                            inflow=self.inflow, farfield=self.farfield,
-                            phys=self.phys)
-            q = fill_faces(q, self.faces, self.grid)
-        elif self.grid is not None:
-            q = fill_halos(q, self.bcs, grid_extent(self.grid, 0),
-                           grid_extent(self.grid, 1), grid_extent(self.grid, 2),
-                           farfield=self.farfield)
+        if self.digital is None:
+            if inlet_history is not None:
+                raise SetupError("inlet_history is only accepted on a digital-filter inlet block")
+            if self.faces:
+                q = write_faces(q, self.faces, self.grid,
+                                inflow=self.inflow, farfield=self.farfield,
+                                phys=self.phys)
+                q = fill_faces(q, self.faces, self.grid)
+            elif self.grid is not None:
+                q = fill_halos(q, self.bcs, grid_extent(self.grid, 0),
+                               grid_extent(self.grid, 1), grid_extent(self.grid, 2),
+                               farfield=self.farfield)
+            return q if self.callback is None else self.callback(q)
+        if inlet_history is None:
+            raise SetupError("the digital-filter inlet needs the inlet history of this stage; "
+                             "pass the state's history from digitalfilter.advance")
+        faces = tuple(face for face in self.faces
+                      if not (face.kind == INFLOW and face.side == "i-"))
+        if faces:
+            q = write_faces(q, faces, self.grid,
+                            inflow=self.inflow, farfield=self.farfield, phys=self.phys)
+        kz, jy, _ = _interior_window(self.grid)
+        q = q.at[:, kz, jy, :LAP].set(inlet_history.transpose(0, 3, 2, 1))
+        q = fill_faces(q, self.faces, self.grid)
         return q if self.callback is None else self.callback(q)
 
 
@@ -926,7 +959,7 @@ def build_execution(case: MappingABC, desc=None) -> BoundaryExecution:
                              band=band, inflow=inflow, phys=phys)
 
 
-def build_block_execution(grid, faces, inflow, farfield, phys) -> BoundaryExecution:
+def build_block_execution(grid, faces, inflow, farfield, phys, digital=None) -> BoundaryExecution:
     """CGNS 网格里一个块的边界执行器（第六步；V1.0 计划 Step 3.5 起只有一个 zone 的网格也走这里）。
 
     ``faces`` 只含物理面和块内周期面，按规范六侧顺序的子集给出；接口面不在
@@ -952,4 +985,4 @@ def build_block_execution(grid, faces, inflow, farfield, phys) -> BoundaryExecut
                      OUTFLOW) for axis in range(3))
     return BoundaryExecution("generic", bcs, None, faces, grid=grid,
                              farfield=farfield, band=dif_bound_from_faces(faces),
-                             inflow=inflow, phys=phys)
+                             inflow=inflow, phys=phys, digital=digital)

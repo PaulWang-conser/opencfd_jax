@@ -42,7 +42,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import boundary, mesh_cgns, runtime_config
+from . import boundary, digitalfilter, mesh_cgns, runtime_config
 from .axes import AXIS_NAMES, SIDES, side_axis
 from .boundary import LAP, PERIODIC, MeshInfo
 from .cases import (apply_forcing, check_inlet_profile, external_flow_faces, free_stream,
@@ -810,6 +810,69 @@ def _inlet_sides(topology) -> dict[str, list[str]]:
     return inlets
 
 
+def _digital_inlet(args, topology, inlets, rows, coords, params):
+    """数字滤波入口的装配（V1.0 计划 Step 7）：校验网格和入口面，从补了鬼胞的坐标里取三组
+    间距，读目标列文件，组出那一块的 :class:`digitalfilter.Inlet`。配置的错都报带出处的
+    ``ConfigError``。
+
+    只收一块的网格、入口恰好是它的 i− 一个面、k− 和 k+ 都是块内周期面。法向间距取入口
+    第一个内点那一列沿 j 的差对 k 的平均（末行复制末尾），展向间距取中点那条沿 k 的差的
+    平均；鬼胞间距取入口中点那一条上从外到里的三个差。均值剖面 ``rows[块名]`` (5, nj)
+    换成原始量，温度由 ``params.Cv`` 反算。"""
+    sources = getattr(args, "config_sources", None)
+
+    def bad(key, reason):
+        return runtime_config.ConfigError(
+            runtime_config.blame(sources, key, reason, case=args.case))
+
+    if len(topology.zones) != 1:
+        raise bad("boundary_inflow",
+                  f"the digital-filter inlet only supports a mesh with a single block, "
+                  f"this mesh has {len(topology.zones)}")
+    [zone] = topology.zones
+    if list(inlets) != [zone.name] or inlets[zone.name] != ["i-"]:
+        raise bad("boundary_inflow",
+                  f"the digital-filter inlet needs the single block's i- inflow face, got "
+                  f"{inlets or 'no inflow face'}")
+    for side in ("k-", "k+"):
+        face = topology.faces[(zone.name, side)]
+        if face.kind != PERIODIC_FACE:
+            raise bad("boundary_inflow",
+                      f"the digital-filter inlet needs the {side} face to be a periodic face "
+                      f"of the block, it is {face.kind}")
+    grid = Grid(*zone.vertex_size)
+    y = np.asarray(coords[zone.name]["Ayy"])[LAP:LAP + grid.nk, LAP:LAP + grid.nj, LAP]
+    step = np.diff(y, axis=1).mean(axis=0)          # 沿 j 的间距对 k 取平均，nj - 1 个
+    dy = np.append(step, step[-1])
+    if np.any(dy <= 0.0):
+        raise bad("boundary_inflow",
+                  "the j spacing at the inlet must be positive, got non-positive values")
+    dz = float(np.diff(np.asarray(
+        coords[zone.name]["Azz"])[LAP:LAP + grid.nk, LAP + grid.nj // 2, LAP]).mean())
+    if dz <= 0.0:
+        raise bad("boundary_inflow", "the k spacing at the inlet must be positive")
+    line = np.asarray(
+        coords[zone.name]["Axx"])[LAP + grid.nk // 2, LAP + grid.nj // 2, :LAP]
+    gaps = np.diff(line)                            # 三个间距，从最外层到最里层
+    if np.any(gaps <= 0.0):
+        raise bad("boundary_inflow",
+                  "the coordinates of the inlet's four ghost layers are not monotonic "
+                  f"(x from the outermost layer inward is {line.tolist()})")
+    rho = rows[zone.name][0]
+    u, v, w = rows[zone.name][1] / rho, rows[zone.name][2] / rho, rows[zone.name][3] / rho
+    mean = np.stack([rho, u, v, w,
+                     (rows[zone.name][4] / rho - 0.5 * (u * u + v * v + w * w)) / params.Cv])
+    try:
+        target = digitalfilter.read_target(args.digitalfilter_target, grid.nj)
+    except digitalfilter.SetupError as exc:
+        raise bad("digitalfilter_target", str(exc))
+    u0 = getattr(args, "digitalfilter_u0", 1.0)
+    plan = digitalfilter.build_plan(target, dy, dz, grid.nk, u0)
+    return digitalfilter.Inlet(plan=replace(plan, gaps=gaps), mean=jnp.asarray(mean),
+                               gamma=params.gamma, ama=params.Ama,
+                               temperature=getattr(args, "digitalfilter_temperature", 0.0))
+
+
 def _block_windows(note, zones):
     """旁记里各块的范围 [(start, stop)]，按 zone 的顺序，下标从 0 开始、左闭右开。
 
@@ -973,6 +1036,10 @@ def build_blocks(topology, args, whole=None) -> BlockSet:
             metrics[table.interface.zone][key][tuple(table.slots)] = (
                 metrics[table.interface.donor_zone][key][tuple(table.sources)])
 
+    # 数字滤波的湍流入口（V1.0 计划 Step 7）：选了 digital_filter 才装，只收一块的网格；
+    # 没选时是 None，装配的其余部分和以前完全一样。
+    digital = (_digital_inlet(args, topology, inlets, rows, coords, params)
+               if getattr(args, "boundary_inflow", None) == "digital_filter" else None)
     blocks = []
     for number, zone in enumerate(topology.zones):
         grid = Grid(*zone.vertex_size)
@@ -991,7 +1058,7 @@ def build_blocks(topology, args, whole=None) -> BlockSet:
         inlet = rows.get(zone.name)
         execution = boundary.build_block_execution(
             grid, faces, inflow=None if inlet is None else inlet.reshape(5, 1, grid.nj),
-            farfield=stream, phys=params)
+            farfield=stream, phys=params, digital=digital)
         initial = grid.alloc().at[grid.inner()].set(stream.reshape(5, 1, 1, 1))
         blocks.append(Block(
             name=zone.name, grid=grid, dxs=(1.0, 1.0, 1.0), axes=(0, 1, 2),
@@ -1282,6 +1349,8 @@ class StepTrace:
 
     ``viscous`` 是粘性打开时三个阶段的粘性分项 {块名: 数组}，关闭时是空元组。
     ``flux`` 是审计打开且粘性打开时三个阶段交换过的 ``Ev``，否则是空元组。
+    ``inlet`` 是数字滤波入口在整步终点（tₙ+dt）的新状态，``cold`` 是中点和终点两份各行的
+    最小温度 (2, nj)（χ 不为 0 时才有，否则是 ``None``）；没开数字滤波两个都是 ``None``。
     """
 
     final: dict
@@ -1292,6 +1361,8 @@ class StepTrace:
     audits: tuple
     viscous: tuple = ()
     flux: tuple = ()
+    inlet: Any = None
+    cold: Any = None
 
 
 class BlockKernels:
@@ -1367,6 +1438,10 @@ class BlockKernels:
                            if vis_order is not None else [])
         self.sources = tuple(block.sources for block in built.blocks)
         self.has_source = any(self.sources)
+        # 数字滤波入口（V1.0 计划 Step 7）：块集里那一个 execution.digital 不是 None 的块的
+        # Inlet，没有就是 None。solve_step 只给这一块传各阶段的入口历史。
+        self.digital = next((block.execution.digital for block in built.blocks
+                             if block.execution.digital is not None), None)
 
 
 def flux_kernel(block, order):
@@ -1456,7 +1531,7 @@ def compile_blocks(built: BlockSet, flux_scale, vis_order=None,
 
 
 def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
-               audit=False) -> StepTrace:
+               audit=False, inlet=None) -> StepTrace:
     """推进一个整步（R30），返回这一步各个阶段的量。
 
     每个阶段按固定顺序：各块从自己的原始阶段态出发完成物理准备；全块都准备好后，
@@ -1473,11 +1548,30 @@ def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
 
     这是指令级的唯一一份整步：多块在宿主端逐段调用各块的 jit 函数；单块（一块、没有接口）用
     :func:`whole_step` 把它整个编成一个 jit。
+
+    ``inlet`` 是数字滤波入口在 tₙ 的状态（:class:`digitalfilter.State`，V1.0 计划 Step 7）；
+    缺省 ``None``，路径与以前完全一样。不是 ``None`` 时按时刻表走：先推进两次、每次 dt/2，
+    得到中点（tₙ+dt/2）和终点（tₙ+dt）；三个阶段求右端项以前的入口历史依次是起点（tₙ）、
+    终点（q1 在 tₙ+dt）、中点（q2 在 tₙ+dt/2），整步末尾那次用终点；只交给带数字滤波的
+    那一块，别的块照旧。随机流只向前走。
     """
     names = kernels.names
     tables = kernels.tables if order is None else [
         kernels.tables[index] for index in order]
     count = len(names)
+
+    # 数字滤波的入口状态按时刻表推进两次；χ 不为 0 时记下中点和终点两份各行的最小温度，
+    # 推进循环拿去查 T <= 0（哪一行不正写在 :func:`advance.run` 里）。
+    inlet_end, cold, digital_block, histories = None, None, None, None
+    if inlet is not None:
+        digital = kernels.digital
+        middle, _, cold_mid = digitalfilter.advance(digital, inlet, dt / 2)
+        end, _, cold_end = digitalfilter.advance(digital, middle, dt / 2)
+        inlet_end, histories = end, (inlet.history, end.history, middle.history)
+        digital_block = next(n for n, block in enumerate(kernels.blocks)
+                             if block.execution.digital is not None)
+        if digital.temperature != 0.0:
+            cold = jnp.stack([cold_mid, cold_end])
 
     def swap_all(pieces):
         """全块同步交换一次，守恒量和 ``Ev`` 都走这里，读的都是交换前的快照。jit
@@ -1487,14 +1581,20 @@ def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
         swapped = exchange(tables, dict(zip(names, pieces)))
         return [swapped[name] for name in names]
 
-    def get_ready(stage):
+    def get_ready(stage, history=None):
         """物理准备，然后同步交换；返回 (准备好的各块, 准备并交换过的各块)。
 
         挂了回调时中间多一步：普通切口层归低侧那块管，把它的值同步给高侧那块
         （``kernels.sync``），两块在切口层上保持一份状态、切口处守恒。没挂回调时
-        ``kernels.sync`` 是 None，路径与以前相同。"""
-        ready = [prepare(state) if prepare is not None else state
-                 for prepare, state in zip(kernels.prepare, stage)]
+        ``kernels.sync`` 是 None，路径与以前相同。``history`` 是数字滤波这一阶段要用的
+        入口四层鬼胞历史，只交给带数字滤波的那一块；``None`` 时所有块的准备和以前完全一样。"""
+        if history is None:
+            ready = [prepare(state) if prepare is not None else state
+                     for prepare, state in zip(kernels.prepare, stage)]
+        else:
+            ready = [prepare(state, history) if n == digital_block else
+                     (prepare(state) if prepare is not None else state)
+                     for n, (prepare, state) in enumerate(zip(kernels.prepare, stage))]
         if kernels.sync is not None:
             ready = list(kernels.sync(*ready))
         return ready, swap_all(ready)
@@ -1508,7 +1608,8 @@ def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
     force, viscous, fluxes, prepared, audits = [], [], [], [], []
     stage, first, second = raw, None, None
     for index in range(3):
-        ready, state = get_ready(stage)
+        ready, state = (get_ready(stage, histories[index]) if inlet is not None
+                        else get_ready(stage))
         du = [rhs(q) for rhs, q in zip(kernels.rhs, state)]
         if kernels.vis_order is not None:
             own = [flux(q) for flux, q in zip(kernels.flux, state)]
@@ -1533,13 +1634,14 @@ def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
             stage = second
     third = [kernels.q3(raw[n], dt, second[n], force[2][name])
              for n, name in enumerate(names)]
-    ready, state = get_ready(third)
+    ready, state = get_ready(third, inlet_end.history) if inlet is not None else get_ready(third)
     prepared.append(dict(zip(names, state)))
     audits.append(get_audit(ready, state))
     return StepTrace(final=dict(zip(names, state)), du=tuple(force),
                      prepared=tuple(prepared), q1=dict(zip(names, first)),
                      q2=dict(zip(names, second)), audits=tuple(audits),
-                     viscous=tuple(viscous), flux=tuple(fluxes))
+                     viscous=tuple(viscous), flux=tuple(fluxes),
+                     inlet=inlet_end, cold=cold)
 
 
 def whole_step(kernels: BlockKernels):
@@ -1547,8 +1649,17 @@ def whole_step(kernels: BlockKernels):
 
     和多块在宿主端逐段调度的是同一个 :func:`solve_step`，同一段指令；两边编法不同，末位可能差一点
     （FP32 下见过 1 个 ulp）。返回的守恒量带鬼胞，到下一步开始以前有效（输入的缓冲已经捐出去了）。
+
+    数字滤波的块集（``kernels.digital`` 不是 ``None``）编出来的函数是 ``step(cons, dt, inlet) ->
+    (场, 新入口状态, 各行的最小温度)``：cons 仍然捐出，入口的状态是数据类的不可变值，推进返回
+    新的一份，不捐。
     """
     name = kernels.names[0]
+    if kernels.digital is not None:
+        return jax.jit(
+            lambda cons, dt, inlet: (lambda trace: (trace.final[name], trace.inlet, trace.cold))(
+                solve_step(kernels, {name: cons}, dt, inlet=inlet)),
+            donate_argnums=(0,))
     return jax.jit(
         lambda cons, dt: solve_step(kernels, {name: cons}, dt).final[name], donate_argnums=(0,))
 

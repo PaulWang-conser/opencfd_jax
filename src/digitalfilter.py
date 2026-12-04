@@ -73,9 +73,14 @@ class Plan:
     u0: float
 
 
+@jax.tree_util.register_dataclass
 @dataclass(frozen=True)
 class State:
-    """入口在一个时刻上的状态：上一次的滤波结果、随机器的 key 和四层鬼胞的历史。"""
+    """入口在一个时刻上的状态：上一次的滤波结果、随机器的 key 和四层鬼胞的历史。
+
+    注册成 pytree（vf、key、history 是叶子）：整步的 jit（``multiblock.whole_step``）把它
+    直接当参数传，推进返回新的一份。
+    """
 
     vf: Any           # (3, nj, nk) 上一次的滤波结果（乘 Cholesky 矩阵以前的），在显卡上
     key: Any          # jax.random 的 key
@@ -243,15 +248,20 @@ def _time_coeffs(dt, tau):
 
 
 def initial_state(inlet: Inlet, seed) -> State:
-    """起步的 :class:`State`：``vf`` 取一份空间滤波的结果（单位方差，不从零起步），
-    四层鬼胞历史都用均值剖面填满；数组精度跟着 ``inlet.mean`` 的 dtype。"""
+    """起步的 :class:`State`：``vf`` 取一份空间滤波的结果（单位方差，不从零起步），四层鬼胞历史
+    都用均值剖面填满；数组精度跟着 ``inlet.mean`` 的 dtype。"""
     plan = inlet.plan
     mean = jnp.asarray(inlet.mean)
     dtype = mean.dtype
+    rho, u, v, w, t = (mean[index] for index in range(5))
+    cv = inlet.cv
+    # history 存的是守恒量：均值剖面先换成守恒量再沿 k 铺开。
+    cons = jnp.stack([rho, rho * u, rho * v, rho * w,
+                      rho * (cv * t + 0.5 * (u * u + v * v + w * w))])
     key, subkey = jax.random.split(jax.random.key(seed))
     rf = jax.random.normal(subkey, (3, plan.nj + 2 * plan.half, plan.nk), dtype)
     vf = _spatial_filter(rf, jnp.asarray(plan.by, dtype), jnp.asarray(plan.bz, dtype), plan.nk)
-    history = jnp.broadcast_to(mean[:, None, :, None], (5, LAP, plan.nj, plan.nk))
+    history = jnp.broadcast_to(cons[:, None, :, None], (5, LAP, plan.nj, plan.nk))
     return State(vf=vf, key=key, history=history)
 
 
@@ -324,3 +334,49 @@ def key_data(key) -> np.ndarray:
 def key_from(data, impl):
     """:func:`jax.random.wrap_key_data`：从原始数据复原一个 key（``impl`` 取 ``key.impl``）。"""
     return jax.random.wrap_key_data(data, impl=impl)
+
+
+#: 检查点里数字滤波状态的三个附加数组（``src/io.py`` 也认 ``_df_`` 开头的名字）
+DF_ARRAYS = ("_df_vf", "_df_history", "_df_key")
+
+
+def to_checkpoint(state: State, inlet: Inlet):
+    """给检查点的两样：附加数组 {``_df_vf``、``_df_history``、``_df_key``}（取回主机的 numpy）和
+    ``_meta`` 的 ``digitalfilter`` 一节（布局、精度和决定滤波行为的参数；PRNG 实现记名字，
+    读回用 :func:`key_from` 复原）。"""
+    return ({"_df_vf": np.asarray(state.vf), "_df_history": np.asarray(state.history),
+             "_df_key": key_data(state.key)},
+            {"nj": int(inlet.plan.nj), "nk": int(inlet.plan.nk), "half": int(inlet.plan.half),
+             "u0": float(inlet.plan.u0), "temperature": float(inlet.temperature),
+             "dtype": str(np.asarray(state.vf).dtype), "impl": jax.random.key_impl(state.key)})
+
+
+def restore(arrays, info, inlet: Inlet) -> State:
+    """从检查点读回入口的状态；和这一次的 :class:`Inlet` 对不上时报 ``ConfigError``。
+
+    核对 ``_df_vf``、``_df_history`` 的形状和精度（跟着算例），以及 ``info`` 里记的半宽，
+    和 ``inlet.plan`` 对不上就报：原因里写 restart，提示用 ``time.restart`` 换一张检查点
+    或者从头算。key 用 ``info["impl"]`` 记的 PRNG 实现复原。"""
+    from . import runtime_config
+    plan = inlet.plan
+    dtype = np.asarray(inlet.mean).dtype
+    problems = []
+    for name, shape in (("_df_vf", (3, plan.nj, plan.nk)),
+                        ("_df_history", (5, LAP, plan.nj, plan.nk))):
+        array = np.asarray(arrays[name])
+        if array.shape != shape:
+            problems.append(f"{name} has shape {array.shape}, this run needs {shape}")
+        if array.dtype != dtype:
+            problems.append(f"{name} holds {array.dtype} arrays, this run is {dtype}")
+    if int(info.get("half", plan.half)) != int(plan.half):
+        problems.append(f"the checkpoint was written with half={info.get('half')!r}, "
+                        f"this run has half={plan.half}")
+    if problems:
+        raise runtime_config.ConfigError(runtime_config.blame(
+            None, "boundary_inflow",
+            "the digital-filter inlet state in the restart checkpoint does not match this run: "
+            + "; ".join(problems)
+            + "; use time.restart to pick another checkpoint, or start the run anew"))
+    return State(vf=jnp.asarray(arrays["_df_vf"], dtype=dtype),
+                 key=key_from(arrays["_df_key"], info.get("impl")),
+                 history=jnp.asarray(arrays["_df_history"], dtype=dtype))

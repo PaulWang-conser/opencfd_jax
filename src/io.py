@@ -110,6 +110,8 @@ def _json_array(value):
 
 #: 检查点里时间平均的累加状态（V1.0 计划 Step 6）：每个块一个数组和，名字是 ``_mean`` 加块号
 _MEAN_KEY = re.compile(r"_mean(\d+)")
+#: 检查点里数字滤波入口的状态（V1.0 计划 Step 7）：三个 ``_df_`` 开头的数组也是附加数组
+_DF_KEY = re.compile(r"_df_\w+")
 
 
 def load_mean(path):
@@ -132,6 +134,27 @@ def has_mean(path) -> bool:
         return any(_MEAN_KEY.fullmatch(name) for name in data.files)
 
 
+def load_df(path):
+    """检查点里数字滤波入口的状态（V1.0 计划 Step 7）：(三个 ``_df_`` 数组, ``_meta`` 的
+    ``digitalfilter`` 一节)。
+
+    没有这一节的检查点（没开数字滤波的运行写的）返回 ``(None, None)``；有这一节但三个数组
+    缺了任何一个，抛 ``CheckpointError``，指出缺的是哪个。数组名见
+    ``digitalfilter.DF_ARRAYS``。"""
+    from . import digitalfilter
+    with np.load(path) as data:
+        meta = json.loads(data["_meta"].tobytes().decode("utf-8"))
+        info = meta.get("digitalfilter") if isinstance(meta, dict) else None
+        if info is None:
+            return None, None
+        missing = [name for name in digitalfilter.DF_ARRAYS if name not in data.files]
+        if missing:
+            raise CheckpointError(
+                f"{path}: the checkpoint records a digital-filter inlet state but is missing "
+                f"the array(s) {missing}")
+        return {name: data[name] for name in digitalfilter.DF_ARRAYS}, info
+
+
 def load_checkpoint(path, phys=None, inner=None):
     """读回检查点，返回 (meta, 块清单, 各块的数组)。
 
@@ -151,7 +174,8 @@ def load_checkpoint(path, phys=None, inner=None):
                 raise CheckpointError(f"{path}: _meta is not an object")
             listed = "_blocks" in data.files
             keys = [name for name in data.files
-                    if name not in ("_meta", "_blocks") and not _MEAN_KEY.fullmatch(name)]
+                    if name not in ("_meta", "_blocks") and not _MEAN_KEY.fullmatch(name)
+                    and not _DF_KEY.fullmatch(name)]
             if keys and all(_BLOCK_KEY.fullmatch(name) for name in keys):
                 order = sorted(keys, key=lambda name: int(name[1:]))
                 if [int(name[1:]) for name in order] != list(range(len(order))):

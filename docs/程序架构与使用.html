@@ -66,7 +66,7 @@
   <a class="part" href="#start">1 写一个脚本就算</a>
   <a class="part" href="#boundary">2 设置特殊边界</a>
   <a class="part" href="#steps">3 一步一步算，接着算</a>
-  <a class="part" href="#config">4 配置的九组</a>
+  <a class="part" href="#config">4 配置的十组</a>
   <a class="part" href="#multi">5 多块网格</a>
   <a class="part" href="#script">6 特殊边界脚本（不走库时）</a>
   <a class="part" href="#layout">7 目录里有什么</a>
@@ -338,19 +338,20 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 </section>
 
 <section id="config">
-<h2>4 配置的九组</h2>
+<h2>4 配置的十组</h2>
 <p>配置就是交给 <code>oj.load</code> 的那个字典，结构和 <code>input.json</code> 相同。读文件也行：<code>oj.load("input.json")</code>。</p>
 <table>
 <tr><th style="width:13%">组</th><th>字段</th></tr>
 <tr><td><code>case</code></td><td><code>name</code>，配 CGNS 网格时写 <code>external_flow</code>；内置平板另用 <code>inflow_profile</code>、<code>p_grad</code>、<code>forcing_work</code>、<code>plate_x0</code>、<code>plate_x1</code>、<code>plate_h</code></td></tr>
 <tr><td><code>mesh</code></td><td><code>format</code>（builtin 或 cgns，只给 file 时自动推断）、<code>file</code></td></tr>
-<tr><td><code>boundary</code></td><td><code>aoa</code>、<code>aoss</code>、<code>wall_temperature</code>、<code>outlet_ghost</code>。<code>inflow_profile</code>：网格有入口面时必给</td></tr>
+<tr><td><code>boundary</code></td><td><code>aoa</code>、<code>aoss</code>、<code>wall_temperature</code>、<code>outlet_ghost</code>、<code>inflow</code>。<code>inflow_profile</code>：网格有入口面时必给</td></tr>
 <tr><td><code>physics</code></td><td><code>Re</code>、<code>Ama</code>、<code>ref_t</code>、<code>pr</code>、<code>tw</code></td></tr>
 <tr><td><code>numerics</code></td><td><code>scheme</code>、<code>vis_order</code>、<code>viscous</code>、<code>flux_scale</code>（CGNS 网格必给，内置网格不能给）</td></tr>
 <tr><td><code>time</code></td><td><code>dt</code>（必给）、<code>end_time</code>、<code>restart</code>、<code>resetmean</code></td></tr>
 <tr><td><code>output</code></td><td><code>dir</code>、<code>kstep_show</code>、<code>kstep_save</code>、<code>rolling_plt</code></td></tr>
 <tr><td><code>collection</code></td><td><code>N_coll</code>、<code>time_coll</code>、<code>stridecoll</code>、<code>slices</code></td></tr>
 <tr><td><code>statistics</code></td><td><code>istride</code>、<code>time_mean</code></td></tr>
+<tr><td><code>digitalfilter</code></td><td><code>target</code>、<code>seed</code>（必给）；<code>temperature</code>、<code>u0</code>（可选，缺省 0 和 1）</td></tr>
 </table>
 <p>顶层另有两个单值字段：<code>precision</code>（<code>fp64</code> 缺省，或 <code>fp32</code>）和 <code>specificboundary</code>（特殊边界脚本名，第 6 节）。</p>
 
@@ -372,6 +373,8 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 <tr><td><code>rolling_plt</code></td><td>缺省 <code>false</code>。<code>true</code> 时每个保存步存完 npz 顺手写一张 <code>&lt;前缀&gt;-field.plt</code>（见第 14 节）。只有 CGNS 网格能用。</td></tr>
 <tr><td><code>collection</code></td><td>切片保存，缺省不给。给了以后到 <code>time_coll</code> 的第一个完成步起，每 <code>stridecoll</code> 步把 <code>slices</code> 里每种各写一片（见第 14 节）。</td></tr>
 <tr><td><code>istride</code>、<code>time_mean</code></td><td>时间平均，缺省不给。几步采一个样本、从什么时候开始采，两个一起给（见第 14 节）。</td></tr>
+<tr><td><code>inflow</code></td><td>入口的模式：<code>profile</code> 是定常剖面，缺省；<code>digital_filter</code> 是数字滤波的湍流入口（见第 13 节）。</td></tr>
+<tr><td><code>digitalfilter</code></td><td>数字滤波入口的目标文件、种子、温度脉动的系数和来流速度，选了 <code>digital_filter</code> 才能给（见第 13 节）。</td></tr>
 <tr><td><code>Re</code>、<code>Ama</code>、<code>ref_t</code>、<code>pr</code></td><td>物性：雷诺数、马赫数、参考温度（K）、普朗特数。</td></tr>
 <tr><td><code>aoa</code>、<code>aoss</code></td><td>自由来流的方向，单位度，缺省 0。</td></tr>
 <tr><td><code>wall_temperature</code></td><td>壁温，无量纲，网格有壁面时必给。</td></tr>
@@ -641,10 +644,10 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
 <tr><td><code>main.py</code></td><td>227</td><td>命令行入口。<code>main</code> 解析参数、核对输入文件、建输出目录、分发出错；<code>run</code> 把选网格、建算例、启动、推进串起来。</td></tr>
-<tr><td><code>runner.py</code></td><td>409</td><td>启动，命令行和库共用：<code>select_mesh</code> 选网格（CGNS 的过入口校验、交回拓扑）；<code>prepare</code> 建算例（内置网格建好，CGNS 只存拓扑），返回 <code>Case</code>；<code>start</code> 装配（内置网格、CGNS 各一个私有函数）、打印启动信息，然后是两边同一段的续算、报告 CFL、从实际起点预热，返回 <code>StartedRun</code>。内置网格的 <code>single_kernels</code>、<code>single_stepper</code> 也在这里。</td></tr>
-<tr><td><code>advance.py</code></td><td>191</td><td>推进循环 <code>run(started)</code> 和它拿到的 <code>StartedRun</code>：取步长、走一步、按节奏诊断和存盘，开了 <code>rolling_plt</code> 时存完顺手写 plt。单块和多块共用。</td></tr>
+<tr><td><code>runner.py</code></td><td>451</td><td>启动，命令行和库共用：<code>select_mesh</code> 选网格（CGNS 的过入口校验、交回拓扑）；<code>prepare</code> 建算例（内置网格建好，CGNS 只存拓扑），返回 <code>Case</code>；<code>start</code> 装配（内置网格、CGNS 各一个私有函数）、打印启动信息，然后是两边同一段的续算、报告 CFL、从实际起点预热，返回 <code>StartedRun</code>。内置网格的 <code>single_kernels</code>、<code>single_stepper</code> 也在这里。</td></tr>
+<tr><td><code>advance.py</code></td><td>216</td><td>推进循环 <code>run(started)</code> 和它拿到的 <code>StartedRun</code>：取步长、走一步、按节奏诊断和存盘，开了 <code>rolling_plt</code> 时存完顺手写 plt。单块和多块共用。</td></tr>
 <tr><td><code>library.py</code></td><td>148</td><td>库接口 <code>load</code>、<code>run</code>、<code>steps</code>；精度按算例设、用完就还。</td></tr>
-<tr><td><code>runtime_config.py</code></td><td>699</td><td>读 <code>input.json</code> 或配置字典、校验、和命令行合并、推导输出前缀；报错时写清出处。</td></tr>
+<tr><td><code>runtime_config.py</code></td><td>754</td><td>读 <code>input.json</code> 或配置字典、校验、和命令行合并、推导输出前缀；报错时写清出处。</td></tr>
 <tr><td><code>init.py</code></td><td>158</td><td>内置网格的初始状态组装 <code>prepare</code>、<code>state_of</code>；特殊边界脚本的加载。</td></tr>
 <tr><td><code>config.py</code>、<code>errors.py</code></td><td>28、16</td><td>精度开关；三类异常 <code>ConfigError</code>、<code>SetupError</code>、<code>RuntimeExecutionError</code>。</td></tr>
 </table>
@@ -668,21 +671,22 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <tr><td><code>schemes.py</code></td><td>617</td><td>Steger–Warming 通量分裂；七种界面重构格式；边界带上的单侧与降阶通量公式。格式登记在 <code>SOLVE_SCHEMES</code>。WENO7 的负通量在壁面、远场附近用 M 型模板，这一处不跟原码（原码调错了宏，见 <code>docs/boundary_scheme_notes.md</code> 末尾）。</td></tr>
 <tr><td><code>solver.py</code></td><td>340</td><td>无粘右端项 <code>inviscid_rhs</code>；SSP-RK3 组合；对流 CFL 数。</td></tr>
 <tr><td><code>viscous.py</code></td><td>378</td><td>CD6 / CD8 导数、粘性应力和能量通量、通量散度；粘性通量 <code>Ev</code> 的鬼胞规则。</td></tr>
-<tr><td><code>boundary.py</code></td><td>955</td><td>统一边界层：鬼胞填充、壁面镜像、<code>Ev</code> 规则；边界执行器 <code>BoundaryExecution</code>；给边界函数的 <code>MeshInfo</code>。</td></tr>
+<tr><td><code>boundary.py</code></td><td>988</td><td>统一边界层：鬼胞填充、壁面镜像、<code>Ev</code> 规则；边界执行器 <code>BoundaryExecution</code>；给边界函数的 <code>MeshInfo</code>。</td></tr>
 </table>
 
 <h3>多块</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>multiblock.py</code></td><td>1803</td><td>最大的模块。拓扑校验 <code>build_topology</code>；交换表 <code>build_exchange_tables</code>；装配 <code>build_blocks</code>、单块的 <code>build_single</code>；编译 <code>compile_blocks</code>；整步 <code>solve_step</code>、<code>whole_step</code>；挂回调 <code>attach_boundaries</code>、<code>attach_script_boundaries</code>；切口层同步 <code>build_sync_tables</code>；入口 <code>enter</code>：放行校验、选 zone、拓扑校验（<code>runner.select_mesh</code> 调它）。</td></tr>
+<tr><td><code>multiblock.py</code></td><td>1914</td><td>最大的模块。拓扑校验 <code>build_topology</code>；交换表 <code>build_exchange_tables</code>；装配 <code>build_blocks</code>、单块的 <code>build_single</code>；编译 <code>compile_blocks</code>；整步 <code>solve_step</code>、<code>whole_step</code>；挂回调 <code>attach_boundaries</code>、<code>attach_script_boundaries</code>；切口层同步 <code>build_sync_tables</code>；入口 <code>enter</code>：放行校验、选 zone、拓扑校验（<code>runner.select_mesh</code> 调它）。</td></tr>
 </table>
 
 <h3>输出</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>io.py</code></td><td>517</td><td>检查点的读写；续算的起点 <code>restore_run</code>；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
+<tr><td><code>io.py</code></td><td>541</td><td>检查点的读写；续算的起点 <code>restore_run</code>；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
 <tr><td><code>ana.py</code></td><td>26</td><td>每个显示步的一行诊断。</td></tr>
 <tr><td><code>statistics.py</code></td><td>130</td><td>时间平均：采样计划、各块的累加器、<code>_FILEm.npz</code>、检查点里的累加状态。</td></tr>
+<tr><td><code>digitalfilter.py</code></td><td>382</td><td>数字滤波湍流入口的生成器：读目标文件、卷积核、Cholesky 矩阵、推进一次、检查点里的入口状态。</td></tr>
 <tr><td><code>slices.py</code></td><td>130</td><td>切片保存：读 <code>collection</code> 的取片计划、块号和区间对着块核、每片写一个 npz。</td></tr>
 <tr><td><code>tecplot.py</code></td><td>228</td><td>Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 <code>outputest/snapshot_to_plt.py</code> 共用的编码器。</td></tr>
 <tr><td><code>infile.py</code></td><td>94</td><td>读原码的 in 文件，内置算例和测试用。</td></tr>
@@ -759,6 +763,20 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 
 <h3>入口剖面</h3>
 <p>整张网格里只要有 <code>BCInflow</code> 面，就必须给剖面文件；没有入口面就不能给，给了也报错。文件是文本：第一行是表头，不读；后面每行五个数 <code>y rho u v T</code>，用空格或逗号分开；行数必须等于整张网格 j 方向的点数，程序不插值；w 取 0。多块上，有入口面的块按旁记里自己的位置取剖面的行。</p>
+
+<h3>数字滤波的湍流入口</h3>
+<p>2026-12-04 起。在 <code>boundary</code> 里给 <code>inflow: "digital_filter"</code>，入口就不再是定常的剖面，而是在均值剖面上叠加随时间变化的湍流脉动，做法照 STREAmS 的数字滤波。均值剖面 <code>inflow_profile</code> 照旧要给，另给一组 <code>digitalfilter</code>：</p>
+<pre><code>"boundary": {"inflow": "digital_filter", "inflow_profile": "mean.dat", ...},
+"digitalfilter": {"target": "stress.dat", "seed": 7, "temperature": 0.0, "u0": 1.0}</code></pre>
+<ul>
+  <li><code>target</code>：带表头的列文件。第一行是表头，不读；后面每行十个数 <code>y uu uv uw vv vw ww Lx Ly Lz</code>，前六个是雷诺应力张量的分量（本程序速度单位的平方），后三个是流向、法向、展向的积分长度尺度。行数等于入口 j 向的点数，不插值。每一行的应力矩阵半正定即可，壁面那一行可以全是 0。</li>
+  <li><code>seed</code>：随机数种子，非负整数。</li>
+  <li><code>temperature</code>：温度脉动的系数 χ，缺省 0（只扰动速度）。不为 0 时温度跟着流向的速度脉动反着变：T′ = −χ(γ−1)Ma²·ū·u′；每一行压力不变，密度 ρ = ρ̄T̄/T。高斯脉动没有界，χ 不为 0 时温度可能变成负的，程序每一步查一次，查到就停算，报出是哪个阶段、哪一行。</li>
+  <li><code>u0</code>：把长度尺度换成时间尺度的来流速度，也是搬鬼胞历史的速度，缺省 1，必须大于 0。</li>
+</ul>
+<p>每个时间步从当前入口状态出发按时间顺序推进两次、各 dt/2，三个 RK 阶段按各自的时刻取入口状态，随机数只向前走。入口外侧的四层鬼胞存前几个时刻的入口面，每推进一次按 u0·dt/2 往里搬一步（速度和温度线性插值，密度由这一行的压力反算），新的入口面写在最外面一层；第一个内点不固定成剖面，让它自己演化。启动时核一条：u0·dt/2 不能超过入口鬼胞的最小间距，越了报配置错误。</p>
+<p><b>限制</b>：只收一块的网格、i− 方向的入口、k 方向是块内周期面。可以和特殊边界脚本、库的边界函数同时用，回调在入口写完以后执行，回调改了入口面就以回调为准。启动信息里多一行 <code>digital-filter: half=…</code>，是卷积核的半宽，按截断误差自适应。</p>
+<p>检查点里多三个数组（<code>_df_vf</code>、<code>_df_history</code>、<code>_df_key</code>），<code>_meta</code> 里多一节 <code>digitalfilter</code>。续算默认读回，入口逐位接上；没开数字滤波时写的检查点没有这一节，就从种子起步，启动时提示一句；<code>_meta</code> 说有、数组却缺了，报检查点错误。</p>
 
 <h3>出口</h3>
 <p>缺省的 <code>keep</code> 是原码的做法：出口外面不赋值，鬼胞保持原值，external_flow 的初场里是零。<code>copy</code> 是零梯度：四层鬼胞取紧挨着的那层内点。它只改状态的鬼胞，粘性通量的出口鬼胞照旧清零。<b>两种做法在出口附近的结果差别很大</b>，做定量对照时要留意选的是哪种。</p>

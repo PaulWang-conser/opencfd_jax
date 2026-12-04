@@ -167,19 +167,20 @@ JSON 的字段保持程序默认值：
 python -m opencfd_jax.src.main --config opencfd_jax/experiment/cases/sod_1step.json
 ```
 
-JSON 分九组，另有顶层的两个单值字段：
+JSON 分十组，另有顶层的两个单值字段：
 
 | 组 | 字段 |
 |---|---|
 | `case` | `name`；内置网格的 `plate` 用的 `inflow_profile`（可以不给）、`p_grad`、`forcing_work`、`plate_x0`、`plate_x1`、`plate_h` |
 | `mesh` | `format`（`builtin`/`cgns`）、`file` |
-| `boundary` | `aoa`、`aoss`（自由来流的攻角、侧滑角，单位是度，缺省 0）；`wall_temperature`（壁面的无量纲温度，`external_flow` 必须给）；`inflow_profile`（入口剖面文件，网格有 `BCInflow` 面时必须给，见 1.3）；`outlet_ghost`（出口状态鬼层，`keep` 是缺省，`copy` 是零梯度）。这几项只有 JSON 能给，命令行没有对应的选项（入口剖面另可以用 `--inflow-profile`） |
+| `boundary` | `aoa`、`aoss`（自由来流的攻角、侧滑角，单位是度，缺省 0）；`wall_temperature`（壁面的无量纲温度，`external_flow` 必须给）；`inflow_profile`（入口剖面文件，网格有 `BCInflow` 面时必须给，见 1.3）；`inflow`（入口的模式：`profile` 是定常剖面，缺省；`digital_filter` 是数字滤波的湍流入口，见 1.3）；`outlet_ghost`（出口状态鬼层，`keep` 是缺省，`copy` 是零梯度）。这几项只有 JSON 能给，命令行没有对应的选项（入口剖面另可以用 `--inflow-profile`） |
 | `physics` | `Re`、`Ama`、`ref_t`、`pr`、`tw`（内置网格的 plate 用的壁温，缺省与来流同温） |
 | `numerics` | `scheme`、`vis_order`、`viscous`、`flux_scale`（CGNS 网格的三轴参考尺度，每张都要给，见 1.4） |
 | `time` | `dt`（必填）、`end_time`、`restart`、`resetmean` |
 | `output` | `dir`、`kstep_show`、`kstep_save`、`rolling_plt` |
 | `collection` | `N_coll`、`time_coll`、`stridecoll`、`slices` |
 | `statistics` | `istride`、`time_mean` |
+| `digitalfilter` | `target`、`seed`（必给）；`temperature`、`u0`（可选，缺省 0 和 1） |
 
 顶层的两个单值字段是 `precision`（`fp64` 或 `fp32`）和 `specificboundary`
 （`src/special_boundaries/` 下的脚本名，与 plate、channel 互斥；单块和多块都能配）。
@@ -277,6 +278,32 @@ GPU 上第一次编译比 CPU 慢得多（plate 的 CGNS 网格约 15 秒，CPU 
 j 方向的点数，程序不插值；`w` 取 0。入口面只认 i 方向法向的。多块网格上，有入口面的块用旁记
 里自己的位置取剖面的行（1.4）。参考网格 `Grid/testcgnstest.cgns` 有入口面，配的是一份常数
 剖面 `Grid/testcgnstest-inlet-const.dat`，每一行都是自由来流的值。
+
+**数字滤波的湍流入口**（2026-12-04 起，V1.0 计划 Step 7）。在 `boundary` 里给 `inflow: "digital_filter"`，
+入口就不再是定常的剖面，而是在均值剖面上叠加随时间变化的湍流脉动，做法照 STREAmS 的数字滤波。均值剖面
+`inflow_profile` 照旧要给，另给一组 `digitalfilter`：
+
+- `target`：带表头的列文件。第一行是表头，不读；后面每行十个数 `y uu uv uw vv vw ww Lx Ly Lz`，前六个是
+  雷诺应力张量的分量（本程序速度单位的平方），后三个是流向、法向、展向的积分长度尺度。行数等于入口 j 向
+  的点数，不插值。每一行的应力矩阵半正定即可，壁面那一行可以全是 0。
+- `seed`：随机数种子，非负整数。
+- `temperature`：温度脉动的系数 χ，缺省 0（只扰动速度）。不为 0 时温度跟着流向的速度脉动反着变：
+  T′ = −χ(γ−1)Ma²·ū·u′；每一行压力不变，密度 ρ = ρ̄T̄/T。高斯脉动没有界，χ 不为 0 时温度可能变成负的，
+  程序每一步查一次，查到就停算，报出是哪个阶段、哪一行。
+- `u0`：把长度尺度换成时间尺度的来流速度，也是搬鬼胞历史的速度，缺省 1，必须大于 0。
+
+每个时间步从当前入口状态出发按时间顺序推进两次、各 dt/2，三个 RK 阶段按各自的时刻取入口状态，随机数只
+向前走。入口外侧的四层鬼胞存前几个时刻的入口面，每推进一次按 u0·dt/2 往里搬一步（速度和温度线性插值，
+密度由这一行的压力反算），新的入口面写在最外面一层；第一个内点不固定成剖面，让它自己演化。启动时核一条：
+u0·dt/2 不能超过入口鬼胞的最小间距，越了报配置错误。
+
+限制：只收一块的网格、i− 方向的入口、k 方向是块内周期面。可以和特殊边界脚本、库的边界函数同时用，回调在
+入口写完以后执行，回调改了入口面就以回调为准。启动信息里多一行 `digital-filter: half=…`，是卷积核的半宽，
+按截断误差自适应。
+
+检查点里多三个数组（`_df_vf`、`_df_history`、`_df_key`），`_meta` 里多一节 `digitalfilter`。续算默认读回，
+入口逐位接上；没开数字滤波时写的检查点没有这一节，就从种子起步，启动时提示一句；`_meta` 说有、数组却缺了，
+报检查点错误。
 
 **`input.json` 的写法。** 单块、网格有入口面的样子，就是仓库里的 `src/input.json`：
 
@@ -1307,6 +1334,7 @@ python -m opencfd_jax.src.main --case plate `
 | `tecplot.py`       | Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 `outputest/snapshot_to_plt.py` 共用的编码器 |
 | `slices.py`        | 切片保存：读 `collection` 的取片计划、块号和区间对着块核、每片写一个 npz |
 | `statistics.py`    | 时间平均：采样计划、各块的累加器、`_FILEm.npz`、检查点里的累加状态 |
+| `digitalfilter.py` | 数字滤波湍流入口的生成器：读目标文件、卷积核、Cholesky 矩阵、推进一次、检查点里的入口状态 |
 | `utils/exact_riemann.py` | Sod 的 Riemann 精确解，仅用于验证           |
 | `utils/clbl.py` | 可压层流边界层的逐站推进（CLBL 的转写），给算例算入口剖面 |
 | `utils/wall_jets.py` | 壁面射流的边界函数：速度入口 `sine_jet`、压力入口 `pressure_jet`（圆孔、矩形区），运行脚本里交给库的 `boundary=` |

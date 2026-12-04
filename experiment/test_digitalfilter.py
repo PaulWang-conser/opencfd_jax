@@ -14,7 +14,8 @@
   7. 搬鬼胞历史：往里挪一层，已知的四层原始量、已知的间距，手算出期望的四层（速度和温度线性
      插值，密度由行压力反算）；每层的 rho*T 都不变；
   8. 统计（独立跑生成器，不接求解器）：40000 步的均值、六个协方差、展向/时间的相关（用 uf）、
-     法向相关（用乘 Cholesky 以前的 vf 第 0 分量）、壁面行全 0；样本用累加器边跑边加。
+     法向相关（用乘 Cholesky 以前的 vf 第 0 分量）、壁面行全 0；步和累加都留在显卡上（lax.scan）；
+  9. FP32：关掉 x64，initial_state 的数组是 float32、jit 的 advance 能跑，dt/tau 很小时 c 不为 0。
 """
 
 import math
@@ -402,42 +403,41 @@ def test_statistics_of_generated_fluctuations(tmp_path):
                                 temperature=0.0)
     state = digitalfilter.initial_state(inlet, seed=1234)
     amat = jnp.asarray(plan.amat)
+    jc = nj // 2
+    steps = 40000   # a≈0.969，积分自相关时间约 63 步；展向 64 个点里独立的只有 6 个上下，多跑
 
-    @jax.jit
-    def step(vf, key, history):
+    # 40000 步和累加都在显卡上（jax.lax.scan），跑完再取回：逐步同步回主机太慢（2026-12-05）
+    def body(carry, _):
+        vf, key, history = carry
         new_state, _, _ = digitalfilter.advance(
             inlet, digitalfilter.State(vf=vf, key=key, history=history), dt)
         uf = jnp.einsum("mlj,ljk->mjk", amat, new_state.vf)   # 乘完 Cholesky 的速度脉动
-        return new_state.vf, new_state.key, new_state.history, uf
+        flat = uf[:, jc, :]                                   # (3, nk) 中心行
+        center = uf[:, jc, nk // 2]                           # (3,) 中间那个点
+        vf0 = new_state.vf[0]                                 # (nj, nk) 乘 Cholesky 以前的第 0 分量
+        return (new_state.vf, new_state.key, new_state.history), (
+            uf.sum(axis=-1),                                  # 均值用：Σ_k uf
+            jnp.einsum("mjk,njk->mnj", uf, uf),               # 协方差用：Σ_k uf_m uf_n
+            jnp.sum(flat ** 2),                               # 展向：平方和
+            jnp.sum(flat * jnp.roll(flat, -1, axis=-1)),      # 展向：滞后 1 的分子
+            jnp.sum(flat * jnp.roll(flat, -2, axis=-1)),      # 展向：滞后 2 的分子
+            jnp.sum(vf0[jc] ** 2),                            # 法向：中心行（乘 Cholesky 以前）
+            jnp.sum(vf0[jc + 1] ** 2),                        # 法向：相邻行
+            jnp.sum(vf0[jc] * vf0[jc + 1]),                   # 法向：分子
+            center)                                           # 时间相关用
 
-    jc = nj // 2
-    steps = 40000   # a≈0.969，积分自相关时间约 63 步；展向 64 个点里独立的只有 6 个上下，多跑
-    sum_uf = np.zeros((3, nj))           # 均值：Σ_{t,k} uf
-    sum_ufuf = np.zeros((3, 3, nj))      # 协方差：Σ_{t,k} uf_m uf_n
-    span_sq = span1 = span2 = 0.0        # 展向：中心行的平方和与滞后 1、2 的分子
-    norm_sq0 = norm_sq1 = norm_num = 0.0  # 法向：vf 的第 0 个分量，中心行和相邻行
-    time_cur = time_prev = time_num = 0.0  # 时间：中心行中间点的平方和与滞后 1 的分子
-    prev_center = None
-    vf, key, history = state.vf, state.key, state.history
-    for _ in range(steps):
-        vf, key, history, uf = step(vf, key, history)
-        uf_np = np.asarray(uf)
-        sum_uf += uf_np.sum(axis=-1)
-        sum_ufuf += np.einsum("mjk,njk->mnj", uf_np, uf_np)
-        flat = uf_np[:, jc, :]                                   # (3, nk)
-        span_sq += float(np.sum(flat ** 2))
-        span1 += float(np.sum(flat * np.roll(flat, -1, axis=-1)))
-        span2 += float(np.sum(flat * np.roll(flat, -2, axis=-1)))
-        vf0 = np.asarray(vf)[0]      # 乘 Cholesky 以前的第 0 个分量：相邻两行 A 不同，用 uf 的
-        norm_sq0 += float(np.sum(vf0[jc] ** 2))          # 话分量合起来的相关不是核的相关
-        norm_sq1 += float(np.sum(vf0[jc + 1] ** 2))
-        norm_num += float(np.sum(vf0[jc] * vf0[jc + 1]))
-        center = uf_np[:, jc, nk // 2]                           # (3,)
-        time_cur += float(np.sum(center ** 2))
-        if prev_center is not None:
-            time_num += float(np.sum(prev_center * center))
-            time_prev += float(np.sum(prev_center ** 2))
-        prev_center = center
+    (_, _, _), (sum_uf, sum_ufuf, span_sq, span1, span2, norm_sq0, norm_sq1, norm_num,
+                centers) = jax.lax.scan(body, (state.vf, state.key, state.history),
+                                        xs=None, length=steps)
+    sum_uf = np.asarray(sum_uf).sum(axis=0)                       # (3, nj) scan 的输出是逐步的，对时间求和
+    sum_ufuf = np.asarray(sum_ufuf).sum(axis=0)                   # (3, 3, nj)
+    span_sq, span1, span2 = float(np.sum(span_sq)), float(np.sum(span1)), float(np.sum(span2))
+    norm_sq0, norm_sq1, norm_num = (float(np.sum(norm_sq0)), float(np.sum(norm_sq1)),
+                                    float(np.sum(norm_num)))
+    centers = np.asarray(centers)                                 # (steps, 3)
+    time_num = float(np.sum(centers[1:] * centers[:-1]))
+    time_cur = float(np.sum(centers[1:] ** 2))
+    time_prev = float(np.sum(centers[:-1] ** 2))
 
     # 均值接近 0：阈值 0.05 乘该行应力的最大对角元，最小 1e-3。
     sample_mean = sum_uf / (steps * nk)                                      # (3, nj)
@@ -476,3 +476,37 @@ def test_statistics_of_generated_fluctuations(tmp_path):
     # 壁面那一行（应力全 0）的 uf 全是 0。
     assert np.all(sum_uf[:, 0] == 0.0)
     assert np.all(sum_ufuf[:, :, 0] == 0.0)
+
+
+def test_fp32_run_and_recursion_coefficients(tmp_path):
+    """关掉 x64：initial_state 的数组是 float32，jit 的 advance 能跑；dt/tau 很小时 c 不为 0。
+
+    FP32 下 expm1 保住低位：c² = -expm1(-pi*dt/tau)，dt/tau = 1e-8 时 c 约 1.8e-4；
+    写成 sqrt(1 - exp(...)) 就丢成 0 了，脉动就不会随时间更新。
+    """
+    config.disable_x64()
+    try:
+        path = tmp_path / "target.dat"
+        _write_target(path, [_stress_row(0.0, np.diag([1.0, 1.0, 1.0]), (1.0, 1.0, 1.0))])
+        target = digitalfilter.read_target(path, nj=1)
+        plan = replace(digitalfilter.build_plan(target, dy=np.array([0.5]), dz=0.5, nk=8, u0=1.0),
+                       gaps=(0.5, 0.5, 0.5))
+        mean = np.zeros((5, 1))
+        mean[0] = 1.0
+        mean[1] = 1.0
+        mean[4] = 1.0
+        inlet = digitalfilter.Inlet(plan=plan, mean=jnp.asarray(mean), gamma=1.4, ama=0.8,
+                                    temperature=0.0)
+        assert inlet.mean.dtype == jnp.float32
+        state = digitalfilter.initial_state(inlet, seed=5)
+        assert state.vf.dtype == jnp.float32 and state.history.dtype == jnp.float32
+        step = jax.jit(lambda vf, key, history: digitalfilter.advance(
+            inlet, digitalfilter.State(vf=vf, key=key, history=history), 1e-4))
+        new_state, plane, t_row_min = step(state.vf, state.key, state.history)
+        assert new_state.vf.dtype == jnp.float32
+        assert plane.dtype == jnp.float32 and t_row_min.dtype == jnp.float32
+        assert np.all(np.isfinite(np.asarray(plane)))
+        a, c = digitalfilter._time_coeffs(jnp.float32(1e-8) * 2.0, 2.0)   # dt/tau = 1e-8
+        assert float(c) != 0.0 and 0.0 < float(a) ** 2 + float(c) ** 2 < 1.0 + 1e-6
+    finally:
+        config.enable_x64()
