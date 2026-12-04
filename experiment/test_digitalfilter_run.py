@@ -46,12 +46,16 @@ DT = 1e-4
 pytestmark = pytest.mark.skipif(not SOURCE.exists(), reason="reference mesh missing")
 
 
-def _target(tmp_path, nj=40, stress=1.0e-4, length=0.1):
-    """目标列文件：第 0 行（壁面）应力全 0，其余行对角元 stress、长度尺度 length。"""
+def _target(tmp_path, nj=40, stress=1.0e-4, length=0.1, length_x=None, length_z=None):
+    """目标列文件：第 0 行（壁面）应力全 0，其余行对角元 stress；Ly=length，
+    Lx/Lz 缺省同 length（给 ``length_x``/``length_z`` 可单独设）。"""
     lines = ["y uu uv uw vv vw ww Lx Ly Lz"]
+    lx = length if length_x is None else length_x
+    lz = length if length_z is None else length_z
     for j in range(nj):
         diagonal = 0.0 if j == 0 else stress
-        rows = [0.01 * j, diagonal, 0.0, 0.0, diagonal, 0.0, diagonal, length, length, length]
+        rows = [0.01 * j, diagonal, 0.0, 0.0, diagonal, 0.0, diagonal,
+                lx, length, lz]
         lines.append(", ".join(repr(float(v)) for v in rows))
     path = tmp_path / "target.dat"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
