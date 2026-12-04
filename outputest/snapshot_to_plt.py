@@ -4,7 +4,7 @@
 
 离线转换：把存下来的检查点转成 Tecplot 能读的文件。编码器（写 v112 和读回自检）在
 opencfd_jax/src/tecplot.py，和运行中的滚动输出（output.rolling_plt）是同一份；本脚本只管读快照、
-找坐标和命令行。不依赖 Tecplot 程序（不用 preplot / tecplot.exe）。
+找坐标和命令行。脚本要从仓库里跑，或者在装了 opencfd_jax 的环境里跑（它要导入项目包）。不依赖 Tecplot 程序（不用 preplot / tecplot.exe）。
 
 第八步起的检查点每块一个数组 b{块号}，第一根轴依次是 rho, u, v, w, T，数组形状
 (nz, ny, nx)，x 变化最快。多块的检查点不转（只导出一块会丢掉其余的，也没有各块的坐标），报错。

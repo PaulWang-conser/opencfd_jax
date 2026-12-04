@@ -5,13 +5,15 @@
   2. 一块一个 zone，名字是块名；坐标和流场是这一块内区的真值，变量依次是 x、y、z、ρ、u、v、w、T、
      p、Ma，一律 float32；p、Ma 按算例的 gamma、Ama 现算；
   3. 每个保存步替换同一个文件，zone 的时间和辅助数据记着这一步的步号和时间；
-  4. 写失败就停算：报运行期错误，这一步的 npz 留着，旧的 plt 原样不动，临时文件不留；
+  4. 写失败就停算：报运行期错误，这一步的 npz 留着，旧的 plt 原样不动，临时文件不留；清理也失败时
+     报的还是真正的原因；两个运行往同一个文件写，临时文件各是各的；
   5. 内置算例开了报配置错误（没有坐标，写不了），命令行只输出一行；
   6. 编码器本身：float32、float64 两种精度写出去读得回来，几个 zone 各是各的（离线转换脚本
-     和滚动输出共用这一份）。
+     和滚动输出共用这一份）；不改调用方的字典。
 """
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -59,7 +61,7 @@ def test_each_save_replaces_one_file_with_one_zone_per_block(tmp_path):
     """多块：一块一个 zone，坐标、流场、派生量都是这一块内区的真值；第二个保存步替换第一个写的。"""
     out, args = _run(tmp_path, 2, rolling_plt=True)
     path = out / f"{args.out_prefix}-field.plt"
-    assert path.exists() and not (out / f"{args.out_prefix}-field.plt.tmp").exists()
+    assert path.exists() and not list(out.glob("*.tmp"))
     plt = tecplot.read_plt(path)
     assert plt["title"] == f"{args.case} step 2 t={2 * DT:g}"
     assert plt["variables"] == list(tecplot.VARIABLES)
@@ -114,9 +116,51 @@ def test_a_failed_write_stops_the_run_and_keeps_the_old_file(tmp_path, monkeypat
         main.run(args)
     assert isinstance(bad.value.__cause__, OSError)
     assert old.read_bytes() == b"the previous picture"
-    assert not (out / "x2-field.plt.tmp").exists()
+    assert not list(out.glob("*.tmp"))
     assert (out / io.checkpoint_name("x2", 1)).exists()        # 这一步的 npz 已经写好，留着
     assert not (out / io.checkpoint_name("x2", 2)).exists()    # 停在这一步
+
+
+def test_a_cleanup_failure_does_not_hide_the_original_cause(tmp_path, monkeypatch):
+    """替换失败、接着临时文件也删不掉：报的还是替换失败（真正的原因），删不掉的那一个作为附注
+    写在同一行里（sol 第 19 轮）。"""
+    out = tmp_path / "out"
+    out.mkdir()
+    args = support.run_args("x2", out_dir=str(out), end_time=DT, kstep_save=1, kstep_show=1,
+                            rolling_plt=True)
+
+    def replace(*_, **__):
+        raise OSError("No space left on device")
+
+    def remove(*_, **__):
+        raise OSError("cannot remove")
+    monkeypatch.setattr(tecplot.os, "replace", replace)
+    monkeypatch.setattr(tecplot.os, "remove", remove)
+    with pytest.raises(RuntimeExecutionError) as bad:
+        main.run(args)
+    assert "No space left on device" in str(bad.value.__cause__)
+    assert "could not be removed: cannot remove" in str(bad.value)
+    assert len(list(out.glob("*.tmp"))) == 1                 # 删不掉的那一个留在那儿，名字在附注里
+
+
+def test_two_writes_to_one_target_do_not_share_a_temporary_file(tmp_path, monkeypatch):
+    """两个运行往同一个文件写：第一个写到“正要替换”时，第二个已经整个写完。临时文件各是各的，
+    最后留下的是第一个写的那张完整的图，没有临时文件留下。"""
+    zone = {"name": "a", "i": 2, "j": 2, "k": 2, "solution_time": 0.0, "aux": [],
+            "data": np.arange(10 * 8, dtype=np.float64)}
+    path = tmp_path / "t.plt"
+    real_replace = os.replace
+    nested = []
+
+    def reentrant(src, dst):
+        if not nested:                       # 第一个写到这里时，第二个从头到尾写完
+            nested.append(True)
+            tecplot.write_plt("second", list(tecplot.VARIABLES), [zone], dst)
+        real_replace(src, dst)
+    monkeypatch.setattr(tecplot.os, "replace", reentrant)
+    tecplot.write_plt("first", list(tecplot.VARIABLES), [zone], path)
+    assert tecplot.read_plt(path)["title"] == "first"
+    assert not list(tmp_path.glob("*.tmp"))
 
 
 def test_a_builtin_case_refuses_the_switch(tmp_path):
@@ -148,7 +192,9 @@ def test_the_encoder_round_trips_every_zone(tmp_path, precision, dtype):
     path = tmp_path / "t.plt"
     path.write_bytes(b"stale")
     tecplot.write_plt("title", list(tecplot.VARIABLES), zones, path, precision)
-    assert not (tmp_path / "t.plt.tmp").exists()
+    assert not list(tmp_path.glob("*.tmp"))
+    assert zones[0] == {"name": "a", "i": 4, "j": 3, "k": 2, "solution_time": 0.25,      # 不改调用方的字典
+                        "aux": [("step", "7")], "data": zones[0]["data"]}
     plt = tecplot.read_plt(path)
     assert plt["title"] == "title" and plt["variables"] == list(tecplot.VARIABLES)
     assert plt["trailing"] == 0 and len(plt["zones"]) == 2

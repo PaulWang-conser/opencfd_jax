@@ -62,7 +62,8 @@ output/sod-istep-00000100.npz
 u、v、w、T、p、Ma（p = ρT/(γ·Ma∞²)，Ma = Ma∞·|V|/√T），一律 float32。先写临时文件、写完才
 替换；写失败就停算，这一步的 npz 留着，旧的 plt 不动。只有 CGNS 网格能写，内置算例开了报配置
 错误（2026-12-04 起，V1.0 计划 Step 4）。编码器在 `src/tecplot.py`，离线转换脚本
-`outputest/snapshot_to_plt.py` 用的也是它。
+`outputest/snapshot_to_plt.py` 用的也是它；那个脚本只转一块的检查点，坐标靠它找得到的
+`OCFD3d-Mesh.dat` 或内置的槽道网格解析式，要在装了 `opencfd_jax` 的环境里跑。
 
 读回用 `io.load_checkpoint(path)`，把各块的数组拼回等价单块的内区用 `io.assemble`。
 更早的单块检查点都读得出来，也能续算：2026-12-03 以前写的单块 CGNS 检查点（`_meta.mesh` 里

@@ -1,8 +1,8 @@
 """Tecplot 二进制 .plt（v112）的写出和读回。
 
-不依赖 Tecplot 程序（不用 preplot / tecplot.exe）。写法原来在 ``outputest/snapshot_to_plt.py`` 里，
-V1.0 计划 Step 4 搬到这里：运行中的滚动输出（``output.rolling_plt``，:mod:`advance` 在每个保存步
-存完 npz 以后写）和那个离线转换脚本共用这一份编码器。
+不依赖 Tecplot 程序（不用 preplot / tecplot.exe），只依赖 NumPy 和标准库。写法原来在
+``outputest/snapshot_to_plt.py`` 里，V1.0 计划 Step 4 搬到这里：运行中的滚动输出
+（``output.rolling_plt``，:mod:`advance` 在每个保存步存完 npz 以后写）和那个离线转换脚本共用这一份编码器。
 
 二进制结构（Tecplot Data 格式说明文档第 2 章，v112）：
     HEADER: "#!TDV112" | INT32 1 | INT32 FileType | TITLE | INT32 NumVars | 变量名
@@ -19,11 +19,10 @@ from __future__ import annotations
 
 import os
 import struct
+import tempfile
 import time
 
 import numpy as np
-
-from .mesh import COORD_KEYS
 
 VERSION = 112
 ZONE_MARKER = 299.0
@@ -51,8 +50,10 @@ def _w_str(buf, s):
 
 
 def write_plt(title, variables, zones, path, precision="float64"):
-    """写一个 .plt。先写到 ``path`` 旁边的临时文件，写完才替换 ``path``：写到一半出错时原来的
-    文件原样不动，临时文件删掉。
+    """写一个 .plt。先在目标目录里独占建一个临时文件，写完、关掉以后才替换 ``path``：写到
+    一半出错时原来的文件原样不动。临时文件每次现建、名字不重复，几个运行同时往同一个
+    ``path`` 写也不会共用一个临时文件（sol 第 19 轮）。出错时只清自己建的那一个；清理也
+    失败时不盖住原来的异常，把清不掉的事作为附注带上（``__notes__``）。
 
     ``zones`` 是 [{name, i, j, k, solution_time, strand, aux[(name, value)], data}]，``data`` 为
     (nvar, i*j*k) 的 i-最快展平数组（或可 reshape 的等长一维数组）。
@@ -74,7 +75,6 @@ def write_plt(title, variables, zones, path, precision="float64"):
         _w_str(buf, v)
 
     for z in zones:
-        npts = z["i"] * z["j"] * z["k"]
         _w_f32(buf, ZONE_MARKER)
         _w_str(buf, z["name"])
         _w_i32(buf, -1)                      # ParentZone（已废弃）
@@ -94,13 +94,12 @@ def write_plt(title, variables, zones, path, precision="float64"):
             _w_i32(buf, 0)                   # 值格式：0 = 字符串
             _w_str(buf, val)
         _w_i32(buf, 0)                       # aux 结束
-        z["_npts"] = npts
 
     _w_f32(buf, EOH_MARKER)
 
     # DATA
     for z in zones:
-        npts = z["_npts"]
+        npts = z["i"] * z["j"] * z["k"]
         a = np.array(z["data"], dtype=np_dt, order="C", copy=True).reshape(nvar, npts)
         _w_f32(buf, ZONE_MARKER)
         for _ in range(nvar):
@@ -114,36 +113,19 @@ def write_plt(title, variables, zones, path, precision="float64"):
             _w_f64(buf, col.max())
         buf.extend(a.tobytes(order="C"))
 
-    tmp = f"{path}.tmp"
+    handle, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)),
+                                   prefix=os.path.basename(path) + ".", suffix=".tmp")
     try:
-        with open(tmp, "wb") as fh:
+        with os.fdopen(handle, "wb") as fh:
             fh.write(buf)
         os.replace(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
+    except BaseException as exc:
+        try:
             os.remove(tmp)
+        except OSError as cleanup:           # 清不掉：留下它在哪，不盖住真正的原因
+            exc.add_note(f"the temporary file {tmp} could not be removed: {cleanup}")
         raise
     return {"bytes": len(buf), "precision": precision, "seconds": time.time() - t0}
-
-
-def field_zone(block, field, params, t, step):
-    """一块的流场写成一个 ORDERED zone，变量依次是 :data:`VARIABLES`。
-
-    ``field`` 是这一块内区的原始变量 (5, nk, nj, ni)，ρ、u、v、w、T；坐标取 ``block.coords``
-    的内区。``p`` 和 ``Ma`` 按 ``params`` 的 gamma、Ama 现算：p = ρT/(γ·Ma∞²)，
-    Ma = Ma∞·|V|/√T。``solution_time`` 是这一步的时间，辅助数据记步号和时间。
-    """
-    grid = block.grid
-    inner = grid.inner()[1:]
-    rho, u, v, w, temp = field
-    gamma, mach = params.gamma, params.Ama
-    arrays = [np.asarray(block.coords[key])[inner] for key in COORD_KEYS]
-    arrays += [rho, u, v, w, temp, rho * temp / (gamma * mach * mach),
-               mach * np.sqrt(u * u + v * v + w * w) / np.sqrt(temp)]
-    data = np.concatenate([np.asarray(a, dtype=np.float64).ravel(order="C") for a in arrays])
-    return {"name": block.name, "i": grid.ni, "j": grid.nj, "k": grid.nk,
-            "solution_time": float(t), "strand": -1,
-            "aux": [("step", str(step)), ("time", "%g" % t)], "data": data}
 
 
 # ------------------------------------------------------------------ 读回自检

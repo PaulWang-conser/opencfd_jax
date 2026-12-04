@@ -16,9 +16,12 @@ from dataclasses import dataclass
 import time
 from typing import Any
 
+import numpy as np
+
 from . import io, tecplot
 from .ana import diagnostic_line
 from .errors import RuntimeExecutionError
+from .mesh import COORD_KEYS
 
 
 @dataclass(frozen=True)
@@ -92,14 +95,37 @@ def run(started: StartedRun):
                 # 每次替换同一个文件。写不成就停算：npz 已经写好，旧的 plt 原样不动。
                 path = f"{args.out_dir}/{started.prefix}-field.plt"
                 try:
-                    zones = [tecplot.field_zone(block, fields[f"b{index}"], params, t, step)
+                    zones = [_field_zone(block, fields[f"b{index}"], params, t, step)
                              for index, block in enumerate(blocks)]
                     tecplot.write_plt(f"{args.case} step {step} t={t:g}", tecplot.VARIABLES, zones,
                                       path, precision="float32")
                 except Exception as exc:
+                    # 写盘失败时清不掉临时文件的那种：清不掉的事在异常的附注里，一起写出来
+                    notes = "".join(f" {note}" for note in getattr(exc, "__notes__", ()))
                     raise RuntimeExecutionError(
                         "runtime error (saving plt): "
                         f"case={args.case} step={step} t={t} dt={dt} {started.where} "
-                        f"output path={path} original exception={type(exc).__name__}: {exc}") from exc
+                        f"output path={path} original exception={type(exc).__name__}: {exc}"
+                        f"{notes}") from exc
         yield step, t, cons
     print(f"done: t={t:.4f}, steps={step}, wall={time.time() - t0:.2f}s")
+
+
+def _field_zone(block, field, params, t, step):
+    """一块的流场写成 Tecplot 的一个 ORDERED zone，变量依次是 ``tecplot.VARIABLES``。
+
+    ``field`` 是这一块内区的原始变量 (5, nk, nj, ni)，ρ、u、v、w、T；坐标取 ``block.coords``
+    的内区。``p`` 和 ``Ma`` 按 ``params`` 的 gamma、Ama 现算：p = ρT/(γ·Ma∞²)，
+    Ma = Ma∞·|V|/√T。``solution_time`` 是这一步的无量纲时间，辅助数据记步号和时间。
+    """
+    grid = block.grid
+    inner = grid.inner()[1:]
+    rho, u, v, w, temp = field
+    gamma, mach = params.gamma, params.Ama
+    arrays = [np.asarray(block.coords[key])[inner] for key in COORD_KEYS]
+    arrays += [rho, u, v, w, temp, rho * temp / (gamma * mach * mach),
+               mach * np.sqrt(u * u + v * v + w * w) / np.sqrt(temp)]
+    data = np.concatenate([np.asarray(a, dtype=np.float64).ravel(order="C") for a in arrays])
+    return {"name": block.name, "i": grid.ni, "j": grid.nj, "k": grid.nk,
+            "solution_time": float(t), "strand": -1,
+            "aux": [("step", str(step)), ("time", "%g" % t)], "data": data}
