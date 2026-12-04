@@ -17,6 +17,7 @@ from dataclasses import dataclass
 import time
 from typing import Any
 
+import jax
 import numpy as np
 
 from . import io, slices, statistics, tecplot
@@ -63,6 +64,8 @@ def run(started: StartedRun):
     args, blocks, params = started.args, started.blocks, started.params
     cons, t, step = started.cons, started.t, started.step
     t0 = time.time()
+    # 上一条显示行的时间和步号：两条显示行之间平均每步走多久。步号从起步的算起，续算时不是 0
+    shown_at, shown_step = t0, step
     while step < started.total_steps:
         dt = min(args.dt, args.end_time - t)
         previous = t
@@ -76,10 +79,14 @@ def run(started: StartedRun):
         t += dt
         step += 1
         if step % args.kstep_show == 0:
-            seconds = time.time() - t0
+            # 先等这一步在显卡上真算完再取时间：不然排着的活记到下一段头上，前一段显示的偏小
+            jax.block_until_ready(cons)
+            now = time.time()
+            seconds_per_step = (now - shown_at) / (step - shown_step)
+            shown_at, shown_step = now, step
             for block in blocks:
                 print(started.diagnose_template.format(name=block.name)
-                      + diagnostic_line(cons[block.name], block.grid, t, step, seconds))
+                      + diagnostic_line(cons[block.name], block.grid, t, step, seconds_per_step))
         # 整块换算好的原始量：存检查点、写 plt、取片、时间平均共用，用到才算
         saving = io.time_to_save(step, args.kstep_save, step >= started.total_steps)
         sample = started.statistics is not None and statistics.due(started.statistics.plan, step, t)
@@ -119,6 +126,18 @@ def run(started: StartedRun):
                     "runtime error (saving checkpoint): "
                     f"case={args.case} step={step} t={t} dt={dt} {started.where} "
                     f"output path={path} original exception={type(exc).__name__}: {exc}") from exc
+            if acc is not None and acc.samples:
+                # 存检查点的步写一次 <前缀>_FILEm.npz（jisen 2026-12-04 定）：就是这张检查点里的和除以
+                # 样本数；没采过样本的存盘步不写。写不成就停算。
+                try:
+                    statistics.save(args.out_dir, started.prefix, step, acc, started.checkpoint_listing,
+                                    started.statistics.plan)
+                except Exception as exc:
+                    raise RuntimeExecutionError(
+                        "runtime error (saving statistics): "
+                        f"case={args.case} step={step} t={t} dt={dt} {started.where} "
+                        f"output path={args.out_dir}/{started.prefix}_FILEm.npz "
+                        f"original exception={type(exc).__name__}: {exc}") from exc
             if getattr(args, "rolling_plt", False):
                 # 存完 npz 顺手写一张 plt（jisen 2026-12-04 定）：一块一个 zone，一律 float32，
                 # 每次替换同一个文件。写不成就停算：npz 已经写好，旧的 plt 原样不动。
@@ -136,17 +155,6 @@ def run(started: StartedRun):
                         f"case={args.case} step={step} t={t} dt={dt} {started.where} "
                         f"output path={path} original exception={type(exc).__name__}: {exc}"
                         f"{notes}") from exc
-        if sample:
-            # 每采一次写一次 <前缀>_FILEm.npz（jisen 2026-12-04 定）。写不成就停算。
-            try:
-                statistics.save(args.out_dir, started.prefix, step, acc, started.checkpoint_listing,
-                                started.statistics.plan)
-            except Exception as exc:
-                raise RuntimeExecutionError(
-                    "runtime error (saving statistics): "
-                    f"case={args.case} step={step} t={t} dt={dt} {started.where} "
-                    f"output path={args.out_dir}/{started.prefix}_FILEm.npz "
-                    f"original exception={type(exc).__name__}: {exc}") from exc
         if started.slices is not None and slices.due(started.slices, t, previous):
             # 这一步越过了下一个取片的目标时刻（V1.0 计划 Step 5）：每一种切片各写一个 npz。
             # 写不成就停算；是哪一个文件写在异常的附注里，一起写出来。

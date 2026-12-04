@@ -81,12 +81,14 @@ u、v、w、T、p、Ma（p = ρT/(γ·Ma∞²)，Ma = Ma∞·|V|/√T），一�
 时间平均在配置组 `statistics` 里（2026-12-04 起，V1.0 计划 Step 6）：`istride` 是几步采一个样本，
 `time_mean` 是从什么时候开始采，两个键一起给。全局步号能被 `istride` 整除、且时间过了 `time_mean` 的那一步采
 一个样本。只做时间平均，不做空间平均，也不做 RMS：结果是每块一个平均场 ρ、u、v、w、T，内区，形状同检查点。
-每采一次写一次 `<前缀>_FILEm.npz`（前缀同检查点），布局同检查点，读回也用 `io.load_checkpoint`：`b0`、
-`b1`… 是各块的平均，float64（FP32 的算例里也按 float64 累加）；`_meta` 记样本数、首末样本的时间、`istride`、
-`time_mean`。先写临时文件、写完才替换，写失败就停算。续算默认接着平均：累加状态存在检查点里（开了统计的
+存检查点的步写一次 `<前缀>_FILEm.npz`（前缀同检查点），就是那张检查点里的和除以样本数，没采过样本的存盘步
+不写；布局同检查点，读回也用 `io.load_checkpoint`：`b0`、`b1`… 是各块的平均，精度跟着算例；`_meta` 记检查点的
+步号、样本数、首末样本的时间、`istride`、`time_mean`。先写临时文件、写完才替换，写失败就停算。和在显卡上
+累加，不出显卡，精度跟着算例（FP32 的算例直接用 float32，不转 float64）。续算默认接着平均：累加状态存在检查点里（开了统计的
 运行写的检查点，每块多一个和，`_meta` 里多一节 `statistics`），从任何一张检查点续算都接得上；没开统计时写的
-检查点里没有这一项，就从零开始，启动时提示一句。要重新平均，在 `time` 里给 `resetmean: true`（只在续算时
-才有意义）。开着统计时检查点变大，多出来的和是 float64：FP64 的算例差不多大一倍，FP32 的算例是原来的三倍。
+检查点里没有这一项，就从零开始，启动时提示一句；反过来，检查点里有累加状态而这次没配 `statistics`，也提示
+一句（这次写出的检查点不再带它）。要重新平均，在 `time` 里给 `resetmean: true`（只在续算时才有意义）。开着
+统计时检查点差不多大一倍（每块多一个和，精度同场）。
 
 读回用 `io.load_checkpoint(path)`，把各块的数组拼回等价单块的内区用 `io.assemble`。
 更早的单块检查点都读得出来，也能续算：2026-12-03 以前写的单块 CGNS 检查点（`_meta.mesh` 里
@@ -739,11 +741,11 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 | 1  | 读取命令行，核对输入文件，建输出目录 | `main.py::main`、`runtime_config.py` | 配置错误、初始化错误各只往 stderr 写一行，退出码 2 |
 | 2  | 判断走内置网格还是 CGNS 网格 | `runner.py::select_mesh`（`multiblock.py::enter`） | 内置网格往下走 `init.prepare`；CGNS 网格（一个 zone 或多个）：先挑 zone（`--cgns-zone`），做放行校验（读坐标以前），再读入 zone 的坐标和边条，然后做拓扑校验 |
 | 3  | 建算例            | `runner.py::prepare` → `init.py::prepare`、`cases.py::build_case` | 先设精度（默认 JAX x64，`--fp32` 时关闭；在建任何数组以前），再创建内置网格的 `Grid`、`PhysParams`、初始守恒量、边界类型、求解方向、步长和源项；旧 `.in`/场/OCFD 网格入口已删除。CGNS 网格不在这里建，只带着入口里校验过的拓扑，只有一块时给库的 `case.info` 从拓扑造 |
-| 4  | 装配求解函数，打印启动信息  | `runner.py::start`。内置网格：`runner.py::single_kernels` → `multiblock.py::build_single`、`compile_blocks`；CGNS 网格：先设精度，`multiblock.py::build_blocks`、挂回调、`compile_blocks` | 都装成块集，用同一套 jit 函数：物理准备、无粘、粘性的两段、源项。只有一块的块集（内置网格，或只有一个 zone 的 CGNS 文件）整步编成一个 jit；多块逐块逐段 |
-| 5  | 续算、报告 CFL、预热   | `runner.py::start`、`io.py::restore_run` | 给了 `--restart` 就读检查点、核对网格，把各块的内区换成检查点的场；CFL 按起点算，只报告，不改步长；预热是从实际起点空走一整步，结果丢掉，编译都在这一步完成 |
+| 4  | 装配求解函数，打印启动信息  | `runner.py::start`。内置网格：`runner.py::single_kernels` → `multiblock.py::build_single`、`compile_blocks`；CGNS 网格：先设精度，`multiblock.py::build_blocks`、挂回调、`compile_blocks` | 都装成块集，用同一套 jit 函数：物理准备、无粘、粘性的两段、源项。只有一块的块集（内置网格，或只有一个 zone 的 CGNS 文件）整步编成一个 jit；多块逐块逐段。启动信息一项或一组一行，第一行是计算设备的型号 |
+| 5  | 续算、报告 CFL、预热   | `runner.py::start`、`io.py::restore_run` | 给了 `--restart` 就读检查点、核对网格，把各块的内区换成检查点的场；CFL 按起点算，只报告，不改步长；预热是从实际起点空走一整步，结果丢掉，编译都在这一步完成，这一步花的时间打成 `compile-time=` |
 | 6  | 确定时间步长          | `advance.py::run`                    | 只接受显式固定 `dt`；不再有 CFL 自适应或 `compute_dt` |
 | 7  | 执行一个 SSP-RK3 整步 | `multiblock.py::solve_step`（单块经 `runner.py::single_stepper` 整个编成一个 jit）       | 三个阶段各做准备、算右端项、组合状态；整步末尾再做一次准备，交给下一步 |
-| 8  | 打印诊断            | `ana.py::diagnostic_line`          | 输出时间、步数、耗时、内区平均 `rho*E` 和全场 NaN 标志。单块每个显示步一行；多块每块一行，同一步各块共用一个耗时              |
+| 8  | 打印诊断            | `ana.py::diagnostic_line`          | 输出时间、步数、单步时间 `istep_time`（两条显示行之间平均每步的时间，毫秒，存盘的步算在里面）、内区平均 `rho*E` 和全场 NaN 标志。单块每个显示步一行；多块每块一行，同一步各块共用一个单步时间 |
 | 9  | 保存结果            | `io.py::save_checkpoint`          | 每块一个数组的原始变量 ρ、u、v、w、T（只有内区）加 `_meta`（时间、步号、步长、算例、格式、物性、粘性开关、阶数、精度、网格）和块清单 `_blocks` 写入 NPZ |
 | 10 | 重复推进            | `advance.py::run`                     | 回到第 6 步，直到达到终止时间                                      |
 
@@ -770,7 +772,8 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 消息的开头是阶段：`runtime error (building RHS)`、`(RHS warm-up)`、`(time stepping)`、
 `(saving checkpoint)`，
 后面跟 `case/step/t/dt/grid` 和原始异常；存盘的那一条多一项输出路径。单块和多块都在续算、
-报告 CFL 以后，从实际起点空走一整步，结果丢掉：编译都在这一步完成，算 RHS 预热。
+报告 CFL 以后，从实际起点空走一整步，结果丢掉：编译都在这一步完成，算 RHS 预热；这一步花的时间打成
+`compile-time=`。
 
 下面展开最耗计算量的第 6～7 步。
 
@@ -1300,7 +1303,7 @@ python -m opencfd_jax.src.main --case plate `
 | `mesh_data.py`     | 单块网格与六侧边界的只读描述（第 1 步）             |
 | `infile.py`        | 原码 in 文件键值解析（内部库；无正式入口）              |
 | `ana.py`           | 平均总能量、NaN 检查和诊断行                  |
-| `io.py`            | NPZ 检查点读写、续算的起点（`restore_run`：读检查点、核对网格、换内区）、原始量与守恒量的换算、检查点里的时间平均状态（`load_mean`） |
+| `io.py`            | NPZ 检查点读写、续算的起点（`restore_run`：读检查点、核对网格、换内区）、原始量与守恒量的换算、检查点里的时间平均状态（`load_mean`、`has_mean`） |
 | `tecplot.py`       | Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 `outputest/snapshot_to_plt.py` 共用的编码器 |
 | `slices.py`        | 切片保存：读 `collection` 的取片计划、块号和区间对着块核、每片写一个 npz |
 | `statistics.py`    | 时间平均：采样计划、各块的累加器、`_FILEm.npz`、检查点里的累加状态 |

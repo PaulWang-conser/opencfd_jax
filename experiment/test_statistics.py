@@ -3,20 +3,22 @@
 锁九件事：
   1. 配置：istride 和 time_mean 一起给，istride 至少是 1，time_mean 不为负；time.resetmean 只在续算时才有意义；
   2. 没配 statistics 就什么都不写，检查点和以前一样；
-  3. 平均场逐位等于采过样的那几步检查点的平均；每块一个数组，float64；新数据记着样本数、首末样本的时间；
+  3. 平均场逐位等于采过样的那几步的场的平均；每块一个数组，精度跟着算例；新数据记着样本数、首末样本的时间；
   4. 采样：全局步号能被 istride 整除、且时间过了 time_mean 的那一步；正好到点的不漏；
-  5. 每采一次写一次；
+  5. 存检查点的步写一次 _FILEm.npz，就是那张检查点里的和除以样本数；没采过样本的存盘步不写；
   6. 续算默认接着平均，累加状态在检查点里；
   7. time.resetmean 为 true 时从零重新平均；
-  8. 没开统计时写的检查点（没有累加状态）从零开始，启动时提示一句；
-  9. 内置算例也能平均；FP32 的算例里也按 float64 累加；写失败就停算。
+  8. 没开统计时写的检查点（没有累加状态）从零开始，启动时提示一句；反过来，检查点里有累加状态而这次没配
+     statistics，提示一句；
+  9. 内置算例也能平均；和留在显卡上累加，精度跟着算例（FP32 的算例直接用 float32，不转 float64）；写失败就停算。
 """
 
 import argparse
-import json
 import sys
 from pathlib import Path
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -41,15 +43,16 @@ def _statistics(stride=1, start=0.0):
     return {"statistics_stride": stride, "statistics_start": start}
 
 
-def _args(out, steps, restart=None, **changes):
-    """x2 走 ``steps`` 步，每步存盘；``changes`` 加在参数上。"""
-    return support.run_args("x2", out_dir=str(out), end_time=steps * DT, kstep_save=1, kstep_show=steps,
+def _args(out, steps, restart=None, kstep_save=1, **changes):
+    """x2 走 ``steps`` 步，每 ``kstep_save`` 步存盘；``changes`` 加在参数上。"""
+    return support.run_args("x2", out_dir=str(out), end_time=steps * DT, kstep_save=kstep_save,
+                            kstep_show=steps,
                             **({"restart": str(restart)} if restart else {}), **changes)
 
 
 def _mean_of(fields_per_step):
-    """几步检查点的平均：和程序一样一步一步累加，float64。"""
-    return [_running([np.asarray(step[index], dtype=np.float64) for step in fields_per_step])
+    """几步的场的平均：和程序一样一步一步累加，精度跟着场。"""
+    return [_running([np.asarray(step[index]) for step in fields_per_step])
             for index in range(len(fields_per_step[0]))]
 
 
@@ -114,7 +117,7 @@ def test_nothing_is_written_without_the_statistics(tmp_path):
 
 
 def test_the_mean_is_the_average_of_the_sampled_steps(tmp_path):
-    """每采一次写一次；平均场逐位等于前三步检查点的平均，float64；检查点里带着累加状态。"""
+    """每存一次盘写一次；平均场逐位等于前三步检查点的平均（FP64 的算例，float64）；检查点里带着累加状态。"""
     out = tmp_path / "out"
     out.mkdir()
     main.run(_args(out, 3, **_statistics()))
@@ -148,12 +151,25 @@ def test_samples_come_every_istride_steps_from_time_mean(tmp_path):
     assert sampled("late", 1, 8 * DT, 7)[1] is None        # 还没到 time_mean，一个样本都没采，不写文件
 
 
-def test_it_is_written_as_soon_as_a_sample_is_taken(tmp_path):
+def test_the_mean_file_goes_with_each_checkpoint(tmp_path):
+    """存检查点的步写一次：就是那张检查点里的和除以样本数；没采过样本的存盘步不写。"""
     out = tmp_path / "out"
     out.mkdir()
-    args = _args(out, 3, **_statistics())
-    for step, _, _ in advance.run(runner.start(runner.prepare(args, runner.select_mesh(args)))):
-        assert _filem(out)[0]["samples"] == step
+    args = _args(out, 4, kstep_save=2, **_statistics(1, 2.5 * DT))     # 每步采样，第 3 步起才过 time_mean
+    started = runner.start(runner.prepare(args, runner.select_mesh(args)))
+    run = advance.run(started)
+    next(run)                                      # 第 1 步：不存盘
+    next(run)                                      # 第 2 步：存了检查点，但还没有样本，不写
+    assert (out / io.checkpoint_name("x2", 2)).exists() and not (out / "x2_FILEm.npz").exists()
+    taken = [[io.primitive_field(cons[block.name], block.grid, started.params)
+              for block in started.blocks] for _, _, cons in run]     # 第 3、4 步的两个样本；第 4 步存盘时写
+    meta, _, fields = _filem(out)
+    assert meta == {"step": 4, "samples": 2, "first_t": 3 * DT, "last_t": 4 * DT, "istride": 1,
+                    "time_mean": 2.5 * DT}
+    for got, want in zip(fields, _mean_of(taken)):
+        support.same_bits(got, want)
+    assert io.load_mean(str(out / io.checkpoint_name("x2", 4)))[1] == {
+        "samples": 2, "first_t": 3 * DT, "last_t": 4 * DT}
 
 
 def test_a_restarted_run_goes_on_averaging(tmp_path):
@@ -204,6 +220,32 @@ def test_a_checkpoint_written_without_statistics_starts_the_averages_anew(tmp_pa
         support.same_bits(got, want)
 
 
+def test_a_restart_without_statistics_drops_the_averages_and_says_so(tmp_path, capsys):
+    """检查点里有累加状态、这次没配 statistics：这次写出的检查点不再带它，启动时提示一句。"""
+    first = tmp_path / "first"
+    first.mkdir()
+    main.run(_args(first, 2, **_statistics()))
+    again = tmp_path / "again"
+    again.mkdir()
+    main.run(_args(again, 4, restart=first / io.checkpoint_name("x2", 2)))
+    assert "the restart checkpoint holds time averages but statistics is not configured" \
+        in capsys.readouterr().out
+    assert not (again / "x2_FILEm.npz").exists()
+    assert io.load_mean(str(again / io.checkpoint_name("x2", 3))) is None
+
+
+def test_the_sums_stay_on_the_device():
+    """累加尽可能快（jisen 2026-12-04 定）：和留在显卡上，每采一个样本不出显卡；精度跟着算例。"""
+    acc = statistics.update(statistics.Accumulator(), {0: jnp.ones((5, 2, 3, 4))}, 0.0)
+    assert isinstance(acc.sums[0], jax.Array) and acc.sums[0].dtype == jnp.float64
+    try:
+        config.disable_x64()
+        acc = statistics.update(statistics.Accumulator(), {0: jnp.ones((5, 2, 3, 4), jnp.float32)}, 0.0)
+    finally:
+        config.enable_x64()
+    assert isinstance(acc.sums[0], jax.Array) and acc.sums[0].dtype == jnp.float32
+
+
 def test_a_builtin_case_averages_too(tmp_path):
     out = tmp_path / "out"
     out.mkdir()
@@ -218,7 +260,9 @@ def test_a_builtin_case_averages_too(tmp_path):
     support.same_bits(field, _mean_of([_checkpoint(out, step, "sod")[2] for step in (1, 2)])[0])
 
 
-def test_an_fp32_run_averages_in_fp64(tmp_path):
+def test_an_fp32_run_averages_in_fp32(tmp_path):
+    """FP32 的算例直接用 float32 累加，不转 float64（jisen 2026-12-04 定）：检查点和平均场都是 float32，
+    平均场逐位等于采过样的那几步检查点的 float32 平均。"""
     out = tmp_path / "out"
     out.mkdir()
     try:
@@ -230,7 +274,7 @@ def test_an_fp32_run_averages_in_fp64(tmp_path):
     meta, _, fields = _filem(out)
     assert meta["samples"] == 2
     for got, want in zip(fields, _mean_of(steps)):
-        assert got.dtype == np.float64
+        assert got.dtype == np.float32
         support.same_bits(got, want)
 
 

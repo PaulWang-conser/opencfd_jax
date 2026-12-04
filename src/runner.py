@@ -19,8 +19,10 @@ V1.0 计划 Step 3 之后的入口合并（sol 第 12 轮的设计，jisen 2026-
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, replace
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 
@@ -215,8 +217,15 @@ def start(case: Case, *, boundary=None, source=None) -> StartedRun:
                 print("note: the restart checkpoint holds no time averages; the averages start anew")
         running = statistics.Running(statistics_plan, acc)
         started = replace(started, statistics=running)
+    elif getattr(args, "restart", None) and io.has_mean(args.restart):
+        # 检查点里有时间平均、这次没配 statistics：这次写出的检查点不再带它。提示一句（jisen 2026-12-04 定）
+        print("note: the restart checkpoint holds time averages but statistics is not configured; "
+              "the checkpoints this run writes will not hold them")
     _report_cfl(cons, started.blocks, started.params, args.dt)
+    compile_started = time.time()
     _warm_up(started.step_once, cons, args.dt, args, t, started.where)
+    # 所有编译都在预热那一步完成（见 _warm_up）：它花的时间就是编译耗时，打出来（jisen 2026-12-04 定）
+    print(f"compile-time={time.time() - compile_started:.2f}s")
     return replace(started, cons=cons, t=t, step=step,
                    total_steps=step + io.steps_to_end(t, args.end_time, args.dt))
 
@@ -244,6 +253,11 @@ def _report_cfl(cons, blocks, params, dt):
                             dt, block.axes)
              for block in blocks]
     print(cfl_report(parts[0] if len(blocks) == 1 else largest_cfl(parts)))
+
+
+def _device_line() -> str:
+    """启动信息的第一行：计算设备的型号。"""
+    return f"device={jax.devices()[0].device_kind}"
 
 
 def _warm_up(step_once, cons, dt, args, t, where):
@@ -285,17 +299,17 @@ def _start_single(args, state) -> StartedRun:
     dt_mode = f"fixed({args.dt})"
     effective_viscous = bool(args.viscous or case.get("needs_viscous", False))
     prefix = getattr(args, "out_prefix", None) or args.case
-    print(f"case={args.case} grid={grid.ni}x{grid.nj}x{grid.nk} "
-          f"(ni/nj/nk) "
-          f"scheme={args.scheme} "
-          f"viscous={args.viscous}"
-          f"{'' if args.viscous == effective_viscous else '(effective)'}"
-          f" vis-order={args.vis_order} "
-          f"precision={config.precision_name()} "
-          f"Re={params.Re} Ama={params.Ama} Ref_T={params.Ref_T} Pr={params.Pr} "
-          f"metrics={'on' if desc.has_metrics else 'off(Ajac=1)'} "
-          f"dt-mode={dt_mode} out-prefix={prefix} "
-          f"config={runtime_config.config_origin(args)}")
+    # 启动信息一项或一组一行（jisen 2026-12-04 定），第一行是计算设备的型号
+    print("\n".join([
+        _device_line(),
+        f"case={args.case} grid={grid.ni}x{grid.nj}x{grid.nk} (ni/nj/nk)",
+        f"scheme={args.scheme} viscous={args.viscous}"
+        f"{'' if args.viscous == effective_viscous else '(effective)'}"
+        f" vis-order={args.vis_order} precision={config.precision_name()}",
+        f"Re={params.Re} Ama={params.Ama} Ref_T={params.Ref_T} Pr={params.Pr}",
+        f"metrics={'on' if desc.has_metrics else 'off(Ajac=1)'}",
+        f"dt-mode={dt_mode} out-prefix={prefix}",
+        f"config={runtime_config.config_origin(args)}"]))
     _warn_forced_viscous(args, case, effective_viscous)
     if effective_viscous and args.ref_t is None:
         print(REF_T_WARNING)
@@ -361,16 +375,20 @@ def _start_multi(args, setup, boundary, source=None) -> StartedRun:
     prefix = getattr(args, "out_prefix", None) or args.case
     listing = multiblock._block_list(built.blocks,
                                      None if one_block else multiblock._sidecar(args.mesh))
-    print(f"case={args.case} blocks={len(built.blocks)} scheme={args.scheme} "
-          f"viscous={vis_order is not None} precision={config.precision_name()} "
-          f"flux_scale={tuple(setup.flux_scale)} dt-mode=fixed({args.dt}) "
-          f"out-prefix={prefix} "
-          f"config={runtime_config.config_origin(args)}")
+    # 启动信息一项或一组一行（jisen 2026-12-04 定），第一行是计算设备的型号
+    lines = [
+        _device_line(),
+        f"case={args.case} blocks={len(built.blocks)}",
+        f"scheme={args.scheme} viscous={vis_order is not None} precision={config.precision_name()}",
+        f"flux_scale={tuple(setup.flux_scale)}"]
     if vis_order is not None:
-        print(f"vis-order={args.vis_order} Re={params.Re} Ama={params.Ama} "
-              f"Ref_T={params.Ref_T} Pr={params.Pr}")
-        if args.ref_t is None:
-            print(REF_T_WARNING)
+        lines.append(f"vis-order={args.vis_order} Re={params.Re} Ama={params.Ama} "
+                     f"Ref_T={params.Ref_T} Pr={params.Pr}")
+    lines += [f"dt-mode=fixed({args.dt}) out-prefix={prefix}",
+              f"config={runtime_config.config_origin(args)}"]
+    print("\n".join(lines))
+    if vis_order is not None and args.ref_t is None:
+        print(REF_T_WARNING)
 
     if one_block:
         [block] = built.blocks

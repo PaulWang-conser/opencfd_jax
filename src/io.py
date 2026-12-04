@@ -126,6 +126,12 @@ def load_mean(path):
         return [data[name] for name in keys], meta.get("statistics")
 
 
+def has_mean(path) -> bool:
+    """检查点里有没有时间平均的累加状态。只看键名、不读数组。"""
+    with np.load(path) as data:
+        return any(_MEAN_KEY.fullmatch(name) for name in data.files)
+
+
 def load_checkpoint(path, phys=None, inner=None):
     """读回检查点，返回 (meta, 块清单, 各块的数组)。
 

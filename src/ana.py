@@ -18,7 +18,9 @@ def check_nan(cons):
     return bool(np.isnan(np.asarray(cons)).any())
 
 
-def diagnostic_line(cons, grid, t, step, wall_time):
-    """对齐原码主循环打印的一行诊断（t、步数、平均能量）。"""
+def diagnostic_line(cons, grid, t, step, seconds_per_step):
+    """对齐原码主循环打印的一行诊断（t、步数、平均能量）。``seconds_per_step`` 是到这一条显示行为止
+    平均每步走的时间，打成单步时间 ``istep_time``，单位毫秒（jisen 2026-12-04 定）。"""
     e0 = total_energy(cons, grid)
-    return f"{t:.6f} of ( step {step} ), wall {wall_time:.2f}s, avg(rho*E) = {e0:.10e}, nan = {check_nan(cons)}"
+    return (f"{t:.6f} of ( step {step} ), istep_time {seconds_per_step * 1e3:.1f}ms, "
+            f"avg(rho*E) = {e0:.10e}, nan = {check_nan(cons)}")

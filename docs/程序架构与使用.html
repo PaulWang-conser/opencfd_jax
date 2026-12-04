@@ -150,13 +150,19 @@ print(field.shape, field.dtype)      # (5, 40, 40, 100) float64</code></pre>
 <h3>跑的时候会看到什么</h3>
 <pre><code>CGNS mesh: 1 zone; 0 interface pair(s) (all plain cuts); 1 in-block periodic axes
 in-block periodic: blk-1 k axis (BCSymmetryPolar ['dom-2'])
-case=external_flow blocks=1 scheme=WENO7 viscous=True precision=float64 flux_scale=(1521.0, 3861.0, 3861.0) dt-mode=fixed(0.0001) out-prefix=testcgnstest config=dict
+device=NVIDIA GeForce RTX 5070 Ti Laptop GPU
+case=external_flow blocks=1
+scheme=WENO7 viscous=True precision=float64
+flux_scale=(1521.0, 3861.0, 3861.0)
 vis-order=CD8 Re=1000.0 Ama=0.1 Ref_T=288.15 Pr=0.7
+dt-mode=fixed(0.0001) out-prefix=testcgnstest
+config=dict
 cfl_convective: i=0.01089 j=0.1 k=0.013 max=0.1
-blk-1: 0.000100 of ( step 1 ), wall 0.00s, avg(rho*E) = 1.7905150139e+02, nan = False
-done: t=0.0001, steps=1, wall=0.58s
+compile-time=15.76s
+blk-1: 0.000100 of ( step 1 ), istep_time 91.9ms, avg(rho*E) = 1.7905150139e+02, nan = False
+done: t=0.0001, steps=1, wall=0.69s
 (5, 40, 40, 100) float64</code></pre>
-<p>开头两行是接口报告，<code>oj.load</code> 读完网格、校验过打印的：一个 zone、没有接口、一根块内周期轴。接着是启动信息，末尾的 <code>config=dict</code> 说配置是字典给的（读文件时这里是文件路径）；再一行是黏性的阶数和物性。然后是对流 CFL 数，只报告，程序不改步长。之后每个显示步一行诊断，前面带着块名。检查点照 <code>output</code> 那一组写，和命令行运行写的是同一种文件。上面的耗时是 GPU 上的，不含前面的编译（第一次运行约 15 秒）。</p>
+<p>开头两行是接口报告，<code>oj.load</code> 读完网格、校验过打印的：一个 zone、没有接口、一根块内周期轴。接着是启动信息，一项或一组一行：第一行是计算设备的型号（随机器不同），<code>config=dict</code> 说配置是字典给的（读文件时这里是文件路径），黏性打开时多一行黏性的阶数和物性。然后是对流 CFL 数，只报告，程序不改步长；<code>compile-time</code> 是预热那一步花的时间，所有编译都在那一步完成。之后每个显示步一行诊断，前面带着块名：<code>istep_time</code> 是到这一条显示行为止平均每步的时间（毫秒），存盘的步算在里面。检查点照 <code>output</code> 那一组写，和命令行运行写的是同一种文件。</p>
 
 <h3>配置写错了</h3>
 <p>不退出，抛 <code>ConfigError</code>（配置阶段）或 <code>SetupError</code>（初始化阶段），消息就是命令行写的那一行去掉开头的类别。例如 <code>aoa</code> 给了字符串：</p>
@@ -523,10 +529,10 @@ def build_special_boundary(case):
 <tr><td>1</td><td>读配置，核对输入文件，建输出目录</td><td>命令行：<code>main.main</code>；库：<code>library.load</code>。<code>runtime_config</code>、<code>config</code></td><td>文件不在、目录建不出来，报一行配置错误。</td></tr>
 <tr><td>2</td><td>选网格</td><td><code>runner.select_mesh</code>（<code>multiblock.enter</code>）</td><td>内置网格交回空，到下一步建算例。CGNS 网格（一个 zone 或多个）是同一个入口：先做放行校验（读坐标以前），再读入 zone 的坐标和边条（指定了 <code>--cgns-zone</code> 只读那一个），然后做拓扑校验，打印接口报告。</td></tr>
 <tr><td>3</td><td>建算例（内置网格）</td><td><code>runner.prepare</code> → <code>init.prepare</code>、<code>cases.build_case</code>；CGNS 网格只记下校验过的拓扑，到下一步再装配</td><td>先设精度：默认 FP64，<code>fp32</code> 关掉 x64，在建任何数组之前。再建网格、物性、初场、六面的边条、边界执行器。</td></tr>
-<tr><td>4</td><td>装配与编译，启动信息</td><td><code>runner.start</code>。内置网格：<code>runner.single_kernels</code>（装成一块，<code>build_single</code>）、<code>whole_step</code>（整步编成一个 jit）；CGNS 网格：先设精度，<code>multiblock.build_blocks</code>、挂回调、<code>multiblock.compile_blocks</code>，只有一个 zone 时也走 <code>whole_step</code></td><td>两边用的是同一套函数。编译粒度：一块（内置网格、一个 zone 的 CGNS）整步一个 jit，多块逐块逐段。</td></tr>
-<tr><td>5</td><td>续算、报告 CFL、预热</td><td><code>runner.start</code>：<code>io.restore_run</code>、<code>solver.convective_cfl</code></td><td>给了 <code>--restart</code> 就读检查点、核对网格，把内区换成检查点的场。CFL 按起点算，只报告，不改步长。最后从实际起点空走一步、结果丢掉：编译都在这一步完成，编译期的错和第一步的错分得开。单块和多块在这里是同一段。</td></tr>
+<tr><td>4</td><td>装配与编译，启动信息</td><td><code>runner.start</code>。内置网格：<code>runner.single_kernels</code>（装成一块，<code>build_single</code>）、<code>whole_step</code>（整步编成一个 jit）；CGNS 网格：先设精度，<code>multiblock.build_blocks</code>、挂回调、<code>multiblock.compile_blocks</code>，只有一个 zone 时也走 <code>whole_step</code></td><td>两边用的是同一套函数。编译粒度：一块（内置网格、一个 zone 的 CGNS）整步一个 jit，多块逐块逐段。启动信息一项或一组一行，第一行是计算设备的型号。</td></tr>
+<tr><td>5</td><td>续算、报告 CFL、预热</td><td><code>runner.start</code>：<code>io.restore_run</code>、<code>solver.convective_cfl</code></td><td>给了 <code>--restart</code> 就读检查点、核对网格，把内区换成检查点的场。CFL 按起点算，只报告，不改步长。最后从实际起点空走一步、结果丢掉：编译都在这一步完成，编译期的错和第一步的错分得开；这一步花的时间打成 <code>compile-time</code>。单块和多块在这里是同一段。</td></tr>
 <tr><td>6</td><td>推进</td><td>循环：<code>advance.run</code></td><td>见第 9 节"一个时间整步里发生什么"。</td></tr>
-<tr><td>7</td><td>诊断与存盘</td><td><code>ana.diagnostic_line</code>、<code>io.save_checkpoint</code></td><td>内置网格每个显示步打一行；CGNS 网格每块一行、前面带着块名，同一步各块共用一个耗时。每个保存步写一个 NPZ；配了 <code>collection</code> 时，到了取片的步写切片；配了 <code>statistics</code> 时，采样本的步累加平均、写 <code>_FILEm.npz</code>。</td></tr>
+<tr><td>7</td><td>诊断与存盘</td><td><code>ana.diagnostic_line</code>、<code>io.save_checkpoint</code></td><td>内置网格每个显示步打一行；CGNS 网格每块一行、前面带着块名，同一步各块共用一个单步时间 <code>istep_time</code>（两条显示行之间平均每步的时间，毫秒，存盘的时间算在里面）。每个保存步写一个 NPZ；配了 <code>collection</code> 时，到了取片的步写切片；配了 <code>statistics</code> 时，采样本的步累加平均，存检查点的步写 <code>_FILEm.npz</code>。</td></tr>
 </table>
 
 <h3>报错分三种</h3>
@@ -635,8 +641,8 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
 <tr><td><code>main.py</code></td><td>227</td><td>命令行入口。<code>main</code> 解析参数、核对输入文件、建输出目录、分发出错；<code>run</code> 把选网格、建算例、启动、推进串起来。</td></tr>
-<tr><td><code>runner.py</code></td><td>391</td><td>启动，命令行和库共用：<code>select_mesh</code> 选网格（CGNS 的过入口校验、交回拓扑）；<code>prepare</code> 建算例（内置网格建好，CGNS 只存拓扑），返回 <code>Case</code>；<code>start</code> 装配（内置网格、CGNS 各一个私有函数）、打印启动信息，然后是两边同一段的续算、报告 CFL、从实际起点预热，返回 <code>StartedRun</code>。内置网格的 <code>single_kernels</code>、<code>single_stepper</code> 也在这里。</td></tr>
-<tr><td><code>advance.py</code></td><td>183</td><td>推进循环 <code>run(started)</code> 和它拿到的 <code>StartedRun</code>：取步长、走一步、按节奏诊断和存盘，开了 <code>rolling_plt</code> 时存完顺手写 plt。单块和多块共用。</td></tr>
+<tr><td><code>runner.py</code></td><td>409</td><td>启动，命令行和库共用：<code>select_mesh</code> 选网格（CGNS 的过入口校验、交回拓扑）；<code>prepare</code> 建算例（内置网格建好，CGNS 只存拓扑），返回 <code>Case</code>；<code>start</code> 装配（内置网格、CGNS 各一个私有函数）、打印启动信息，然后是两边同一段的续算、报告 CFL、从实际起点预热，返回 <code>StartedRun</code>。内置网格的 <code>single_kernels</code>、<code>single_stepper</code> 也在这里。</td></tr>
+<tr><td><code>advance.py</code></td><td>191</td><td>推进循环 <code>run(started)</code> 和它拿到的 <code>StartedRun</code>：取步长、走一步、按节奏诊断和存盘，开了 <code>rolling_plt</code> 时存完顺手写 plt。单块和多块共用。</td></tr>
 <tr><td><code>library.py</code></td><td>148</td><td>库接口 <code>load</code>、<code>run</code>、<code>steps</code>；精度按算例设、用完就还。</td></tr>
 <tr><td><code>runtime_config.py</code></td><td>699</td><td>读 <code>input.json</code> 或配置字典、校验、和命令行合并、推导输出前缀；报错时写清出处。</td></tr>
 <tr><td><code>init.py</code></td><td>158</td><td>内置网格的初始状态组装 <code>prepare</code>、<code>state_of</code>；特殊边界脚本的加载。</td></tr>
@@ -674,9 +680,9 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <h3>输出</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>io.py</code></td><td>511</td><td>检查点的读写；续算的起点 <code>restore_run</code>；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
-<tr><td><code>ana.py</code></td><td>24</td><td>每个显示步的一行诊断。</td></tr>
-<tr><td><code>statistics.py</code></td><td>124</td><td>时间平均：采样计划、各块的累加器、<code>_FILEm.npz</code>、检查点里的累加状态。</td></tr>
+<tr><td><code>io.py</code></td><td>517</td><td>检查点的读写；续算的起点 <code>restore_run</code>；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
+<tr><td><code>ana.py</code></td><td>26</td><td>每个显示步的一行诊断。</td></tr>
+<tr><td><code>statistics.py</code></td><td>130</td><td>时间平均：采样计划、各块的累加器、<code>_FILEm.npz</code>、检查点里的累加状态。</td></tr>
 <tr><td><code>slices.py</code></td><td>130</td><td>切片保存：读 <code>collection</code> 的取片计划、块号和区间对着块核、每片写一个 npz。</td></tr>
 <tr><td><code>tecplot.py</code></td><td>228</td><td>Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 <code>outputest/snapshot_to_plt.py</code> 共用的编码器。</td></tr>
 <tr><td><code>infile.py</code></td><td>94</td><td>读原码的 in 文件，内置算例和测试用。</td></tr>
@@ -811,12 +817,15 @@ Ma = Ma∞·|V|/√T；一律 float32。zone 的时间是这一步的无量纲�
 开始采，两个键一起给。全局步号能被 <code>istride</code> 整除、且时间过了 <code>time_mean</code> 的那一步采一个样本。
 只做时间平均，不做空间平均，也不做 RMS：结果是每块一个平均场 ρ、u、v、w、T，内区，形状同检查点。</p>
 <pre><code>"statistics": {"istride": 10, "time_mean": 0.5}</code></pre>
-<p>每采一次写一次 <code>&lt;前缀&gt;_FILEm.npz</code>（前缀同检查点），布局同检查点，读回也用 <code>io.load_checkpoint</code>：
-<code>b0</code>、<code>b1</code>… 是各块的平均，float64（FP32 的算例里也按 float64 累加）；<code>_meta</code> 记样本数、
-首末样本的时间、<code>istride</code>、<code>time_mean</code>。先写临时文件、写完才替换，写失败就停算。</p>
+<p>存检查点的步写一次 <code>&lt;前缀&gt;_FILEm.npz</code>（前缀同检查点），就是那张检查点里的和除以样本数；没采过样本的
+存盘步不写。布局同检查点，读回也用 <code>io.load_checkpoint</code>：<code>b0</code>、<code>b1</code>… 是各块的平均，
+精度跟着算例；<code>_meta</code> 记检查点的步号、样本数、首末样本的时间、<code>istride</code>、<code>time_mean</code>。
+先写临时文件、写完才替换，写失败就停算。和在显卡上累加，不出显卡，精度跟着算例（FP32 的算例直接用 float32，
+不转 float64）。</p>
 <p>续算默认接着平均：累加状态存在检查点里（开了统计的运行写的检查点，每块多一个和），从任何一张检查点续算都
-接得上；没开统计时写的检查点里没有这一项，就从零开始，启动时提示一句。要重新平均，在 <code>time</code> 里给
-<code>resetmean: true</code>（只在续算时有意义）。开着统计时检查点变大，多出来的和是 float64：FP64 的算例差不多大一倍，FP32 的算例是原来的三倍。</p>
+接得上；没开统计时写的检查点里没有这一项，就从零开始，启动时提示一句；反过来，检查点里有累加状态而这次没配
+<code>statistics</code>，也提示一句（这次写出的检查点不再带它）。要重新平均，在 <code>time</code> 里给
+<code>resetmean: true</code>（只在续算时有意义）。开着统计时检查点差不多大一倍（每块多一个和，精度同场）。</p>
 <h3>怎么续算</h3>
 <p>配置里 <code>time.restart</code>，命令行 <code>--restart 检查点</code>。步号和时间从检查点接着算，其余配置以这一次为准。启动时只核对网格：算例名，每个 zone 的名字和顶点数，文件里记了网格格式的连格式一起核；对不上报一行配置错误。检查点里有几个数组，这一次的运行就得有几块：一块的运行只能续一块的检查点（一块的 CGNS 网格，新旧两种写法都能续；内置网格只续内置网格的），多块的只能续多块的。开着时间平均时，检查点里的累加状态也读回来，续算接着平均（见前面的“时间平均”）。</p>
 <p>这一步是 <code>io.restore_run</code>，单块和多块共用。读回用 <code>io.load_checkpoint(path)</code>，返回 <code>(meta, 块清单, 各块数组)</code>；多块拼回整块用 <code>io.assemble</code>。</p>

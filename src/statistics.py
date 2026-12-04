@@ -4,19 +4,23 @@
 ``istride`` 整除、且时间过了 ``time_mean`` 的那一步采一个样本。只做时间平均，不做空间平均，也不做 RMS
 （jisen 2026-12-04 定）：结果是每块一个平均场 ρ、u、v、w、T，内区，形状同检查点。
 
-每采一次写一次 ``<前缀>_FILEm.npz``：``b0``、``b1``… 是各块的平均，float64；``_meta`` 记样本数、首末样本的
-时间、``istride``、``time_mean``；带块清单。先写临时文件、写完才替换。
+存检查点的步写一次 ``<前缀>_FILEm.npz``（jisen 2026-12-04 定：每采一次写一次太费，写盘是大头）：就是那张
+检查点里的和除以样本数；没采过样本的存盘步不写。``b0``、``b1``… 是各块的平均，精度跟着算例；``_meta`` 记检查点的
+步号、样本数、首末样本的时间、``istride``、``time_mean``；带块清单。先写临时文件、写完才替换。
 
 累加状态跟着检查点走：开了统计的运行写检查点时多写每个块一个和（``_mean0``、``_mean1``…）和 ``_meta`` 里的
 ``statistics`` 一节。续算默认读回来接着累加，从任何一张检查点续算都接得上；检查点里没有这一项就从零开始；
-``time.resetmean`` 为 ``true`` 时不读旧的（:func:`restore`）。和在主机上用 NumPy 的 float64 累加——FP32 的
-算例里 JAX 没有 float64，在设备上累加会被截成 float32。
+``time.resetmean`` 为 ``true`` 时不读旧的（:func:`restore`）。
+
+和在显卡上累加、不出显卡，精度跟着算例：FP64 的算例用 float64，FP32 的算例直接用 float32，不转 float64
+（jisen 2026-12-04 定：累加尽可能快，不占计算的时间；“直接用fp32累加”）。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import jax.numpy as jnp
 import numpy as np
 
 from . import io
@@ -32,7 +36,7 @@ class Plan:
 
 @dataclass
 class Accumulator:
-    """各块原始量的和（float64，在主机上）、样本数和首末样本的时间。"""
+    """各块原始量的和（在显卡上，精度跟着算例）、样本数和首末样本的时间。"""
 
     sums: dict = field(default_factory=dict)      # {块号: (5, nk, nj, ni)}
     samples: int = 0
@@ -62,10 +66,11 @@ def due(plan, step, t) -> bool:
 
 
 def update(acc: Accumulator, fields: dict, t) -> Accumulator:
-    """采一个样本：``fields`` 是 {块号: 这一块内区的原始变量 (5, nk, nj, ni)}，按 float64 累加进去。
-    累加用 NumPy 在主机上做：FP32 的算例里 JAX 没有 float64，在设备上累加会被截成 float32。"""
+    """采一个样本：``fields`` 是 {块号: 这一块内区的原始变量 (5, nk, nj, ni)}，原样加到和上。
+
+    场本来就在显卡上，和也留在显卡上，每采一个样本不出显卡；精度跟着算例（FP32 的算例直接用 float32）。"""
     for index, primitive in fields.items():
-        value = np.asarray(primitive, dtype=np.float64)
+        value = jnp.asarray(primitive)
         acc.sums[index] = value if index not in acc.sums else acc.sums[index] + value
     acc.samples += 1
     acc.last_t = t
@@ -75,12 +80,13 @@ def update(acc: Accumulator, fields: dict, t) -> Accumulator:
 
 
 def mean(acc: Accumulator) -> dict:
-    """各块的平均 {块号: float64 数组}；一个样本都没采过是空的。"""
-    return {index: np.asarray(total) / acc.samples for index, total in acc.sums.items()}
+    """各块的平均 {块号: 数组，精度跟着算例}，在主机上：显卡上的和先除再传回；一个样本都没采过是空的。"""
+    return {index: np.asarray(total / acc.samples) for index, total in acc.sums.items()}
 
 
 def save(out_dir, prefix, step, acc: Accumulator, listing, plan: Plan) -> str:
-    """写 ``<前缀>_FILEm.npz``：布局同检查点，读回也用 ``io.load_checkpoint``。"""
+    """写 ``<前缀>_FILEm.npz``：第 ``step`` 步的检查点里的和除以样本数。布局同检查点，读回也用
+    ``io.load_checkpoint``。"""
     path = f"{out_dir}/{prefix}_FILEm.npz"
     fields = {f"b{index}": field for index, field in mean(acc).items()}
     io.save_checkpoint(path, fields, {
@@ -119,6 +125,6 @@ def restore(path, blocks, acc: Accumulator, sources=None) -> Accumulator:
                 f"the time average of block {index} in the restart checkpoint has shape "
                 f"{total.shape}, but this block's interior is {(5, grid.nk, grid.nj, grid.ni)}; "
                 "start the averages anew with time.resetmean"))
-    return Accumulator(sums={index: np.asarray(total, dtype=np.float64) for index, total in enumerate(sums)},
+    return Accumulator(sums={index: np.asarray(total) for index, total in enumerate(sums)},
                       samples=loaded[1]["samples"], first_t=loaded[1]["first_t"],
                       last_t=loaded[1]["last_t"])
