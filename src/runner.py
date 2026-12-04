@@ -24,7 +24,7 @@ from dataclasses import dataclass, replace
 import jax.numpy as jnp
 import numpy as np
 
-from . import config, init, io, mesh_cgns, multiblock, runtime_config
+from . import config, init, io, mesh_cgns, multiblock, runtime_config, slices
 from .advance import StartedRun
 from .advance import run as advance
 from .cases import physical_params
@@ -191,6 +191,10 @@ def start(case: Case, *, boundary=None, source=None) -> StartedRun:
         started = _start_single(args, _single_state(case, boundary, source))
     else:
         started = _start_multi(args, case.setup, boundary, source)
+    plan = slices.plan_for(args)          # 配了 collection 才有；块号和区间对着这一次的块核
+    if plan is not None:
+        slices.check(plan, started.blocks, getattr(args, "config_sources", None))
+        started = replace(started, slices=plan)
     cons, t, step = started.cons, 0.0, 0
     if getattr(args, "restart", None):            # 给了空字符串也算没给，从头算
         cons, t, step, messages = io.restore_run(

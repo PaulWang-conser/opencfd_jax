@@ -1,7 +1,8 @@
 """推进循环：单块和多块共用的一份（V1.0 计划 Step 3、Step 3 之后的入口合并）。
 
 判停、步长截短、计时、显示和存盘的节奏、运行期错误的包装、``done`` 行都在这里。
-开了 ``output.rolling_plt`` 时，每个保存步存完 npz 顺手写一张 ``<前缀>-field.plt``（:mod:`tecplot`）。
+开了 ``output.rolling_plt`` 时，每个保存步存完 npz 顺手写一张 ``<前缀>-field.plt``（:mod:`tecplot`）；
+配了 ``collection`` 时，到了取片的步每一种切片各写一个 npz（:mod:`slices`）。
 ``started`` 是启动函数的返回值，带着本次的 ``args``、有序的 ``blocks``、``params``、起点
 ``cons``（{块名: 数组}）、``t``、``step``、``total_steps``、``prefix``、``step_once(cons, dt)``
 和检查点布局。单块的 ``step_once`` 在里面把数组拆开交给整步 jit，多块直接走
@@ -18,7 +19,7 @@ from typing import Any
 
 import numpy as np
 
-from . import io, tecplot
+from . import io, slices, tecplot
 from .ana import diagnostic_line
 from .errors import RuntimeExecutionError
 from .mesh import COORD_KEYS
@@ -49,6 +50,7 @@ class StartedRun:
     checkpoint_ni: int | None
     effective_viscous: bool
     where: str
+    slices: object = None              # 取片的计划（src/slices.py 的 Plan）；没配 collection 是 None
 
 
 def run(started: StartedRun):
@@ -107,6 +109,16 @@ def run(started: StartedRun):
                         f"case={args.case} step={step} t={t} dt={dt} {started.where} "
                         f"output path={path} original exception={type(exc).__name__}: {exc}"
                         f"{notes}") from exc
+        if started.slices is not None and slices.due(started.slices, step):
+            # 到了取片的步（V1.0 计划 Step 5）：每一种切片各写一个 npz。写不成就停算。
+            try:
+                slices.save(args.out_dir, started.prefix, step, t, dt, cons, blocks, params,
+                             started.slices)
+            except Exception as exc:
+                raise RuntimeExecutionError(
+                    "runtime error (saving slices): "
+                    f"case={args.case} step={step} t={t} dt={dt} {started.where} "
+                    f"original exception={type(exc).__name__}: {exc}") from exc
         yield step, t, cons
     print(f"done: t={t:.4f}, steps={step}, wall={time.time() - t0:.2f}s")
 

@@ -66,7 +66,7 @@
   <a class="part" href="#start">1 写一个脚本就算</a>
   <a class="part" href="#boundary">2 设置特殊边界</a>
   <a class="part" href="#steps">3 一步一步算，接着算</a>
-  <a class="part" href="#config">4 配置的七组</a>
+  <a class="part" href="#config">4 配置的八组</a>
   <a class="part" href="#multi">5 多块网格</a>
   <a class="part" href="#script">6 特殊边界脚本（不走库时）</a>
   <a class="part" href="#layout">7 目录里有什么</a>
@@ -332,7 +332,7 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 </section>
 
 <section id="config">
-<h2>4 配置的七组</h2>
+<h2>4 配置的八组</h2>
 <p>配置就是交给 <code>oj.load</code> 的那个字典，结构和 <code>input.json</code> 相同。读文件也行：<code>oj.load("input.json")</code>。</p>
 <table>
 <tr><th style="width:13%">组</th><th>字段</th></tr>
@@ -362,6 +362,7 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 <tr><td><code>end_time</code></td><td>终止物理时间，缺省 0.2，要是正的有限数；到达即停，那一步存盘。</td></tr>
 <tr><td><code>kstep_show</code>、<code>kstep_save</code></td><td>每隔几步打印、存盘，都要是正整数。</td></tr>
 <tr><td><code>rolling_plt</code></td><td>缺省 <code>false</code>。<code>true</code> 时每个保存步存完 npz 顺手写一张 <code>&lt;前缀&gt;-field.plt</code>（见第 14 节）。只有 CGNS 网格能用。</td></tr>
+<tr><td><code>collection</code></td><td>切片保存，缺省不给。给了以后到 <code>time_coll</code> 的第一个完成步起，每 <code>stridecoll</code> 步把 <code>slices</code> 里每种各写一片（见第 14 节）。</td></tr>
 <tr><td><code>Re</code>、<code>Ama</code>、<code>ref_t</code>、<code>pr</code></td><td>物性：雷诺数、马赫数、参考温度（K）、普朗特数。</td></tr>
 <tr><td><code>aoa</code>、<code>aoss</code></td><td>自由来流的方向，单位度，缺省 0。</td></tr>
 <tr><td><code>wall_temperature</code></td><td>壁温，无量纲，网格有壁面时必给。</td></tr>
@@ -522,7 +523,7 @@ def build_special_boundary(case):
 <tr><td>4</td><td>装配与编译，启动信息</td><td><code>runner.start</code>。内置网格：<code>runner.single_kernels</code>（装成一块，<code>build_single</code>）、<code>whole_step</code>（整步编成一个 jit）；CGNS 网格：先设精度，<code>multiblock.build_blocks</code>、挂回调、<code>multiblock.compile_blocks</code>，只有一个 zone 时也走 <code>whole_step</code></td><td>两边用的是同一套函数。编译粒度：一块（内置网格、一个 zone 的 CGNS）整步一个 jit，多块逐块逐段。</td></tr>
 <tr><td>5</td><td>续算、报告 CFL、预热</td><td><code>runner.start</code>：<code>io.restore_run</code>、<code>solver.convective_cfl</code></td><td>给了 <code>--restart</code> 就读检查点、核对网格，把内区换成检查点的场。CFL 按起点算，只报告，不改步长。最后从实际起点空走一步、结果丢掉：编译都在这一步完成，编译期的错和第一步的错分得开。单块和多块在这里是同一段。</td></tr>
 <tr><td>6</td><td>推进</td><td>循环：<code>advance.run</code></td><td>见第 9 节"一个时间整步里发生什么"。</td></tr>
-<tr><td>7</td><td>诊断与存盘</td><td><code>ana.diagnostic_line</code>、<code>io.save_checkpoint</code></td><td>内置网格每个显示步打一行；CGNS 网格每块一行、前面带着块名，同一步各块共用一个耗时。每个保存步写一个 NPZ。</td></tr>
+<tr><td>7</td><td>诊断与存盘</td><td><code>ana.diagnostic_line</code>、<code>io.save_checkpoint</code></td><td>内置网格每个显示步打一行；CGNS 网格每块一行、前面带着块名，同一步各块共用一个耗时。每个保存步写一个 NPZ；配了 <code>collection</code> 时，到了取片的步写切片。</td></tr>
 </table>
 
 <h3>报错分三种</h3>
@@ -632,7 +633,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
 <tr><td><code>main.py</code></td><td>227</td><td>命令行入口。<code>main</code> 解析参数、核对输入文件、建输出目录、分发出错；<code>run</code> 把选网格、建算例、启动、推进串起来。</td></tr>
 <tr><td><code>runner.py</code></td><td>375</td><td>启动，命令行和库共用：<code>select_mesh</code> 选网格（CGNS 的过入口校验、交回拓扑）；<code>prepare</code> 建算例（内置网格建好，CGNS 只存拓扑），返回 <code>Case</code>；<code>start</code> 装配（内置网格、CGNS 各一个私有函数）、打印启动信息，然后是两边同一段的续算、报告 CFL、从实际起点预热，返回 <code>StartedRun</code>。内置网格的 <code>single_kernels</code>、<code>single_stepper</code> 也在这里。</td></tr>
-<tr><td><code>advance.py</code></td><td>131</td><td>推进循环 <code>run(started)</code> 和它拿到的 <code>StartedRun</code>：取步长、走一步、按节奏诊断和存盘，开了 <code>rolling_plt</code> 时存完顺手写 plt。单块和多块共用。</td></tr>
+<tr><td><code>advance.py</code></td><td>143</td><td>推进循环 <code>run(started)</code> 和它拿到的 <code>StartedRun</code>：取步长、走一步、按节奏诊断和存盘，开了 <code>rolling_plt</code> 时存完顺手写 plt。单块和多块共用。</td></tr>
 <tr><td><code>library.py</code></td><td>148</td><td>库接口 <code>load</code>、<code>run</code>、<code>steps</code>；精度按算例设、用完就还。</td></tr>
 <tr><td><code>runtime_config.py</code></td><td>629</td><td>读 <code>input.json</code> 或配置字典、校验、和命令行合并、推导输出前缀；报错时写清出处。</td></tr>
 <tr><td><code>init.py</code></td><td>158</td><td>内置网格的初始状态组装 <code>prepare</code>、<code>state_of</code>；特殊边界脚本的加载。</td></tr>
@@ -672,6 +673,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
 <tr><td><code>io.py</code></td><td>466</td><td>检查点的读写；续算的起点 <code>restore_run</code>；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
 <tr><td><code>ana.py</code></td><td>24</td><td>每个显示步的一行诊断。</td></tr>
+<tr><td><code>slices.py</code></td><td>100</td><td>切片保存：读 <code>collection</code> 的取片计划、块号和区间对着块核、每片写一个 npz。</td></tr>
 <tr><td><code>tecplot.py</code></td><td>228</td><td>Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 <code>outputest/snapshot_to_plt.py</code> 共用的编码器。</td></tr>
 <tr><td><code>infile.py</code></td><td>94</td><td>读原码的 in 文件，内置算例和测试用。</td></tr>
 </table>
@@ -775,6 +777,24 @@ Ma = Ma∞·|V|/√T；一律 float32。zone 的时间是这一步的无量纲�
 编码器（<code>src/tecplot.py</code>）。那个脚本只转一块的检查点：坐标取它找得到的 <code>OCFD3d-Mesh.dat</code>，
 找不到时按内置的槽道网格解析式重建；多块的检查点它不转，会报错。脚本要在装了 <code>opencfd_jax</code> 的
 环境里跑。</p>
+<h3>切片保存</h3>
+<p>配置组 <code>collection</code>，缺省不给。<code>N_coll</code> 是切片的种类数，<code>slices</code> 是一个列表，
+每种切片一项：<code>iblk</code> 是块号，<code>ib</code>–<code>ie</code>、<code>jb</code>–<code>je</code>、
+<code>kb</code>–<code>ke</code> 是三个方向上的起止下标。块号从 0 起（块的顺序）；下标从 1 起、闭区间，
+只数内区，不含鬼胞。</p>
+<pre><code>"collection": {
+  "N_coll": 2, "time_coll": 0.5, "stridecoll": 10,
+  "slices": [
+    {"iblk": 0, "ib": 1, "ie": 50, "jb": 1, "je": 20, "kb": 1, "ke": 10},
+    {"iblk": 1, "ib": 1, "ie": 40, "jb": 1, "je": 20, "kb": 1, "ke": 10}
+  ]
+}</code></pre>
+<p>到 <code>time_coll</code> 的第一个完成步取第一片，之后每 <code>stridecoll</code> 步把每种各取一片，一直
+取到算完，没有总片数的上限。每片一个文件 <code>&lt;前缀&gt;-slice-&lt;种类号&gt;-&lt;八位步号&gt;.npz</code>，
+和检查点在同一个目录：<code>slice</code> 是这一片内区的原始变量 ρ、u、v、w、T，形状 <code>(5, kj, ji, ii)</code>，
+精度跟着算例；<code>_meta</code> 记步号、时间、步长、种类号、块号、块名和区间。</p>
+<p>取片的步按步号算，不另存状态，续算时接着取；续算的步长要和上一段相同，不然“每几步一片”的节奏接不上。
+块号和区间在启动时对着这一次的块核一遍，块号超出块数、区间落到内区以外都报配置错误。写失败就停算。</p>
 <h3>怎么续算</h3>
 <p>配置里 <code>time.restart</code>，命令行 <code>--restart 检查点</code>。步号和时间从检查点接着算，其余配置以这一次为准。启动时只核对网格：算例名，每个 zone 的名字和顶点数，文件里记了网格格式的连格式一起核；对不上报一行配置错误。检查点里有几个数组，这一次的运行就得有几块：一块的运行只能续一块的检查点（一块的 CGNS 网格，新旧两种写法都能续；内置网格只续内置网格的），多块的只能续多块的。</p>
 <p>这一步是 <code>io.restore_run</code>，单块和多块共用。读回用 <code>io.load_checkpoint(path)</code>，返回 <code>(meta, 块清单, 各块数组)</code>；多块拼回整块用 <code>io.assemble</code>。</p>

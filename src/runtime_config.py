@@ -81,6 +81,13 @@ _SCHEMA = {
         "kstep_save": ("int", "kstep_save"),
         "rolling_plt": ("bool", "rolling_plt"),
     },
+    # 切片保存（V1.0 计划 Step 5）：N_coll 种切片，每种一份块号和区间
+    "collection": {
+        "N_coll": ("int", "collection_n"),
+        "time_coll": ("number", "collection_time"),
+        "stridecoll": ("int", "collection_stride"),
+        "slices": ("slices", "collection_slices"),
+    },
 }
 
 # 字段只在列出的算例中生效；其余算例出现即报错，避免静默忽略。
@@ -287,7 +294,30 @@ def _validate_value(kind: str, value: Any, dotted: str, directory: Path) -> Any:
         if not isinstance(value, (list, tuple)) or len(value) != 3:
             raise ConfigError(f"{dotted} needs three numbers [SX, SY, SZ], got {value!r}")
         return tuple(_check_positive(value[k], f"{dotted}[{k}]") for k in range(3))
+    if kind == "slices":
+        # 切片的列表：每项一种切片，七个键——块号从 0 起，i、j、k 的起止下标从 1 起的闭区间
+        if not isinstance(value, list):
+            raise ConfigError(f"{dotted} needs a list with one object per slice, got {type(value).__name__}")
+        return tuple(_check_slice(item, f"{dotted}[{index}]") for index, item in enumerate(value))
     raise AssertionError(f"unimplemented field type {kind}")
+
+
+_SLICE_KEYS = ("iblk", "ib", "ie", "jb", "je", "kb", "ke")
+#: collection 那一组的参数名 → JSON 键
+_COLLECTION = {"collection_n": "N_coll", "collection_time": "time_coll",
+               "collection_stride": "stridecoll", "collection_slices": "slices"}
+
+
+def _check_slice(item: Any, dotted: str) -> dict[str, int]:
+    """``collection.slices`` 里的一项：恰好七个键，都是整数；块号不小于 0，下标不小于 1。"""
+    if not isinstance(item, dict):
+        raise ConfigError(f"{dotted} needs an object with {', '.join(_SLICE_KEYS)}, got {type(item).__name__}")
+    unknown = sorted(set(item) - set(_SLICE_KEYS))
+    missing = [key for key in _SLICE_KEYS if key not in item]
+    if unknown or missing:
+        raise ConfigError(f"{dotted} needs exactly {', '.join(_SLICE_KEYS)}; missing {missing}, unknown {unknown}")
+    return {key: _check_int(item[key], f"{dotted}.{key}", minimum=0 if key == "iblk" else 1)
+            for key in _SLICE_KEYS}
 
 
 def _cgns_only(case: str) -> str:
@@ -385,6 +415,22 @@ def _semantic_checks(values: dict[str, Any], sources: dict[str, str],
                 sources, "plate_x0",
                 f"case.plate_x0 must be less than plate_x1, got {values['plate_x0']:g} "
                 f"and {values['plate_x1']:g}"))
+
+    # 切片保存：四个键要么都给，要么都不给；slices 的项数等于 N_coll。块号和区间对着块核在启动时做
+    # （src/slices.py），那时才知道有几块、各块多大。
+    given = [key for key in _COLLECTION if key in values]
+    if given and len(given) < 4:
+        raise ConfigError(blame(
+            sources, "collection_slices",
+            "collection needs N_coll, time_coll, stridecoll and slices together; missing "
+            f"{[_COLLECTION[key] for key in _COLLECTION if key not in given]}"))
+    if "collection_time" in values and values["collection_time"] < 0.0:
+        raise ConfigError(blame(sources, "collection_time", "collection.time_coll cannot be negative"))
+    if given and len(values["collection_slices"]) != values["collection_n"]:
+        raise ConfigError(blame(
+            sources, "collection_slices",
+            f"collection.slices has {len(values['collection_slices'])} slice(s) but N_coll is "
+            f"{values['collection_n']}"))
 
 
 def load_config(path: str | os.PathLike[str],

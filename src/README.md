@@ -65,6 +65,14 @@ u、v、w、T、p、Ma（p = ρT/(γ·Ma∞²)，Ma = Ma∞·|V|/√T），一�
 `outputest/snapshot_to_plt.py` 用的也是它；那个脚本只转一块的检查点，坐标靠它找得到的
 `OCFD3d-Mesh.dat` 或内置的槽道网格解析式，要在装了 `opencfd_jax` 的环境里跑。
 
+切片保存在配置组 `collection` 里（2026-12-04 起，V1.0 计划 Step 5）：`N_coll` 是切片的种类数，每种
+一份块号和区间，写在列表 `slices` 里，每项 `iblk`、`ib`、`ie`、`jb`、`je`、`kb`、`ke`。到 `time_coll`
+的第一个完成步取第一片，之后每 `stridecoll` 步把每种各取一片，一直取到算完。块号从 0 起（块的顺序），
+下标从 1 起的闭区间，只数内区。每片一个文件 `<前缀>-slice-<种类号>-<八位步号>.npz`：`slice` 是这一片
+内区的原始变量 (5, kj, ji, ii)，精度跟着算例；`_meta` 记步号、时间、步长、种类号、块号、块名和区间。
+取片的步按步号算，续算时接着取（步长要和上一段相同）。块号和区间在启动时对着这次的块核，错了报带
+出处的配置错误。写失败就停算。
+
 读回用 `io.load_checkpoint(path)`，把各块的数组拼回等价单块的内区用 `io.assemble`。
 更早的单块检查点都读得出来，也能续算：2026-12-03 以前写的单块 CGNS 检查点（`_meta.mesh` 里
 带 zone 和尺寸，带或不带块清单）、键是 `cons_0` 到 `cons_4` 的最早那一种。
@@ -152,6 +160,7 @@ JSON 分七组，另有顶层的两个单值字段：
 | `numerics` | `scheme`、`vis_order`、`viscous`、`flux_scale`（CGNS 网格的三轴参考尺度，每张都要给，见 1.4） |
 | `time` | `dt`（必填）、`end_time`、`restart` |
 | `output` | `dir`、`kstep_show`、`kstep_save`、`rolling_plt` |
+| `collection` | `N_coll`、`time_coll`、`stridecoll`、`slices` |
 
 顶层的两个单值字段是 `precision`（`fp64` 或 `fp32`）和 `specificboundary`
 （`src/special_boundaries/` 下的脚本名，与 plate、channel 互斥；单块和多块都能配）。
@@ -1254,7 +1263,7 @@ python -m opencfd_jax.src.main --case plate `
 | ------------------ | --------------------------------- |
 | `main.py` | 命令行：参数定义、输入文件检查、输出目录、启动出错时的退出方式；`run` 把选网格、建算例、启动、推进串起来 |
 | `runner.py` | 启动，命令行和库共用：`select_mesh`（选网格：内置网格还是 CGNS 网格）、`prepare`（建算例，返回 `Case`）、`start`（装配、启动信息、续算、CFL、预热，返回 `StartedRun`）；内置网格的 `single_kernels`、`single_stepper` |
-| `advance.py` | 推进循环（`run`）和它拿到的 `StartedRun`：取步长、走一步、按节奏诊断和存盘，开了 `rolling_plt` 时存完顺手写 plt；单块和多块共用 |
+| `advance.py` | 推进循环（`run`）和它拿到的 `StartedRun`：取步长、走一步、按节奏诊断和存盘，开了 `rolling_plt` 时存完顺手写 plt，到了取片的步写切片；单块和多块共用 |
 | `library.py` | 库接口：`load`、`run`、`steps`，边界函数拿到的网格信息（1.5） |
 | `init.py`           | 初始化编排：解析配置、精度、网格、数组、初场和边界组装 |
 | `runtime_config.py`| `input.json` 读取 / 校验 / 合并 / 输出前缀（第 3 步） |
@@ -1276,6 +1285,7 @@ python -m opencfd_jax.src.main --case plate `
 | `ana.py`           | 平均总能量、NaN 检查和诊断行                  |
 | `io.py`            | NPZ 检查点读写、续算的起点（`restore_run`：读检查点、核对网格、换内区）、原始量与守恒量的换算 |
 | `tecplot.py`       | Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 `outputest/snapshot_to_plt.py` 共用的编码器 |
+| `slices.py`        | 切片保存：读 `collection` 的取片计划、块号和区间对着块核、每片写一个 npz |
 | `utils/exact_riemann.py` | Sod 的 Riemann 精确解，仅用于验证           |
 | `utils/clbl.py` | 可压层流边界层的逐站推进（CLBL 的转写），给算例算入口剖面 |
 | `utils/wall_jets.py` | 壁面射流的边界函数：速度入口 `sine_jet`、压力入口 `pressure_jet`（圆孔、矩形区），运行脚本里交给库的 `boundary=` |
