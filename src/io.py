@@ -138,21 +138,43 @@ def load_df(path):
     """检查点里数字滤波入口的状态（V1.0 计划 Step 7）：(三个 ``_df_`` 数组, ``_meta`` 的
     ``digitalfilter`` 一节)。
 
-    没有这一节的检查点（没开数字滤波的运行写的）返回 ``(None, None)``；有这一节但三个数组
-    缺了任何一个，抛 ``CheckpointError``，指出缺的是哪个。数组名见
-    ``digitalfilter.DF_ARRAYS``。"""
+    只有 ``_meta`` 里没有 ``digitalfilter`` 这一节、三个 ``_df_`` 数组也都不在，才算旧文件，
+    返回 ``(None, None)``；有数组却没有这一节、这一节不是字典、有这一节但缺数组，都是坏
+    文件，抛 ``CheckpointError``。读盘和解码出的错包成带路径的 ``CheckpointError``。
+    数组名见 ``digitalfilter.DF_ARRAYS``。"""
     from . import digitalfilter
-    with np.load(path) as data:
-        meta = json.loads(data["_meta"].tobytes().decode("utf-8"))
-        info = meta.get("digitalfilter") if isinstance(meta, dict) else None
-        if info is None:
-            return None, None
-        missing = [name for name in digitalfilter.DF_ARRAYS if name not in data.files]
-        if missing:
+    try:
+        with np.load(path) as data:
+            names = set(data.files)
+            meta = json.loads(data["_meta"].tobytes().decode("utf-8"))
+            arrays = {name: data[name] for name in digitalfilter.DF_ARRAYS if name in names}
+    except (OSError, ValueError, KeyError, TypeError, EOFError,
+            zipfile.BadZipFile) as exc:      # BadZipFile：写到一半中断的文件
+        raise CheckpointError(f"{path} cannot be read: {type(exc).__name__}: {exc}") from exc
+    if not isinstance(meta, dict):
+        raise CheckpointError(f"{path}: the _meta of the checkpoint is not an object "
+                              f"(got {type(meta).__name__})")
+    df_prefixed = {k for k in names if k.startswith("_df_")}
+    if "digitalfilter" not in meta:
+        if df_prefixed:
             raise CheckpointError(
-                f"{path}: the checkpoint records a digital-filter inlet state but is missing "
-                f"the array(s) {missing}")
-        return {name: data[name] for name in digitalfilter.DF_ARRAYS}, info
+                f"{path}: the file holds the digital-filter array(s) {sorted(df_prefixed)} "
+                f"but its _meta has no digitalfilter section; the file is damaged")
+        return None, None
+    info = meta["digitalfilter"]
+    if not isinstance(info, dict):
+        raise CheckpointError(f"{path}: the digitalfilter section in _meta is not an object "
+                              f"(got {type(info).__name__})")
+    unknown_df = df_prefixed - set(digitalfilter.DF_ARRAYS)
+    if unknown_df:
+        raise CheckpointError(
+            f"{path}: the file holds unknown digital-filter array(s) {sorted(unknown_df)}")
+    missing = [name for name in digitalfilter.DF_ARRAYS if name not in arrays]
+    if missing:
+        raise CheckpointError(
+            f"{path}: the checkpoint records a digital-filter inlet state but is missing "
+            f"the array(s) {missing}")
+    return arrays, info
 
 
 def load_checkpoint(path, phys=None, inner=None):

@@ -174,15 +174,25 @@ def test_both_inflow_profile_keys_are_rejected(tmp_path, case_name):
     assert "boundary.inflow_profile and case.inflow_profile both give this parameter" in str(info.value)
 
 
-def test_dropped_inflow_farfield_fields_get_a_hint(tmp_path):
-    """照着 2026-11-27 以前的 input.json 写的 boundary.inflow：报未知字段，并提示来流的新写法。"""
-    raw = {"boundary": {"inflow": {"rho": 1, "u": 1, "v": 0, "w": 0, "T": 1}}}
+@pytest.mark.parametrize("field, expected", [
+    ("inflow",
+     "boundary_inflow (JSON boundary.inflow): boundary.inflow no longer holds the inflow fields; "
+     "it now selects the inlet mode, \"profile\" or \"digital_filter\"; give the inflow profile "
+     "file as boundary.inflow_profile (README 1.3) (from JSON)"),
+    ("farfield",
+     "unknown fields: ['boundary.farfield']; boundary.farfield was removed, and boundary.inflow "
+     "no longer holds the inflow fields (it now selects the inlet mode); use boundary.aoa, "
+     "boundary.aoss and boundary.inflow_profile (README 1.3)"),
+], ids=["inflow", "farfield"])
+def test_dropped_inflow_farfield_fields_get_a_hint(tmp_path, field, expected):
+    """照着 2026-11-27 以前的 input.json 写的来流字段：boundary.inflow 给成对象时，说清这个名字现在
+    选入口的模式、剖面文件在 boundary.inflow_profile；farfield 是未知字段，提示来流的新写法。"""
+    raw = {"boundary": {field: {"rho": 1, "u": 1, "v": 0, "w": 0, "T": 1}}}
     path = tmp_path / "case.json"
     path.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(runtime_config.ConfigError) as info:
         runtime_config.load_config(str(path))
-    assert ("these two fields were removed; use boundary.aoa, boundary.aoss and "
-            "boundary.inflow_profile") in str(info.value)
+    assert str(info.value) == expected
 
 
 # ---- 5. 合并后的校验：注明是哪一边给的 ----

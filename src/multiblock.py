@@ -42,7 +42,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import boundary, digitalfilter, mesh_cgns, runtime_config
+from . import boundary, digitalfilter, inflow, mesh_cgns, runtime_config
 from .axes import AXIS_NAMES, SIDES, side_axis
 from .boundary import LAP, PERIODIC, MeshInfo
 from .cases import (apply_forcing, check_inlet_profile, external_flow_faces, free_stream,
@@ -811,14 +811,20 @@ def _inlet_sides(topology) -> dict[str, list[str]]:
 
 
 def _digital_inlet(args, topology, inlets, rows, coords, params):
-    """数字滤波入口的装配（V1.0 计划 Step 7）：校验网格和入口面，从补了鬼胞的坐标里取三组
-    间距，读目标列文件，组出那一块的 :class:`digitalfilter.Inlet`。配置的错都报带出处的
-    ``ConfigError``。
+    """数字滤波入口的装配（V1.0 计划 Step 7，sol 第 23 轮第 2 条）：校验网格和入口面，
+    从补了鬼胞的坐标里逐点取入口的几何（法向间距、沿展向的累计弧长、展向周期、鬼胞间距），
+    读目标列文件并核对它的高度，组出那一块的 :class:`digitalfilter.Inlet`。配置的错都报
+    带出处的 ``ConfigError``。
 
-    只收一块的网格、入口恰好是它的 i− 一个面、k− 和 k+ 都是块内周期面。法向间距取入口
-    第一个内点那一列沿 j 的差对 k 的平均（末行复制末尾），展向间距取中点那条沿 k 的差的
-    平均；鬼胞间距取入口中点那一条上从外到里的三个差。均值剖面 ``rows[块名]`` (5, nj)
-    换成原始量，温度由 ``params.Cv`` 反算。"""
+    只收一块的网格、入口恰好是它的 i− 一个面、k− 和 k+ 都是块内周期面。曲线入口、间距沿
+    展向变化的入口都照实际的几何走：核和搬运距离逐点算。展向的周期是环绕式的，闭合段按
+    配置的 ``digitalfilter.period`` 算；没给时只有展向等距的网格才估（每一行的展向边长都
+    相同，相差不过万分之一，闭合段取首尾两步的平均），展向拉伸的网格闭合段估不出来，报
+    ``ConfigError`` 让用户给 ``period``。鬼胞的层序要沿入流方向，从最外一层鬼胞到第一个内点
+    每一段都查。目标文件和均值剖面的每一行高度要和入口对上（容差 1e-4·max(1, |y|)，各行按
+    入口从 j=0 到 j=nj-1 排）。均值剖面 ``rows[块名]`` (5, nj) 换成原始量，温度由
+    ``params.Cv`` 反算。"""
+    from . import inflow
     sources = getattr(args, "config_sources", None)
 
     def bad(key, reason):
@@ -841,36 +847,129 @@ def _digital_inlet(args, topology, inlets, rows, coords, params):
                       f"the digital-filter inlet needs the {side} face to be a periodic face "
                       f"of the block, it is {face.kind}")
     grid = Grid(*zone.vertex_size)
-    y = np.asarray(coords[zone.name]["Ayy"])[LAP:LAP + grid.nk, LAP:LAP + grid.nj, LAP]
-    step = np.diff(y, axis=1).mean(axis=0)          # 沿 j 的间距对 k 取平均，nj - 1 个
-    dy = np.append(step, step[-1])
-    if np.any(dy <= 0.0):
+    # 逐点的入口几何（sol 第 23 轮第 2 条）：都从补了鬼胞的坐标里取，轴排成 (nj, nk, ...)。
+    points = np.stack([np.asarray(coords[zone.name][key])[LAP:LAP + grid.nk,
+                        LAP:LAP + grid.nj, LAP] for key in COORD_KEYS],
+                       axis=-1).transpose(1, 0, 2)                  # (nj, nk, 3)
+    ghosts = np.stack([np.asarray(coords[zone.name][key])[LAP:LAP + grid.nk,
+                       LAP:LAP + grid.nj, :LAP] for key in COORD_KEYS],
+                      axis=-1).transpose(1, 0, 2, 3)                # (nj, nk, LAP, 3)
+    # 法向间距沿 j（轴 0）差分；arc 沿 k（轴 1）差分
+    dn = np.empty((grid.nj, grid.nk))
+    dn[0, :] = np.linalg.norm(points[1, :] - points[0, :], axis=-1)
+    dn[-1, :] = np.linalg.norm(points[-1, :] - points[-2, :], axis=-1)
+    dn[1:-1, :] = 0.5 * (np.linalg.norm(points[2:, :] - points[1:-1, :], axis=-1)
+                         + np.linalg.norm(points[1:-1, :] - points[:-2, :], axis=-1))
+    if np.any(dn <= 0.0):
         raise bad("boundary_inflow",
-                  "the j spacing at the inlet must be positive, got non-positive values")
-    dz = float(np.diff(np.asarray(
-        coords[zone.name]["Azz"])[LAP:LAP + grid.nk, LAP + grid.nj // 2, LAP]).mean())
-    if dz <= 0.0:
-        raise bad("boundary_inflow", "the k spacing at the inlet must be positive")
-    line = np.asarray(
-        coords[zone.name]["Axx"])[LAP + grid.nk // 2, LAP + grid.nj // 2, :LAP]
-    gaps = np.diff(line)                            # 三个间距，从最外层到最里层
-    if np.any(gaps <= 0.0):
+                  "the normal spacing at the inlet must be positive, got non-positive values")
+    arc = np.zeros((grid.nj, grid.nk))
+    arc[:, 1:] = np.cumsum(np.linalg.norm(np.diff(points, axis=1), axis=-1), axis=1)
+    k_edges = np.linalg.norm(np.diff(points, axis=1), axis=-1)   # (nj, nk-1) 每一行的全部展向边长
+    if np.any(k_edges <= 0.0):
         raise bad("boundary_inflow",
-                  "the coordinates of the inlet's four ghost layers are not monotonic "
-                  f"(x from the outermost layer inward is {line.tolist()})")
-    rho = rows[zone.name][0]
-    u, v, w = rows[zone.name][1] / rho, rows[zone.name][2] / rho, rows[zone.name][3] / rho
-    mean = np.stack([rho, u, v, w,
-                     (rows[zone.name][4] / rho - 0.5 * (u * u + v * v + w * w)) / params.Cv])
+                  "the spanwise edge length at the inlet must be positive, "
+                  "got zero-length edges")
+    # 展向是环绕式的周期：末点的下一个就是首点。闭合段（末点到首点下一个镜像的那一段）在坐标里
+    # 没有对应的点：配置给了 digitalfilter.period 就按它算；没给时只有展向等距的网格才能估——
+    # 每一行的展向边长都相同（相差不过万分之一）时，闭合段取首尾两步的平均才对。展向拉伸的
+    # 网格（首尾两步等长、中间不一样也算）闭合段估不出来，要用户给 period（jisen 2026-12-05 定）。
+    first = k_edges[:, 0]                                           # (nj,) 首步
+    last = k_edges[:, -1]                                           # (nj,) 末步
+    given = getattr(args, "digitalfilter_period", None)
+    if given is None:
+        stretched = np.ptp(k_edges, axis=1) > 1e-4 * k_edges.max(axis=1)   # (nj,) 这一行不等距
+        if np.any(stretched):
+            row = int(np.argmax(stretched))
+            raise bad("digitalfilter_period",
+                      f"the spanwise spacing of the inlet is stretched (row {row}: its spanwise "
+                      f"edge lengths run from {k_edges[row].min():.6g} to "
+                      f"{k_edges[row].max():.6g}), so the closing step of the periodic direction "
+                      f"cannot be estimated from the mesh; set digitalfilter.period to the arc "
+                      f"length of one spanwise period of the block")
+        period = arc[:, -1] + 0.5 * (first + last)
+    else:
+        period = np.full(grid.nj, float(given))
+        if np.any(period <= arc[:, -1]):
+            raise bad("digitalfilter_period",
+                      f"the spanwise period {float(given):.6g} does not leave room for the "
+                      f"closing step: the spanwise arc length of the inlet reaches "
+                      f"{float(arc[:, -1].max()):.6g}; the period must be longer than that")
+    if np.any(period <= 0.0):
+        raise bad("boundary_inflow",
+                  "the periodic arc length at the inlet must be positive, "
+                  "got non-positive values")
+    gap = np.transpose(np.linalg.norm(np.diff(ghosts, axis=2), axis=-1),
+                       (2, 0, 1))                                   # (3, nj, nk) 逐点鬼胞间距
+    if np.any(gap <= 0.0):
+        raise bad("boundary_inflow",
+                  "the spacings between the inlet's ghost layers must be positive, "
+                  "got non-positive values")
+    # 沿 j 的累计弧长（用来逐点算法向核到抽头的实际距离）
+    s_arc = np.zeros((grid.nj, grid.nk))
+    s_arc[1:, :] = np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=-1), axis=0)
+    if not np.all(np.isfinite(s_arc)):
+        raise bad("boundary_inflow", "the inlet arc length along j contains non-finite values")
+    # 鬼胞层序：从最外一层鬼胞到第一个内点，每段位移都必须沿入流方向（最外层鬼胞指向第一个
+    # 内点的平均向量）。四层鬼胞之间的三段是历史搬运要用的间距，最后一段（最里层鬼胞到第一个
+    # 内点）不搬运，但折回去的网格一样不对。
+    ref_vec = np.mean(points - ghosts[:, :, 0, :], axis=(0, 1))     # (3,) 入流方向参考
+    chain = np.concatenate([ghosts, points[:, :, None, :]], axis=2)  # (nj, nk, LAP+1, 3)
+    dot_product = np.sum(np.diff(chain, axis=2) * ref_vec[None, None, None, :], axis=-1)
+    if np.any(dot_product <= 0.0):
+        bad_segments = np.argwhere(dot_product <= 0.0)
+        g = int(bad_segments[0, 2])
+        raise bad("boundary_inflow",
+                  "the inlet's ghost layers are not ordered along the inflow direction: "
+                  f"layer {g} to {'layer ' + str(g + 1) if g < LAP - 1 else 'the first interior point'} "
+                  "has non-positive displacement along the inflow reference at some (j, k)")
+    heights = np.mean(np.asarray(coords[zone.name]["Ayy"])[LAP:LAP + grid.nk,
+                                                          LAP:LAP + grid.nj, LAP], axis=0)
+    tol = 1e-4 * np.maximum(1.0, np.abs(heights))
     try:
         target = digitalfilter.read_target(args.digitalfilter_target, grid.nj)
     except digitalfilter.SetupError as exc:
         raise bad("digitalfilter_target", str(exc))
+    bad_rows = np.nonzero(np.abs(target.y - heights) > tol)[0]
+    if bad_rows.size:
+        row = int(bad_rows[0])
+        raise bad("digitalfilter_target",
+                  f"row {row} of the target file has y = {target.y[row]:.6g}, the inlet has "
+                  f"y = {heights[row]:.6g}; the target rows must hold the inlet heights, "
+                  f"ordered from j = 0 to j = {grid.nj - 1} (tolerance 1e-4 * max(1, |y|))")
+    try:
+        _, profile_heights = inflow.read_inflow_profile(args.inflow_profile, grid.nj,
+                                                        params.Cv, heights=True)
+    except inflow.SetupError as exc:
+        raise bad("inflow_profile", str(exc))
+    bad_rows = np.nonzero(np.abs(profile_heights - heights) > tol)[0]
+    if bad_rows.size:
+        row = int(bad_rows[0])
+        raise bad("inflow_profile",
+                  f"row {row} of the inflow profile has y = {profile_heights[row]:.6g}, the "
+                  f"inlet has y = {heights[row]:.6g}; the profile rows must hold the inlet "
+                  f"heights, ordered from j = 0 to j = {grid.nj - 1} "
+                  f"(tolerance 1e-4 * max(1, |y|))")
+    rho = rows[zone.name][0]
+    u, v, w = rows[zone.name][1] / rho, rows[zone.name][2] / rho, rows[zone.name][3] / rho
+    mean = np.stack([rho, u, v, w,
+                     (rows[zone.name][4] / rho - 0.5 * (u * u + v * v + w * w)) / params.Cv])
     u0 = getattr(args, "digitalfilter_u0", 1.0)
-    plan = digitalfilter.build_plan(target, dy, dz, grid.nk, u0)
-    return digitalfilter.Inlet(plan=replace(plan, gaps=gaps), mean=jnp.asarray(mean),
-                               gamma=params.gamma, ama=params.Ama,
-                               temperature=getattr(args, "digitalfilter_temperature", 0.0))
+    try:
+        plan = digitalfilter.build_plan(target, dn, s_arc, arc, period, gap, grid.nk, u0)
+    except digitalfilter.SetupError as exc:
+        raise bad("digitalfilter_target", str(exc))
+    chi = getattr(args, "digitalfilter_temperature", 0.0)
+    identity = {
+        "kernel": digitalfilter.fingerprint(plan.dn, plan.s, plan.ly, plan.arc, plan.period,
+                                            plan.lz, plan.gap, plan.amat, plan.tau,
+                                            plan.half, plan.nj, plan.nk),
+        "mean": digitalfilter.fingerprint(mean),
+        "params": digitalfilter.fingerprint(u0, chi, params.gamma, params.Ama),
+    }
+    return digitalfilter.Inlet(plan=plan, mean=jnp.asarray(mean),
+                               identity=identity, gamma=params.gamma, ama=params.Ama,
+                               temperature=chi)
 
 
 def _block_windows(note, zones):
@@ -1349,8 +1448,9 @@ class StepTrace:
 
     ``viscous`` 是粘性打开时三个阶段的粘性分项 {块名: 数组}，关闭时是空元组。
     ``flux`` 是审计打开且粘性打开时三个阶段交换过的 ``Ev``，否则是空元组。
-    ``inlet`` 是数字滤波入口在整步终点（tₙ+dt）的新状态，``cold`` 是中点和终点两份各行的
-    最小温度 (2, nj)（χ 不为 0 时才有，否则是 ``None``）；没开数字滤波两个都是 ``None``。
+    ``inlet`` 是数字滤波入口在整步终点（tₙ+dt）的新状态；``cold`` 是 χ 不为 0 时中点和终点两份
+    入口面上温度非法的标记归约成的 ``(非法点的个数, 第一个非法点在 (2, nj, nk) 里展平的位置)``
+    （推进循环拿去停算），否则是 ``None``；没开数字滤波两个都是 ``None``。
     """
 
     final: dict
@@ -1560,18 +1660,19 @@ def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
         kernels.tables[index] for index in order]
     count = len(names)
 
-    # 数字滤波的入口状态按时刻表推进两次；χ 不为 0 时记下中点和终点两份各行的最小温度，
-    # 推进循环拿去查 T <= 0（哪一行不正写在 :func:`advance.run` 里）。
+    # 数字滤波的入口状态按时刻表推进两次；χ 不为 0 时，中点和终点两份入口面上温度非法的标记
+    # （逐点，见 digitalfilter.advance）在 jit 里归约成两个标量，推进循环拿去查——不逐点判的话，
+    # 一行里的 +inf 会被别的正温度盖住。哪个阶段、哪一行不正写在 :func:`advance.run` 里。
     inlet_end, cold, digital_block, histories = None, None, None, None
     if inlet is not None:
         digital = kernels.digital
-        middle, _, cold_mid = digitalfilter.advance(digital, inlet, dt / 2)
-        end, _, cold_end = digitalfilter.advance(digital, middle, dt / 2)
+        middle, _, bad_mid = digitalfilter.advance(digital, inlet, dt / 2)
+        end, _, bad_end = digitalfilter.advance(digital, middle, dt / 2)
         inlet_end, histories = end, (inlet.history, end.history, middle.history)
         digital_block = next(n for n, block in enumerate(kernels.blocks)
                              if block.execution.digital is not None)
         if digital.temperature != 0.0:
-            cold = jnp.stack([cold_mid, cold_end])
+            cold = digitalfilter.temperature_count(bad_mid, bad_end)
 
     def swap_all(pieces):
         """全块同步交换一次，守恒量和 ``Ev`` 都走这里，读的都是交换前的快照。jit
@@ -1665,15 +1766,23 @@ def whole_step(kernels: BlockKernels):
 
 
 def solve(kernels: BlockKernels, dt, steps: int, initial=None, order=None,
-          audit=False) -> list:
-    """串行推进 ``steps`` 个整步，返回每一步的量。``initial`` 缺省是各块的默认初场。"""
+          audit=False, inlet=None) -> list:
+    """串行推进 ``steps`` 个整步，返回每一步的量。``initial`` 缺省是各块的默认初场。
+
+    ``inlet`` 是数字滤波入口在 t₀ 的状态（V1.0 计划 Step 7，比如 ``started.inlet``）：
+    ``kernels.digital`` 不是 ``None`` 时必须给，每一步把上一步交回的 ``trace.inlet`` 接下去；
+    没开数字滤波时必须是 ``None``，路径与以前完全一样。"""
+    if kernels.digital is not None and inlet is None:
+        raise SetupError("a digital-filter inlet must be carried through the steps: pass the "
+                         "inlet state (for example started.inlet) to solve()")
     cons = initial if initial is not None else {
         block.name: block.cons0 for block in kernels.blocks}
     traces = []
     for _ in range(steps):
-        trace = solve_step(kernels, cons, dt, order=order, audit=audit)
+        trace = solve_step(kernels, cons, dt, order=order, audit=audit, inlet=inlet)
         traces.append(trace)
         cons = trace.final
+        inlet = trace.inlet
     return traces
 
 

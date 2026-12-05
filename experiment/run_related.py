@@ -58,7 +58,7 @@ GROUPS = {
                           "conservation flux_template_boundaries forcing io_mesh "
                           "nz_grid periodic_axes plate_boundaries ref_t scheme_family scheme_names "
                           "sod taylor_green up7 viscous wall_poiseuille weno_eps_scale")
-              # 本地 tests/ 只剩读仓库外 channel_case_iiA 数据的几条，不入库，有就一起跑
+              # tests/ 下的都一起跑；里面读仓库外 channel_case_iiA 数据的用例，数据不在就跳过
               + sorted(f"tests/{path.name}" for path in (REPO / "tests").glob("test_*.py")),
 }
 GROUPS["all"] = [name for topic in TOPICS for name in GROUPS[topic]]

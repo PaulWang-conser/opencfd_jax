@@ -713,7 +713,13 @@ class BoundaryExecution:
     digital: Any = None
 
     def apply(self, q):
-        """兼容入口：执行一次 ``prepare``，不再单独应用特殊回调。"""
+        """兼容入口：执行一次 ``prepare``，不再单独应用特殊回调。
+
+        数字滤波的执行器不走这里：入口每个阶段需要各自的鬼胞历史，走
+        ``prepare(q, inlet_history)``。"""
+        if self.digital is not None:
+            raise SetupError("apply() only handles steady boundary executors; a digital-filter "
+                             "inlet goes through prepare(q, inlet_history)")
         return self.prepare(q)
 
     def prepare(self, q, inlet_history=None, zero_state_ghosts=False):

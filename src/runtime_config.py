@@ -103,6 +103,7 @@ _SCHEMA = {
         "seed": ("seed", "digitalfilter_seed"),              # 随机数种子（非负整数）
         "temperature": ("number", "digitalfilter_temperature"),  # chi，缺省 0.0
         "u0": ("number", "digitalfilter_u0"),                # 来流速度，缺省 1.0，必须大于 0
+        "period": ("number", "digitalfilter_period"),        # 展向周期的物理长度，可选，必须大于 0
     },
 }
 
@@ -125,6 +126,7 @@ _CASE_SCOPE = {
     "digitalfilter.seed": {"external_flow"},
     "digitalfilter.temperature": {"external_flow"},
     "digitalfilter.u0": {"external_flow"},
+    "digitalfilter.period": {"external_flow"},
     "case.p_grad": {"poiseuille"},
     "case.forcing_work": {"poiseuille"},
     "case.plate_x0": {"plate"},
@@ -300,8 +302,12 @@ def _validate_value(kind: str, value: Any, dotted: str, directory: Path) -> Any:
     if kind == "int":
         return _check_int(value, dotted)
     if kind == "seed":
-        # 随机数种子：非负整数；负数在这里就报（带出处），语义检查不重复
-        return _check_int(value, dotted, minimum=0)
+        # 随机数种子：0 <= seed < 2**32（jax 的 key 装不下更大的整数）；越界在这里就报
+        # （带出处），语义检查不重复。负数同理。
+        checked = _check_int(value, dotted, minimum=0)
+        if checked >= 2 ** 32:
+            raise ConfigError(f"{dotted} must be below 4294967296, got {checked}")
+        return checked
     if kind == "bool":
         return _check_bool(value, dotted)
     if kind == "dt":
@@ -334,7 +340,8 @@ _COLLECTION = {"collection_n": "N_coll", "collection_time": "time_coll",
 _STATISTICS = {"statistics_stride": "istride", "statistics_start": "time_mean"}
 #: digitalfilter 那一组的参数名 → JSON 键（V1.0 计划 Step 7）
 _DIGITALFILTER = {"digitalfilter_target": "target", "digitalfilter_seed": "seed",
-                  "digitalfilter_temperature": "temperature", "digitalfilter_u0": "u0"}
+                  "digitalfilter_temperature": "temperature", "digitalfilter_u0": "u0",
+                  "digitalfilter_period": "period"}
 
 
 def _check_slice(item: Any, dotted: str) -> dict[str, int]:
@@ -505,6 +512,11 @@ def _semantic_checks(values: dict[str, Any], sources: dict[str, str],
         raise ConfigError(blame(
             sources, "digitalfilter_u0",
             f"digitalfilter.u0 must be a positive number, got {values['digitalfilter_u0']:g}"))
+    if "digitalfilter_period" in values and values["digitalfilter_period"] <= 0.0:
+        raise ConfigError(blame(
+            sources, "digitalfilter_period",
+            f"digitalfilter.period must be a positive number, "
+            f"got {values['digitalfilter_period']:g}"))
 
 
 def load_config(path: str | os.PathLike[str],
@@ -577,10 +589,12 @@ def _checked_config(raw: dict[str, Any], directory: Path, case: str | None,
         unknown_fields = sorted(set(block) - set(spec))
         if unknown_fields:
             text = f"unknown fields: {[f'{section}.{u}' for u in unknown_fields]}"
-            if section == "boundary" and {"inflow", "farfield"} & set(unknown_fields):
-                # 2026-11-27 起取消的两个字段：给出改法，免得照着旧 input.json 改半天
-                text += ("; these two fields were removed; use boundary.aoa, boundary.aoss and"
-                         " boundary.inflow_profile (README 1.3)")
+            if section == "boundary" and "farfield" in unknown_fields:
+                # 2026-11-27 起取消的字段：给出改法，免得照着旧 input.json 改半天。boundary.inflow 那时
+                # 一起取消，Step 7 起这个名字改选入口的模式（给成对象时在取值校验里另报）。
+                text += ("; boundary.farfield was removed, and boundary.inflow no longer holds the "
+                         "inflow fields (it now selects the inlet mode); use boundary.aoa, "
+                         "boundary.aoss and boundary.inflow_profile (README 1.3)")
             if section == "time" and "end_step" in unknown_fields:
                 # 2026-12-02 起只看 end_time：老配置里的 end_step = N 换成 end_time = N·dt
                 steps, dt, end_time = block.get("end_step"), block.get("dt"), block.get("end_time")
@@ -609,6 +623,13 @@ def _checked_config(raw: dict[str, Any], directory: Path, case: str | None,
     for section, name, kind, dest, dotted, value in entries:
         sources[dest] = dotted
         try:
+            if dest == "boundary_inflow" and isinstance(value, dict):
+                # 2026-11-27 以前 boundary.inflow 是来流的五个场，取消了；Step 7 起这个名字改选入口的
+                # 模式。照着旧 input.json 写的，说清剖面文件的新去处。
+                raise ConfigError(
+                    "boundary.inflow no longer holds the inflow fields; it now selects the inlet "
+                    "mode, \"profile\" or \"digital_filter\"; give the inflow profile file as "
+                    "boundary.inflow_profile (README 1.3)")
             values[dest] = _validate_value(kind, value, dotted, directory)
         except ConfigError as exc:
             raise ConfigError(blame(sources, dest, str(exc))) from exc

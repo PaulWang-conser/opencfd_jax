@@ -227,18 +227,29 @@ def start(case: Case, *, boundary=None, source=None) -> StartedRun:
     if started.digital is not None:
         digital = started.digital
         sources = getattr(args, "config_sources", None)
-        move = getattr(args, "digitalfilter_u0", 1.0) * args.dt / 2
-        if move > min(digital.plan.gaps):
+        gap = np.asarray(digital.plan.gap)                   # (3, nj, nk) 逐点的鬼胞间距
+        shift = getattr(args, "digitalfilter_u0", 1.0) * args.dt / 2 / gap
+        worst = float(shift.max())
+        if worst > 1.0:
+            layer, j, k = (int(v) for v in np.unravel_index(int(shift.argmax()), gap.shape))
             raise runtime_config.ConfigError(runtime_config.blame(
                 sources, "digitalfilter_u0",
-                f"the inlet history moves u0*dt/2 = {move:g} per half step, more than the "
-                f"smallest gap between the inlet ghost cells {min(digital.plan.gaps):g}; the "
-                "history moves at most one layer per step, reduce time.dt or digitalfilter.u0",
-                case=args.case))
+                f"the inlet history moves u0*dt/2 up to {worst:.6g} of the local ghost-cell "
+                f"spacing per half step (at ghost layer {layer}, row {j}, column {k}, where "
+                f"the spacing is {gap[layer, j, k]:.6g}); the history moves at most one layer "
+                "per step, reduce time.dt or digitalfilter.u0", case=args.case))
         if getattr(args, "restart", None):
-            arrays, info = io.load_df(args.restart)
+            try:
+                arrays, info = io.load_df(args.restart)
+            except io.CheckpointError as exc:
+                raise SetupError(f"cannot restart from the checkpoint: {exc}") from exc
             if arrays is not None:
                 inlet = digitalfilter.restore(arrays, info, digital)
+                if info.get("seed") != args.digitalfilter_seed:
+                    # 随机流由检查点里的 key 接着走，这次的 seed 只管新起步（jisen 定）
+                    print("note: the inlet continues the random stream saved in the restart "
+                          "checkpoint; digitalfilter.seed only applies when the inlet starts "
+                          "anew")
             else:
                 inlet = digitalfilter.initial_state(digital, args.digitalfilter_seed)
                 print("note: the restart checkpoint holds no digital-filter inlet state; "

@@ -24,7 +24,10 @@
      _mean0 都在、_meta 两节都有；从第 2 步续到第 4 步，入口 _df_* 逐位接上，
      _FILEm.npz 的样本数接着数（4）；
   5. FP32：precision=fp32 跑 3 步，_df_vf、_df_history 是 float32、场有限；从第 2 步续到
-     第 4 步，入口逐位接上（和一口气 4 步的比）；
+     第 4 步，入口逐位接上（和一口气 4 步的比）；两个坏历史读回时被拒——一个点的守恒量是
+     [1e-24, 1e-4, 0, 0, 1e20]（FP64 解码过得去、FP32 推进溢出），和 [1e-40, 1e-40, 0, 0, 3e-40]
+     （次正规数，各后端处理不一致）；χ 很大时停算的诊断（jit 里的归约、第一个非法点、阶段和行）
+     和急切算出来、NumPy 数出来的对得上；
   6. 库接口：oj.load 一个带 digital_filter 的配置字典，oj.run 跑 2 步交回流场，
      检查点里有 _df_*。
 """
@@ -32,6 +35,7 @@
 import sys
 from pathlib import Path
 
+import jax
 import numpy as np
 import pytest
 
@@ -41,6 +45,7 @@ config.enable_x64()
 
 from opencfd_jax.src import advance, digitalfilter, io, main, runner  # noqa: E402
 from opencfd_jax.src import runtime_config  # noqa: E402
+from opencfd_jax.src.errors import RuntimeExecutionError  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 for path in (REPO, REPO / "experiment"):
@@ -77,9 +82,9 @@ def _gaps_and_u0(tmp_path, tag):
     target = _target(tmp_path, stress=1e-4, length=0.2)
     args = _solver_args(tmp_path / f"gaps-{tag}", 1, **_digital(target))
     started = runner.start(_prepare(args))
-    gaps = [float(g) for g in started.digital.plan.gaps]
-    u0 = 0.5 * min(gaps) / (DT / 2)
-    return target, gaps, u0
+    gap = np.asarray(started.digital.plan.gap)                  # (3, nj, nk) 逐点鬼胞间距
+    u0 = 0.5 * float(gap.min()) / (DT / 2)
+    return target, float(gap.min()), u0
 
 
 # ---- 1. 零脉动：离壁远的行和 "profile" 到舍入量级一致；靠壁的瞬变两模式本来就该不同 ----
@@ -192,7 +197,8 @@ def test_truncated_last_step_uses_the_actual_dt(tmp_path):
     for _ in advance.run(started):                         # 正式跑，检查点在 kstep_save=1 的第 3 步
         pass
     with np.load(_checkpoint(out, Path(SOURCE).stem, 3)) as data:
-        np.testing.assert_array_equal(np.asarray(state.vf), np.asarray(data["_df_vf"]))
+        np.testing.assert_allclose(np.asarray(state.vf), np.asarray(data["_df_vf"]),
+                                   rtol=1e-10, atol=1e-11)   # CPU 急切 vs jit 差 1 ulp
         np.testing.assert_array_equal(digitalfilter.key_data(state.key),
                                       np.asarray(data["_df_key"]))
         np.testing.assert_allclose(np.asarray(state.history), np.asarray(data["_df_history"]),
@@ -245,6 +251,52 @@ def test_fp32_run_and_restart(tmp_path):
         for key in ("_df_vf", "_df_history", "_df_key"):
             support.same_bits(half[key], whole[key], key)
 
+    # 坏历史的两个反例，读回时都要拒。第一个（sol 第 25 轮必改 5）：FP32 的历史里一个点的守恒量是
+    # [1e-24, 1e-4, 0, 0, 1e20]，数组全是有限数、密度是正的，按 FP64 解码也过得去，FP32 推进却溢出。
+    # 第二个（sol 第 26 轮必改 2）：[1e-40, 1e-40, 0, 0, 3e-40] 是次正规数，按数学算 ρu/ρ = 1 过得了关，
+    # 但各后端对它的处理不一致（有的运算当成零，ρu/ρ 成了 0/0），读回时见到就拒，不看设备。
+    def broken_history(tag, values):
+        path = tmp_path / f"bad-{tag}.npz"
+        with np.load(_checkpoint(out_split, prefix, 2)) as data:
+            arrays = {key: data[key] for key in data.files if key != "_meta"}
+            meta = data["_meta"]
+        arrays["_df_history"] = arrays["_df_history"].copy()
+        arrays["_df_history"][:, 0, 10, 10] = np.array(values, dtype=np.float32)
+        np.savez(path, _meta=meta, **arrays)
+        return path
+
+    for tag, values, message in (
+            ("overflow", [1e-24, 1e-4, 0.0, 0.0, 1e20], "non-finite velocity or temperature"),
+            ("subnormal", [1e-40, 1e-40, 0.0, 0.0, 3e-40], "holds subnormal numbers")):
+        with pytest.raises(runtime_config.ConfigError, match=message):
+            main.run(_solver_args(tmp_path / f"resume-{tag}", 4, restart=broken_history(tag, values),
+                                  **changes))
+
+
+def test_fp32_temperature_check_reports_the_first_illegal_point(tmp_path):
+    """FP32、χ 很大（sol 第 25 轮建议）：第一步的中点和终点两份入口面上都有温度非法的点。
+    jit 里走完整步，归约给出第一个非法点的位置，停算的诊断解出阶段和行；期望值由急切的
+    advance 逐点算出来、在主机上用 NumPy 找第一个，两边对得上。"""
+    changes = {**_digital(_target(tmp_path), temperature=1.0e4), "precision": "fp32"}
+    started = runner.start(_prepare(_solver_args(tmp_path / "out", 3, **changes)))
+    with pytest.raises(RuntimeExecutionError, match="digital filter inflow") as excinfo:
+        for _ in advance.run(started):
+            pass
+    digital, inlet, plan = started.digital, started.inlet, started.digital.plan
+    middle, _, bad_mid = digitalfilter.advance(digital, inlet, DT / 2)
+    _, _, bad_end = digitalfilter.advance(digital, middle, DT / 2)
+    flags = np.stack([np.asarray(bad_mid), np.asarray(bad_end)])     # (2, nj, nk)
+    assert flags[0].any() and flags[1].any()                          # 两个阶段都有非法点
+    # jit 里的归约（整步走的就是它）：个数和第一个的位置等于 NumPy 在逐点标记上数出来的
+    cold = jax.jit(digitalfilter.temperature_count)(bad_mid, bad_end)
+    assert (int(cold[0]), int(cold[1])) == (int(flags.sum()), int(np.flatnonzero(flags.ravel())[0]))
+    expected = advance.temperature_violation(int(flags.sum()),
+                                             int(np.flatnonzero(flags.ravel())[0]), plan.nj, plan.nk)
+    stage, row = expected
+    where = "midpoint (t+dt/2)" if stage == 0 else "endpoint (t+dt)"
+    assert (f"the inlet temperature of row {row} is non-positive or non-finite in the {where} stage"
+            in str(excinfo.value)), str(excinfo.value)
+
 
 # ---- 6. 库接口 ----
 
@@ -268,3 +320,35 @@ def test_library_interface_runs_digital_filter(tmp_path):
     assert field.shape == (5, 40, 40, 100) and np.all(np.isfinite(field))
     with np.load(_checkpoint(out, Path(SOURCE).stem, 2)) as data:
         assert {"_df_vf", "_df_history", "_df_key"} <= set(data.files)
+
+
+# ---- 7. 一条开着黏性的运行（sol 第 23 轮建议）：数字滤波 + 粘性 + 温度脉动 30 步 ----
+
+def test_viscous_run_with_temperature_fluctuations(tmp_path):
+    """数字滤波 + viscous(CD8) + χ=0.5，30 步对照 profile 基线：场有限；入口列和第一个
+    内点列沿 k 平均的压力差不超过入口压力的 5%；出口质量流率差不超过入口流率的 10%；
+    没有温度不正的停算（能跑完就是没报）。"""
+    target, gap_min, u0 = _gaps_and_u0(tmp_path, "visc")            # 每半步挪半层的 u0
+    lx = u0 * 100 * DT                                   # τ = 100 步
+    out_d, out_b = tmp_path / "dig", tmp_path / "base"
+    for out in (out_d, out_b):
+        out.mkdir()
+    changes = {**_digital(target, u0=u0, temperature=0.5),
+               "numerics": {"viscous": True, "vis_order": "CD8"}}
+    main.run(_args(out_d, 30, **changes))
+    main.run(_args(out_b, 30))
+    prefix = Path(SOURCE).stem
+    f_dig = np.asarray(io.load_checkpoint(str(_checkpoint(out_d, prefix, 30)))[2][0])
+    f_base = np.asarray(io.load_checkpoint(str(_checkpoint(out_b, prefix, 30)))[2][0])
+    assert np.all(np.isfinite(f_dig)) and np.all(np.isfinite(f_base))
+    gamma, ama = 1.4, 0.1
+    p_in = 1.0 / (gamma * ama * ama)
+    for ic in (0, 1):                                    # 入口列和第一个内点列（内区 0 和 1）
+        p_dig = f_dig[0][:, 5:36, ic] * f_dig[4][:, 5:36, ic]
+        p_base = f_base[0][:, 5:36, ic] * f_base[4][:, 5:36, ic]
+        diff = abs(float(np.mean(p_dig)) - float(np.mean(p_base)))
+        assert diff <= 0.05 * p_in, (ic, diff, diff / p_in)
+    m_in = float(np.sum(f_dig[0][:, :, 0] * f_dig[1][:, :, 0]))
+    m_out_d = float(np.sum(f_dig[0][:, :, -1] * f_dig[1][:, :, -1]))
+    m_out_b = float(np.sum(f_base[0][:, :, -1] * f_base[1][:, :, -1]))
+    assert abs(m_out_d - m_out_b) <= 0.10 * m_in, (m_out_d, m_out_b, m_in)

@@ -18,7 +18,6 @@ import time
 from typing import Any
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 
 from . import digitalfilter, io, slices, statistics, tecplot
@@ -58,6 +57,17 @@ class StartedRun:
     inlet: object = None               # 入口在 tₙ 的 State；由 start 填（initial_state 或 restore）
 
 
+def temperature_violation(count, first_flat, nj, nk):
+    """数字滤波入口每步的温度检查（V1.0 计划 Step 7）。``count`` 是中点和终点两份入口面
+    ``(2, nj, nk)`` 上温度非法（不大于 0 或不是有限数）的点的个数，``first_flat`` 是第一个
+    非法点在这两份里展平的位置。``count > 0`` 时返回 ``(阶段号, 行号)``，没有非法点返回
+    ``None``。"""
+    if int(count) == 0:
+        return None
+    stage, rest = divmod(int(first_flat), nj * nk)
+    return stage, rest // nk
+
+
 def run(started: StartedRun):
     """推进循环，每算完一步交出 ``(step, t, cons)``。
 
@@ -78,22 +88,26 @@ def run(started: StartedRun):
             if inlet is None:
                 cons = started.step_once(cons, dt)
             else:
-                # 数字滤波：状态跟着步走（V1.0 计划 Step 7）；cold 是中点和终点两份各行的最小温度
+                # 数字滤波：状态跟着步走（V1.0 计划 Step 7）；cold 是 (非法点的个数, 第一个的
+                # 展平位置)，由 temperature_violation 解出阶段和行
                 cons, inlet, cold = started.step_once(cons, dt, inlet)
         except Exception as exc:
             raise RuntimeExecutionError(
                 "runtime error (time stepping): "
                 f"case={args.case} step={step + 1} t={t} dt={dt} {started.where} "
                 f"original exception={type(exc).__name__}: {exc}") from exc
-        if cold is not None and float(jnp.min(cold)) <= 0.0:
-            # χ 不为 0 时每步查一次：哪一阶段、哪一行的温度不正，写清楚再停算（V1.0 计划 Step 7）
-            stage, row = divmod(int(jnp.argmin(cold)), cold.shape[1])
-            where = ("midpoint (t+dt/2)" if stage == 0 else "endpoint (t+dt)")
-            raise RuntimeExecutionError(
-                "runtime error (digital filter inflow): "
-                f"case={args.case} step={step + 1} t={t} dt={dt} {started.where} "
-                f"the inlet temperature of row {row} is non-positive in the {where} stage "
-                f"(min {float(jnp.min(cold)):g})")
+        if cold is not None:
+            violation = temperature_violation(cold[0], cold[1], started.digital.plan.nj,
+                                              started.digital.plan.nk)
+            if violation is not None:
+                # χ 不为 0 时每步查一次：不是正数或不是有限数就停算，写出阶段和行
+                stage, row = violation
+                where = ("midpoint (t+dt/2)" if stage == 0 else "endpoint (t+dt)")
+                raise RuntimeExecutionError(
+                    "runtime error (digital filter inflow): "
+                    f"case={args.case} step={step + 1} t={t} dt={dt} {started.where} "
+                    f"the inlet temperature of row {row} is non-positive or non-finite in the "
+                    f"{where} stage")
         t += dt
         step += 1
         if step % args.kstep_show == 0:

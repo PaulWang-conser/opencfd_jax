@@ -37,8 +37,9 @@ def profile_to_cons(y: np.ndarray, rho: np.ndarray, u: np.ndarray,
                      rho * cv * T + kinetic], axis=0)
 
 
-def read_inflow_profile(path, nj: Optional[int], cv: float) -> np.ndarray:
-    """读取 1D 入口剖面，返回守恒量 ``(5, nj)``。
+def read_inflow_profile(path, nj: Optional[int], cv: float, heights: bool = False):
+    """读取 1D 入口剖面，返回守恒量 ``(5, nj)``；``heights`` 为真时返回
+    ``(守恒量, 第一列的高度)``（数字滤波入口核对均值剖面的高度用，V1.0 计划 Step 7）。
 
     ``nj`` 给出时要求剖面行数与网格 j 点数严格相同（不插值、不外推）。
     """
@@ -77,4 +78,6 @@ def read_inflow_profile(path, nj: Optional[int], cv: float) -> np.ndarray:
         raise SetupError(f"inflow profile {p} contains non-finite values")
     if np.any(rho <= 0.0) or np.any(T <= 0.0):
         raise SetupError(f"rho/T in the inflow profile {p} must be positive")
+    if heights:
+        return profile_to_cons(y, rho, u, v, T, cv), y.copy()
     return profile_to_cons(y, rho, u, v, T, cv)
