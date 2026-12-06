@@ -44,7 +44,7 @@ import numpy as np
 
 from . import boundary, digitalfilter, inflow, mesh_cgns, runtime_config
 from .axes import AXIS_NAMES, SIDES, side_axis
-from .boundary import LAP, PERIODIC, MeshInfo
+from .boundary import LAP, PERIODIC, WALL, MeshInfo
 from .cases import (apply_forcing, check_inlet_profile, external_flow_faces, free_stream,
                     inlet_profile, physical_params)
 from .errors import SetupError
@@ -960,6 +960,23 @@ def _digital_inlet(args, topology, inlets, rows, coords, params):
     except digitalfilter.SetupError as exc:
         raise bad("digitalfilter_target", str(exc))
     chi = getattr(args, "digitalfilter_temperature", 0.0)
+    # 初场扰动（V1.0 计划 Step 7.5）：只在从头算而且 initial > 0 的时候才算流向的几何和半宽；
+    # 续算不叠，initial=0（缺省）也不叠——别的情形一个字都不多算。stream 只决定初场：不进
+    # Plan、不进 identity 指纹，也不进检查点。
+    stream = None
+    if getattr(args, "digitalfilter_initial", 0.0) > 0.0 and not getattr(args, "restart", None):
+        # 实际是壁面的那一行（j− 或 j+，两个面都是就两行都查）的目标应力必须是 0：否则壁面
+        # 上会叠上脉动（Cholesky 在零应力的行给零脉动，靠的就是这个）。
+        for side, row in (("j-", 0), ("j+", grid.nj - 1)):
+            face = topology.faces[(zone.name, side)]
+            if face.kind == PHYSICAL and bc_kind(face.bc_type) == WALL \
+                    and np.any(target.stress[:, :, row] != 0.0):
+                raise bad("digitalfilter_target",
+                          "the digital-filter initial perturbation needs zero stress in the wall "
+                          f"row (row {row}, the {side} face is a wall) of the target file, but it "
+                          f"carries uu={target.stress[0, 0, row]:g} "
+                          f"vv={target.stress[1, 1, row]:g} ww={target.stress[2, 2, row]:g}")
+        stream = _initial_stream(zone, grid, coords, plan, bad)
     identity = {
         "kernel": digitalfilter.fingerprint(plan.dn, plan.s, plan.ly, plan.arc, plan.period,
                                             plan.lz, plan.gap, plan.amat, plan.tau,
@@ -969,7 +986,32 @@ def _digital_inlet(args, topology, inlets, rows, coords, params):
     }
     return digitalfilter.Inlet(plan=plan, mean=jnp.asarray(mean),
                                identity=identity, gamma=params.gamma, ama=params.Ama,
-                               temperature=chi)
+                               temperature=chi, stream=stream)
+
+
+def _initial_stream(zone, grid, coords, plan, bad):
+    """初场扰动要用的流向几何（V1.0 计划 Step 7.5）：内区每条网格线 ``(j, k)`` 沿 i 的累计
+    弧长 ``s_x (ni, nj, nk)``、首末面的当地间距 ``dx0``、``dx1 (nj, nk)``，和按法向同一套
+    标准选出的流向半宽 ``half_x``（截掉的核尾平方和占比不超过 1e-6、上限 5000，
+    :func:`digitalfilter._half_width_lines`）。长度尺度用每一行的 ``Lx``（目标文件的第一列，
+    ``plan.tau * plan.u0``）。只在从头算而且开着初场扰动时调用；相邻点的距离要有限、为正。"""
+    ni = grid.ni
+    points = np.stack([np.asarray(coords[zone.name][key])[LAP:LAP + grid.nk,
+                       LAP:LAP + grid.nj, LAP:LAP + ni] for key in COORD_KEYS],
+                      axis=-1).transpose(2, 1, 0, 3)                 # (ni, nj, nk, 3)
+    steps = np.linalg.norm(np.diff(points, axis=0), axis=-1)         # (ni-1, nj, nk) 相邻点的距离
+    if not np.all(np.isfinite(steps)) or np.any(steps <= 0.0):
+        raise bad("boundary_inflow",
+                  "the streamwise spacing of the interior must be positive and finite, "
+                  "got non-positive or non-finite values")
+    s_x = np.zeros((ni, grid.nj, grid.nk))
+    s_x[1:] = np.cumsum(steps, axis=0)
+    lx = np.asarray(plan.tau, dtype=np.float64) * plan.u0            # (nj,) 每行的 Lx
+    try:
+        half_x = digitalfilter._half_width_lines(s_x, steps[0], steps[-1], lx[:, None], 1e-6)
+    except digitalfilter.SetupError as exc:
+        raise bad("digitalfilter_target", str(exc))
+    return digitalfilter.Stream(s_x=s_x, dx0=steps[0], dx1=steps[-1], half_x=int(half_x))
 
 
 def _block_windows(note, zones):

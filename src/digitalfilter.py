@@ -35,6 +35,12 @@
 ``frac <= 1`` 由调用方在启动时核，这里不查。``history[:, 0]`` 是最外面一层，``[:, 3]`` 是最里面
 一层。
 
+初场扰动（V1.0 计划 Step 7.5，:func:`initial_fluctuation`）：从头算起的时候在整个流域上生成
+一份三维随机场，法向、流向、展向各卷积一遍（顺序照 STREAmS 的 ``initurb``），沿展向减均值、
+归一化，乘每一行的 Cholesky 矩阵，再按入口面同一套公式叠到算例原有的初场上（只动内区）。
+流向不按周期绕回，两头用随机延拓；续算不叠。流向的几何和半宽在 :class:`Stream` 里，
+只决定初场：不进 :class:`Plan`、不进 ``identity`` 指纹。
+
 精度口径：计划（核、Cholesky 矩阵、时间常数）在主机上是 numpy float64；:func:`advance` 里用
 ``jnp.asarray(..., dtype=state.vf.dtype)`` 换成算例的精度再进显卡，FP32 的算例就按 FP32 跑。
 """
@@ -90,6 +96,22 @@ class Plan:
     u0: float
 
 
+@dataclass(frozen=True)
+class Stream:
+    """初场扰动用的流向几何（V1.0 计划 Step 7.5，主机上 numpy float64）：内区每条网格线
+    ``(j, k)`` 沿 i 的累计弧长、首末面的当地间距和流向卷积的半宽。
+
+    只在“从头算而且 ``digitalfilter.initial > 0``”的时候由装配（``multiblock._digital_inlet``）
+    算出来挂在 :class:`Inlet` 上；续算和 ``initial=0``（缺省）都是 ``None``。它只决定初场：
+    不进 :class:`Plan`、不进 ``identity`` 指纹，也不进检查点。
+    """
+
+    s_x: Any          # (ni, nj, nk) 每条网格线沿 i 的累计弧长（s_x[0]=0）
+    dx0: Any          # (nj, nk) 第一个面的当地间距
+    dx1: Any          # (nj, nk) 最后一个面的当地间距
+    half_x: int       # 流向卷积的半宽
+
+
 @jax.tree_util.register_dataclass
 @dataclass(frozen=True)
 class State:
@@ -116,6 +138,9 @@ class Inlet:
     # 三段指纹（kernel/mean/params，sha256 的十六进制字符串）：续算时核对均值剖面、目标文件、
     # 网格、u0、温度系数和物性没换（V1.0 计划 Step 7）。
     identity: Any = None
+    # 初场扰动用的流向几何（V1.0 计划 Step 7.5）：只在从头算而且 initial > 0 的时候不是
+    # None。别处构造 Inlet 都用关键字，加在最后不影响。
+    stream: Any = None
 
     @property
     def cv(self) -> float:
@@ -211,16 +236,10 @@ def read_target(path, nj) -> Target:
 def _normal_distance(s, dn, n):
     """法向核里每个 ``(j, k)`` 点到抽头 ``j+n`` 的实际距离（主机上，numpy）：抽头在域内取
     ``|s[j+n,k] - s[j,k]|``；落在首行以外时按首行的间距 ``dn[0]`` 往外线性延拓，落在末行以外时按
-    末行的间距 ``dn[nj-1]``。和 :func:`_spatial_filter` 里的是同一个式子。"""
-    nj = s.shape[0]
-    tap = np.arange(nj) + n
-    dist = np.empty_like(s)
-    below, above = tap < 0, tap > nj - 1
-    inside = ~(below | above)
-    dist[inside] = np.abs(s[tap[inside]] - s[inside])
-    dist[below] = s[below] - s[0] + (-tap[below])[:, None] * dn[0]
-    dist[above] = s[nj - 1] - s[above] + (tap[above] - (nj - 1))[:, None] * dn[nj - 1]
-    return dist
+    末行的间距 ``dn[nj-1]``。和 :func:`_spatial_filter` 里的是同一个式子。实现并到
+    :func:`_line_distance`（同一段式子），这里是二维 ``(nj, nk)`` 用法的薄壳，签名、结果不变
+    （experiment/test_digitalfilter.py 直接调用）。"""
+    return _line_distance(s, dn[0], dn[-1], n)
 
 
 def _half_width(s, dn, ly, tail, limit=5000):
@@ -231,21 +250,51 @@ def _half_width(s, dn, ly, tail, limit=5000):
     ``exp(-2·pi·dn/ly)`` 缩小）。拉伸的网格上，粗格子那一头的点到域外细格子的延拓段衰减得很慢，
     按每个点自己的局部间距当等距核估会截早了（相邻两步之比 1.3 的 16 行网格上差到 5% 的核
     平方和），所以这里按实际距离逐个抽头算。至少是 1；到 ``limit`` 还有哪个点没达标，抛
-    ``SetupError``。
+    ``SetupError``。（实现并到 :func:`_half_width_lines`：这里是法向二维用法的薄壳，签名、
+    结果和超限的报错原文都不变，experiment/test_digitalfilter.py 直接调用。）
     """
-    nj = s.shape[0]
-    lj = ly[:, None]
-    ratio_down = np.exp(-2.0 * np.pi * dn[0] / lj)                # (1, nk) 域外两侧几何级数的公比
-    ratio_up = np.exp(-2.0 * np.pi * dn[nj - 1] / lj)
+    return _half_width_lines(s, dn[0], dn[-1], ly[:, None], tail, limit, direction="normal")
+
+
+def _line_distance(s, step_lo, step_hi, n):
+    """沿轴 0 的核里每个点到抽头 ``idx+n`` 的实际距离（主机上，numpy）：抽头在域内取
+    ``|s[idx+n] - s[idx]|``；落在首点以外按 ``step_lo`` 往外线性延拓，落在末点以外按
+    ``step_hi``。``s`` 是 ``(n0, ...)``，``step_lo``、``step_hi`` 能广播到 ``s`` 的形状——
+    流向的核用：``s`` 是每条网格线 ``(j, k)`` 沿 i 的累计弧长 ``(ni, nj, nk)``，间距
+    ``dx0``、``dx1`` 随 ``(j, k)`` 变。:func:`_normal_distance` 是它在二维 ``(nj, nk)`` 上的
+    特例，两个结果一致（布尔掩码的写法在空的域外段上广播不了，这里按“域内距离加上
+    域外多隔的几步”写，结果相同）。"""
+    n0 = s.shape[0]
+    tap = np.arange(n0) + n
+    head = np.maximum(-tap, 0)                                   # 首点以外隔了几个抽头（域内为 0）
+    tail = np.maximum(tap - (n0 - 1), 0)                         # 末点以外隔了几个抽头（域内为 0）
+    shape = (n0,) + (1,) * (s.ndim - 1)                          # 好和 step_lo、step_hi 广播相乘
+    return (np.abs(s[np.clip(tap, 0, n0 - 1)] - s)
+            + head.reshape(shape) * step_lo + tail.reshape(shape) * step_hi)
+
+
+def _half_width_lines(s, step_lo, step_hi, ly, tail, limit=5000, direction="streamwise"):
+    """沿轴 0 的核的半宽（:func:`_half_width` 的推广）：权重按实际距离算
+    （:func:`_line_distance`），截掉的核尾（``|n| > half``）的平方和占整个核的平方和不超过
+    ``tail``，所有点里取最大的；至少是 1，到 ``limit`` 还有哪个点没达标，抛 ``SetupError``。
+
+    ``s`` 是 ``(n0, ...)``，``step_lo``、``step_hi``、``ly`` 都能广播到 ``s`` 的形状。原来的
+    :func:`_half_width` 把“滤波的轴（轴 0）”和“长度尺度的下标（``ly[:, None]``）”绑在一起，
+    只适合 ``(nj, nk)`` 的入口面；流向的卷积沿 i 滤波、``Lx`` 随 j 变，用这一个。等距的二维
+    用法和 :func:`_half_width` 的结果一致。``direction``（"normal"/"streamwise"）只进超限
+    的报错：法向的那句话要保持原文。"""
+    n0 = s.shape[0]
+    ratio_down = np.exp(-2.0 * np.pi * step_lo / ly)               # 域外两侧几何级数的公比
+    ratio_up = np.exp(-2.0 * np.pi * step_hi / ly)
     with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
-        below = s - s[0] + dn[0]                                 # 首行以外的第一个抽头
-        above = s[nj - 1] - s + dn[nj - 1]                       # 末行以外的第一个抽头
-        total = (np.exp(-2.0 * np.pi * below / lj) / (1.0 - ratio_down)
-                 + np.exp(-2.0 * np.pi * above / lj) / (1.0 - ratio_up))
-        for n in range(-(nj - 1), nj):                           # 域内的抽头
-            weights = np.exp(-2.0 * np.pi * _normal_distance(s, dn, n) / lj)
-            tap = np.arange(nj) + n
-            weights[((tap < 0) | (tap > nj - 1)), :] = 0.0
+        below = s - s[0] + step_lo                                 # 首点以外的第一个抽头
+        above = s[n0 - 1] - s + step_hi                            # 末点以外的第一个抽头
+        total = (np.exp(-2.0 * np.pi * below / ly) / (1.0 - ratio_down)
+                 + np.exp(-2.0 * np.pi * above / ly) / (1.0 - ratio_up))
+        for n in range(-(n0 - 1), n0):                             # 域内的抽头
+            weights = np.exp(-2.0 * np.pi * _line_distance(s, step_lo, step_hi, n) / ly)
+            tap = np.arange(n0) + n
+            weights[((tap < 0) | (tap > n0 - 1)), ...] = 0.0
             total += weights
         kept = np.ones(s.shape)
         done = np.zeros(s.shape, dtype=bool)
@@ -256,17 +305,19 @@ def _half_width(s, dn, ly, tail, limit=5000):
             fresh = ~done & (1.0 - kept / total <= tail)
             width[fresh] = half - 1
             done |= fresh
-            kept += np.exp(-2.0 * np.pi * _normal_distance(s, dn, half) / lj)
-            kept += np.exp(-2.0 * np.pi * _normal_distance(s, dn, -half) / lj)
+            kept += np.exp(-2.0 * np.pi * _line_distance(s, step_lo, step_hi, half) / ly)
+            kept += np.exp(-2.0 * np.pi * _line_distance(s, step_lo, step_hi, -half) / ly)
         # 上面每一轮判的都是“加上这一圈以前”：恰好要 ``limit`` 的核到这里才达标，出来再判一次
         fresh = ~done & (1.0 - kept / total <= tail)
         width[fresh] = limit
         done |= fresh
     if not done.all():
+        scales = ("length scales in the target file are too large for the grid spacing"
+                  if direction == "normal" else
+                  "streamwise length scales in the target file are too large for the grid spacing")
         raise SetupError(
-            f"the digital filter's normal kernel needs a half width of {limit} or more on this "
-            f"grid: the length scales in the target file are too large for the grid spacing; "
-            f"reduce the length scales or coarsen the grid")
+            f"the digital filter's {direction} kernel needs a half width of {limit} or more on this "
+            f"grid: the {scales}; reduce the length scales or coarsen the grid")
     return max(1, int(width.max()))
 
 
@@ -297,6 +348,34 @@ def build_plan(target: Target, dn, s, arc, period, gap, nk, u0, tail=1e-6) -> Pl
                 amat=target.amat, tau=tau, half=int(half), nj=nj, nk=nk, u0=float(u0))
 
 
+def _normal_weights(s, dn, ly, n):
+    """法向核的权重 ``(nj, nk)``（jit 里按点现算）：从点 ``(j, k)`` 到抽头 ``j+n`` 的实际
+    距离取 ``|s[j+n,k] - s[j,k]|``（``s`` 是沿 j 的累计弧长），抽头落在首行以外按首行的间距
+    ``dn[0]``、末行以外按末行的间距 ``dn[-1]`` 往外线性延拓；权重 ``exp(-pi*dist/ly[j])``。
+    :func:`_spatial_filter` 和 :func:`_initial_filter` 的法向一遍共用这一段，入口的结果不变。
+    """
+    nj = s.shape[0]
+    tap_j = jnp.arange(nj) + n
+    tap_clamped = jnp.clip(tap_j, 0, nj - 1)
+    dist_in = jnp.abs(s[tap_clamped] - s)                        # (nj, nk) 抽头在域内
+    dist_below = s - s[0:1] + (-tap_j[:, None]) * dn[0:1]        # 抽头在首行以外，按首行间距延拓
+    dist_above = s[nj - 1:nj] - s + (tap_j[:, None] - (nj - 1)) * dn[nj - 1:nj]
+    dist = jnp.where(tap_j[:, None] < 0, dist_below,
+                     jnp.where(tap_j[:, None] > nj - 1, dist_above, dist_in))
+    return jnp.exp(-jnp.pi * dist / ly[:, None])                 # (nj, nk)，ly 是每一行的
+
+
+def _span_kernel(arc, period, lz, j):
+    """行 ``j`` 的展向核 ``(nk, nk)``（jit 里按点现算）：``k`` 和 ``k'`` 的圆弧距离取短的
+    一段 ``d``，分子的两项就是所有周期镜像的和（常数因子在按 k 归一化时被吃掉），按 ``k``
+    归一化到平方和为 1。:func:`_spatial_filter` 和 :func:`_initial_filter` 的展向一遍共用。
+    """
+    d = jnp.abs(arc[j][None, :] - arc[j][:, None])
+    d = jnp.minimum(d, period[j] - d)
+    w = jnp.exp(-jnp.pi * d / lz[j]) + jnp.exp(-jnp.pi * (period[j] - d) / lz[j])
+    return w / jnp.sqrt(jnp.sum(w ** 2, axis=1, keepdims=True))
+
+
 def _spatial_filter(rf, s, dn, ly, arc, period, lz, half):
     """空间滤波：法向和展向的核都在 jit 里按点现算，不存大的数组。
 
@@ -316,15 +395,8 @@ def _spatial_filter(rf, s, dn, ly, arc, period, lz, half):
     j_idx = jnp.arange(nj)
 
     def normal_body(acc, n):
-        # n 是抽头的偏移（整数，-half..half）；从点 (j,k) 到抽头 (j+n,k) 沿 j 的实际距离
-        tap_j = j_idx + n
-        tap_clamped = jnp.clip(tap_j, 0, nj - 1)
-        dist_in = jnp.abs(s[tap_clamped] - s)                        # (nj, nk) 抽头在域内
-        dist_below = s - s[0:1] + (-tap_j[:, None]) * dn[0:1]        # 抽头在首行以外，按首行间距延拓
-        dist_above = s[nj - 1:nj] - s + (tap_j[:, None] - (nj - 1)) * dn[nj - 1:nj]
-        dist = jnp.where(tap_j[:, None] < 0, dist_below,
-                         jnp.where(tap_j[:, None] > nj - 1, dist_above, dist_in))
-        weight = jnp.exp(-jnp.pi * dist / ly[:, None])               # (nj, nk)，ly 是每一行的
+        # n 是抽头的偏移（整数，-half..half）；权重按到抽头的实际距离算
+        weight = _normal_weights(s, dn, ly, n)                       # (nj, nk)，ly 是每一行的
         rows = jnp.take(rf, j_idx + half + n, axis=1)                # rf 的第 j+half+n 行
         return (acc[0] + weight * rows, acc[1] + weight ** 2), None
 
@@ -333,15 +405,89 @@ def _spatial_filter(rf, s, dn, ly, arc, period, lz, half):
     rfy = sum_wr / jnp.sqrt(sum_wsq)
 
     def span_body(_, j):
-        # 分子的两项就是所有周期镜像的和；常数因子在按 k 归一化时被吃掉。
-        d = jnp.abs(arc[j][None, :] - arc[j][:, None])
-        d = jnp.minimum(d, period[j] - d)
-        w = jnp.exp(-jnp.pi * d / lz[j]) + jnp.exp(-jnp.pi * (period[j] - d) / lz[j])
-        w = w / jnp.sqrt(jnp.sum(w ** 2, axis=1, keepdims=True))
-        return None, rfy[:, j, :] @ w.T
+        return None, rfy[:, j, :] @ _span_kernel(arc, period, lz, j).T
 
     _, rows = jax.lax.scan(span_body, None, jnp.arange(nj))
     return jnp.swapaxes(rows, 0, 1)                                # (m, nj, nk)
+
+
+def _initial_filter(rf, s, dn, ly, arc, period, lz, half, s_x, dx0, dx1, lx, half_x, amat):
+    """初场扰动的三遍卷积（V1.0 计划 Step 7.5，顺序照 STREAmS：法向 j → 流向 i → 展向 k），
+    每一遍都按点归一化到平方和为 1，然后沿展向减均值、除以中心化以后的均方根。
+
+    法向（j）的核和入口完全一样（:func:`_spatial_filter` 里 ``normal_body`` 那一段的式子）：
+    对所有 i 面用入口面的权重（``s``、``dn``、``ly``），随机场在 j 的两头各多 ``half`` 行，
+    就是延拓用的随机数。流向（i）的核是 ``exp(-pi*dist_x/lx[j])``，``dist_x`` 是沿 i 的实际
+    距离（``s_x`` 累计弧长；抽头落在第一个面以外按 ``dx0``、最后一个面以外按 ``dx1`` 往外
+    延），随机场在 i 的两头各多 ``half_x`` 个面。展向（k）和入口一样：每一行 ``j`` 一个
+    ``(nk, nk)`` 的矩阵（周期镜像两项和，按 k 归一化），对所有 ``(i, j)`` 做矩阵乘。
+
+    应力全 0 的行（壁面那一行）和整列没有贡献的分量（``amat`` 的列 l 在这一行对所有 m 都是
+    0，比如 ``ww=0`` 的合法目标：Cholesky 的第 3 列整列是 0）豁免：不查退化，``ran`` 在这
+    些上面置 0（不然 ``NaN × 0 = NaN`` 会漏进乘 Cholesky 的结果）。交回乘 Cholesky 以前的
+    随机场 ``(3, ni, nj, nk)``、退化列的标记 ``(3, ni, nj)`` 和退化观察到的种类：一列算
+    退化，是它的均方根不是有限数、不大于 0（全 0 的一列两个均方根都是 0，只比 ``64·eps``
+    的比值拦不住），还是小于减均值以前均方根的 ``64·eps`` 倍（展向点少、``Lz`` 比周期大
+    很多时卷积沿展向几乎是常数，减完均值一除就是 NaN）——kind 取 1、2、3，没标的列无意义。
+    全是 jnp 运算，能在 jit 里编。
+    """
+    nj, nk = s.shape[0], s.shape[1]
+    ni = s_x.shape[0]
+    j_idx = jnp.arange(nj)
+    i_idx = jnp.arange(ni)
+    # 豁免的一类列：整列没有贡献——amat 的列 l 在这一行对所有 m 都是 0。全零应力的行
+    # （壁面那一行）三个分量都是死列，天然包含在内；``ww=0`` 的合法目标也是（Cholesky 的
+    # 第 3 列整列是 0，这个分量的随机场乘不出任何输出分量）：它的退化不该报，ran 也要
+    # 置 0（不然 NaN × 0 = NaN 会漏进乘 Cholesky 的结果）。
+    dead = jnp.all(amat == 0.0, axis=0)                              # (3, nj) 列 l 对所有 m 都是 0
+
+    # 法向（j，非周期）：权重和入口同一套（_normal_weights），对所有 i 面共用。
+    def normal_body(acc, n):
+        weight = _normal_weights(s, dn, ly, n)                       # (nj, nk)
+        rows = rf[:, :, j_idx + half + n, :]                         # (3, ni_x, nj, nk)，第 j 行取第 j+half+n 行
+        return (acc[0] + weight * rows, acc[1] + weight ** 2), None
+
+    zeros = (jnp.zeros((rf.shape[0], rf.shape[1], nj, nk), dtype=rf.dtype),
+             jnp.zeros((nj, nk), dtype=rf.dtype))
+    (sum_wr, sum_wsq), _ = jax.lax.scan(normal_body, zeros, jnp.arange(-half, half + 1))
+    rfy = sum_wr / jnp.sqrt(sum_wsq)[None, None]                     # (3, ni_x, nj, nk)
+
+    # 流向（i，非周期）：到抽头 n 的距离沿每条网格线自己的累计弧长算，域外按端头的间距延拓。
+    def stream_body(acc, n):
+        tap_i = i_idx + n
+        tap_clamped = jnp.clip(tap_i, 0, ni - 1)
+        dist_in = jnp.abs(s_x[tap_clamped] - s_x)                    # (ni, nj, nk) 抽头在域内
+        dist_below = s_x - s_x[0:1] + (-tap_i[:, None, None]) * dx0[None]   # 首面以外按 dx0
+        dist_above = s_x[ni - 1:ni] - s_x + (tap_i[:, None, None] - (ni - 1)) * dx1[None]
+        dist = jnp.where(tap_i[:, None, None] < 0, dist_below,
+                         jnp.where(tap_i[:, None, None] > ni - 1, dist_above, dist_in))
+        weight = jnp.exp(-jnp.pi * dist / lx[None, :, None])         # (ni, nj, nk)，lx 每行一个
+        rows = rfy[:, i_idx + half_x + n]                            # (3, ni, nj, nk)，第 i 面取第 i+half_x+n 面
+        return (acc[0] + weight * rows, acc[1] + weight ** 2), None
+
+    zeros_i = (jnp.zeros((rfy.shape[0], ni, nj, nk), dtype=rf.dtype),
+               jnp.zeros((ni, nj, nk), dtype=rf.dtype))
+    (sum_ir, sum_iw), _ = jax.lax.scan(stream_body, zeros_i, jnp.arange(-half_x, half_x + 1))
+    fx = sum_ir / jnp.sqrt(sum_iw)[None]                             # (3, ni, nj, nk)
+
+    def span_body(_, j):
+        return None, fx[:, :, j, :] @ _span_kernel(arc, period, lz, j).T
+
+    _, rows = jax.lax.scan(span_body, None, jnp.arange(nj))
+    f = jnp.swapaxes(jnp.swapaxes(rows, 0, 1), 1, 2)                 # (3, ni, nj, nk)
+
+    # 沿展向减均值、归一化：对每一个 (分量, i, j) 列，均方根对中心化以后的平方求平均开方
+    # （不用 STREAmS 的 E[x²]−E[x]²，会丢有效位）。退化按观察到的种类记（1 不是有限数、
+    # 2 不大于 0、3 落到舍入量级），报错时先说观察到的是什么。
+    centered = f - jnp.mean(f, axis=-1, keepdims=True)
+    rms_raw = jnp.sqrt(jnp.mean(f ** 2, axis=-1))                    # (3, ni, nj) 减均值以前
+    rms = jnp.sqrt(jnp.mean(centered ** 2, axis=-1))
+    finite, zero = ~jnp.isfinite(rms), rms <= 0.0
+    degenerate = finite | zero | (rms < 64.0 * float(jnp.finfo(rf.dtype).eps) * rms_raw)
+    kind = jnp.where(finite, 1, jnp.where(zero, 2, 3)).astype(jnp.int32)
+    ran = centered / jnp.where(rms > 0.0, rms, 1.0)[..., None]
+    ran = jnp.where(dead[:, None, :, None], 0.0, ran)                # 没有贡献的分量置 0
+    return ran, degenerate & ~dead[:, None, :], kind
 
 
 def _time_coeffs(dt, tau):
@@ -380,6 +526,139 @@ def initial_state(inlet: Inlet, seed) -> State:
                          plan.half)
     history = jnp.broadcast_to(cons[:, None, :, None], (5, LAP, plan.nj, plan.nk))
     return State(vf=vf, key=key, history=history)
+
+
+#: 初场扰动随机器的标签（ASCII "INIT"）：fold_in 进种子的 key。不能用 fold_in(key, 1)：
+#: 在现在的 JAX（缺省的 threefry 分裂模式）里它就是入口第一次抽样用的那把 key，会和入口撞车。
+INITIAL_TAG = 0x494E4954
+
+
+def _returned_field_problems(cons, cv):
+    """实际交出去的场的最后一道检查（traced 函数，包在 :data:`_RETURNED_FIELD_CHECK` 的 jit
+    里）：取内区，照 :func:`boundary.primitive` 的换算口径（rho_safe 那一套）把温度恢复出来，
+    查五个守恒量有限、密度为正、恢复的温度为正且有限。交回（坏点个数，第一个坏点在
+    ``(8, nk, nj, ni)`` 里展平的位置）。"""
+    inner = cons[:, LAP:-LAP, LAP:-LAP, LAP:-LAP]
+    rho_safe = jnp.where(inner[0] > 0.0, inner[0], 1.0)
+    vel = inner[1:4] / rho_safe
+    t_back = (inner[4] - 0.5 * rho_safe * jnp.sum(vel ** 2, axis=0)) / (rho_safe * cv)
+    bad = jnp.concatenate([(~jnp.isfinite(inner)).reshape(5, -1),
+                           (inner[0] <= 0.0).reshape(1, -1),
+                           (t_back <= 0.0).reshape(1, -1),
+                           (~jnp.isfinite(t_back)).reshape(1, -1)],
+                          axis=0).astype(jnp.int32).ravel()
+    return jnp.sum(bad), jnp.argmax(bad)
+
+
+_RETURNED_FIELD_CHECK = jax.jit(_returned_field_problems)
+
+
+def initial_fluctuation(inlet: Inlet, cons, seed, amplitude, where="", case=None):
+    """初场扰动（V1.0 计划 Step 7.5）：把一组三维滤波的脉动按入口面同一套公式叠到算例原有的
+    初场上，交回叠好的守恒量。``cons`` 是带鬼胞的守恒量 ``(5, nk+2·LAP, nj+2·LAP, ni+2·LAP)``
+    （轴是 5、k、j、i），只动内区，鬼胞不动；精度跟 ``cons`` 的 dtype。``inlet.stream`` 必须
+    不是 ``None``——调用方（:mod:`runner`）只在从头算而且 ``digitalfilter.initial > 0`` 的时候
+    调。生成（随机数、三遍卷积、归一化、乘 Cholesky、换原始量叠加）包进一个 jit，只跑一次；
+    场能不能交出去由另一个小 jit 对**实际交出去的场**单独查（不要并进生成的那个：jit 里融合
+    着算，检查读到的内能还没按算例的精度落盘，FP32 下信息还在，拦不住交出去以后的坏点）。
+
+    随机器的 key 是 ``fold_in(key(seed), :data:`INITIAL_TAG`)``——不能用 ``fold_in(key, 1)``：在现在的
+    JAX 里它就是入口第一次抽样用的那把 key（:func:`initial_state` 里 ``split`` 的第二个），
+    会和入口撞车。``amplitude`` 是速度脉动的幅度系数（1 是目标雷诺应力的全幅）；
+    ``where``、``case`` 只进报错消息。
+
+    两处在主机上判、报 ``ConfigError``：展向归一化退化（生成的那遍交回标记、第一个坏点的
+    展平位置和观察到的种类——见 :func:`_initial_filter`，说得出是哪个分量、哪个 ``(i, j)``、
+    均方根是不是有限数/是 0/落到舍入量级），和交出去的场不可用（五个守恒量不是有限数、
+    密度不正，或恢复出来的温度不正/不是有限数——说得出是哪一块的哪个 ``(i, j, k)``、哪个量）。
+    """
+    from . import runtime_config
+    plan = inlet.plan
+    stream = inlet.stream
+    if stream is None:
+        raise SetupError("initial_fluctuation needs the inlet's streamwise geometry "
+                         "(digitalfilter.Inlet.stream); it is only built for a fresh start "
+                         "with digitalfilter.initial > 0")
+    cons = jnp.asarray(cons)
+    dtype = cons.dtype
+    ni = int(cons.shape[3]) - 2 * LAP
+    key = jax.random.fold_in(jax.random.key(int(seed), impl="threefry2x32"), INITIAL_TAG)
+    lx = np.asarray(plan.tau, dtype=np.float64) * plan.u0            # (nj,) 每行的 Lx
+
+    @jax.jit
+    def body(cons, key):
+        s = jnp.asarray(plan.s, dtype)
+        dn = jnp.asarray(plan.dn, dtype)
+        ly = jnp.asarray(plan.ly, dtype)
+        arc = jnp.asarray(plan.arc, dtype)
+        period = jnp.asarray(plan.period, dtype)
+        lz = jnp.asarray(plan.lz, dtype)
+        amat = jnp.asarray(plan.amat, dtype)
+        s_x = jnp.asarray(stream.s_x, dtype)
+        dx0 = jnp.asarray(stream.dx0, dtype)
+        dx1 = jnp.asarray(stream.dx1, dtype)
+        # 1. 随机场：法向、流向两头各留延拓用的随机数。
+        rf = jax.random.normal(key, (3, ni + 2 * stream.half_x,
+                                     plan.nj + 2 * plan.half, plan.nk), dtype)
+        # 2. 三遍卷积（法向 → 流向 → 展向），沿展向减均值、归一化。
+        ran, degenerate, kind = _initial_filter(rf, s, dn, ly, arc, period, lz, plan.half,
+                                                s_x, dx0, dx1, jnp.asarray(lx, dtype),
+                                                stream.half_x, amat)
+        # 3. 乘每一行的 Cholesky 矩阵，得速度脉动 (3, ni, nj, nk)，换到 (3, nk, nj, ni)。
+        uf = jnp.transpose(jnp.einsum("mlj,lijk->mijk", amat, ran), (0, 3, 2, 1))
+        # 4. 叠加：只动内区，鬼胞不动。原始量由 history_primitives 换（和推进同一套式子）。
+        inner = cons[:, LAP:-LAP, LAP:-LAP, LAP:-LAP]                # (5, nk, nj, ni)
+        rho = inner[0]
+        vel, t_bar = history_primitives(inner, inlet.cv)
+        ufl = amplitude * uf                                         # a·u′：幅度系数乘在脉动上
+        u = vel[0] + ufl[0]
+        v = vel[1] + ufl[1]
+        w = vel[2] + ufl[2]
+        if inlet.temperature == 0.0:
+            # χ = 0：密度、温度原样不动（ρ̄·T̄/T̄ 会多出一位舍入），只更新动量和能量。
+            t_new, rho_new = t_bar, rho
+        else:
+            t_new = t_bar - inlet.temperature * (inlet.gamma - 1.0) * inlet.ama ** 2 \
+                * vel[0] * ufl[0]
+            rho_new = rho * t_bar / t_new                            # 压力不变
+        new_inner = jnp.stack([rho_new, rho_new * u, rho_new * v, rho_new * w,
+                               rho_new * (inlet.cv * t_new + 0.5 * (u * u + v * v + w * w))])
+        new_cons = cons.at[:, LAP:-LAP, LAP:-LAP, LAP:-LAP].set(new_inner)
+        # 5. 生成这一遍只把退化列带出去（退化是核的事，和场的精度无关）；场能不能交出去
+        #    由 _RETURNED_FIELD_CHECK 对实际交出去的场单独查（见函数 docstring）。
+        deg = degenerate.astype(jnp.int32).ravel()
+        deg_first = jnp.argmax(deg)
+        return new_cons, jnp.sum(deg), deg_first, jnp.take(kind.ravel(), deg_first)
+
+    new_cons, deg_count, deg_first, deg_kind = body(cons, key)
+    if int(deg_count):
+        m, i, j = np.unravel_index(int(deg_first), (3, ni, plan.nj))
+        observed = {1: "its root-mean-square is not finite",
+                    2: "its root-mean-square is zero",
+                    3: "its root-mean-square is at the rounding level of the uncentered one",
+                    }[int(deg_kind)]
+        raise runtime_config.ConfigError(runtime_config.blame(
+            None, "digitalfilter_initial",
+            "the initial fluctuation is degenerate at component " + "uvw"[m]
+            + f" and (i, j) = ({i}, {j}): {observed}; an all-zero random field, few spanwise "
+            "points, or the target's Lz much longer than the spanwise period (which makes the "
+            "spanwise kernel almost constant) can do this; reduce Lz or refine the spanwise mesh",
+            case=case))
+    bad_count, bad_first = _RETURNED_FIELD_CHECK(new_cons, inlet.cv)
+    if int(bad_count):
+        plane, rest = np.divmod(int(bad_first), plan.nk * plan.nj * ni)
+        k, j, i = np.unravel_index(rest, (plan.nk, plan.nj, ni))
+        if plane < 5:
+            quantity, trouble = ("rho", "rho*u", "rho*v", "rho*w", "rhoE")[plane], "is not finite"
+        else:
+            quantity = ("rho", "T", "T")[plane - 5]
+            trouble = ("is not positive", "is not positive", "is not finite")[plane - 5]
+        prefix = f"{where}: " if where else ""
+        raise runtime_config.ConfigError(runtime_config.blame(
+            None, "digitalfilter_initial",
+            f"{prefix}the field after adding the initial fluctuation is not usable at "
+            f"(i, j, k) = ({i}, {j}, {k}): {quantity} {trouble}", case=case))
+    return new_cons
 
 
 def advance(inlet: Inlet, state: State, dt):

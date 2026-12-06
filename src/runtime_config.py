@@ -104,6 +104,8 @@ _SCHEMA = {
         "temperature": ("number", "digitalfilter_temperature"),  # chi，缺省 0.0
         "u0": ("number", "digitalfilter_u0"),                # 来流速度，缺省 1.0，必须大于 0
         "period": ("number", "digitalfilter_period"),        # 展向周期的物理长度，可选，必须大于 0
+        "initial": ("number", "digitalfilter_initial"),      # 初场扰动的幅度系数（V1.0 计划
+                                                             # Step 7.5），缺省 0.0（不叠）
     },
 }
 
@@ -127,6 +129,7 @@ _CASE_SCOPE = {
     "digitalfilter.temperature": {"external_flow"},
     "digitalfilter.u0": {"external_flow"},
     "digitalfilter.period": {"external_flow"},
+    "digitalfilter.initial": {"external_flow"},
     "case.p_grad": {"poiseuille"},
     "case.forcing_work": {"poiseuille"},
     "case.plate_x0": {"plate"},
@@ -221,7 +224,10 @@ def _check_number(value: Any, dotted: str, *, minimum: float | None = None,
                   maximum: float | None = None) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ConfigError(f"{dotted} needs a number, got {type(value).__name__}")
-    result = float(value)
+    try:
+        result = float(value)
+    except OverflowError:                       # 10**400 这种合法的大整数转不成 float
+        result = math.inf
     if not math.isfinite(result):
         raise ConfigError(f"{dotted} needs a finite number, got {value!r}")
     if minimum is not None and result < minimum:
@@ -338,10 +344,10 @@ _COLLECTION = {"collection_n": "N_coll", "collection_time": "time_coll",
                "collection_stride": "stridecoll", "collection_slices": "slices"}
 #: statistics 那一组的参数名 → JSON 键
 _STATISTICS = {"statistics_stride": "istride", "statistics_start": "time_mean"}
-#: digitalfilter 那一组的参数名 → JSON 键（V1.0 计划 Step 7）
+#: digitalfilter 那一组的参数名 → JSON 键（V1.0 计划 Step 7；initial 是 Step 7.5 的初场扰动）
 _DIGITALFILTER = {"digitalfilter_target": "target", "digitalfilter_seed": "seed",
                   "digitalfilter_temperature": "temperature", "digitalfilter_u0": "u0",
-                  "digitalfilter_period": "period"}
+                  "digitalfilter_period": "period", "digitalfilter_initial": "initial"}
 
 
 def _check_slice(item: Any, dotted: str) -> dict[str, int]:
@@ -480,8 +486,9 @@ def _semantic_checks(values: dict[str, Any], sources: dict[str, str],
                                "statistics.time_mean cannot be negative"))
 
     # 数字滤波的湍流入口（V1.0 计划 Step 7）：模式二选一；选了 digital_filter 就要目标和种子（一起给）
-    # 加均值剖面；给了 digitalfilter 却没选 digital_filter 是配错了。temperature 和 u0 没给时
-    # 不补缺省值，用的人自己 getattr（缺省 0.0 和 1.0）。
+    # 加均值剖面；给了 digitalfilter 却没选 digital_filter 是配错了（initial 也在这一组里，
+    # profile 模式给了它走同一个错）。temperature 和 u0 没给时不补缺省值，用的人自己
+    # getattr（缺省 0.0 和 1.0）；initial 同样（缺省 0.0，V1.0 计划 Step 7.5）。
     given_df = [key for key in _DIGITALFILTER if key in values]
     if "boundary_inflow" in values and values["boundary_inflow"] not in INFLOW_MODES:
         raise ConfigError(blame(
@@ -517,6 +524,11 @@ def _semantic_checks(values: dict[str, Any], sources: dict[str, str],
             sources, "digitalfilter_period",
             f"digitalfilter.period must be a positive number, "
             f"got {values['digitalfilter_period']:g}"))
+    if "digitalfilter_initial" in values and values["digitalfilter_initial"] < 0.0:
+        raise ConfigError(blame(
+            sources, "digitalfilter_initial",
+            f"digitalfilter.initial cannot be less than 0, "
+            f"got {values['digitalfilter_initial']:g}"))
 
 
 def load_config(path: str | os.PathLike[str],

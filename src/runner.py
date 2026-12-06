@@ -257,6 +257,16 @@ def start(case: Case, *, boundary=None, source=None) -> StartedRun:
         else:
             inlet = digitalfilter.initial_state(digital, args.digitalfilter_seed)
         started = replace(started, inlet=inlet)
+        if digital.stream is not None:
+            # 初场扰动（V1.0 计划 Step 7.5）：stream 只在从头算而且 initial > 0 的这条路径上
+            # 不是 None，续算和 initial=0（缺省）都不到这里；"profile" 模式根本没有 digital。
+            # 叠在算例原有的初场上，只动内区；在报告 CFL 和预热以前。
+            [blk] = started.blocks
+            cons = {**cons, blk.name: digitalfilter.initial_fluctuation(
+                digital, cons[blk.name], args.digitalfilter_seed,
+                getattr(args, "digitalfilter_initial", 0.0),
+                where=f"block {blk.name}", case=args.case)}
+            started = replace(started, cons=cons)
     _report_cfl(cons, started.blocks, started.params, args.dt)
     compile_started = time.time()
     _warm_up(started.step_once, cons, args.dt, args, t, started.where, inlet=started.inlet)
@@ -432,6 +442,7 @@ def _start_multi(args, setup, boundary, source=None) -> StartedRun:
         # 数字滤波的运行多打一行（V1.0 计划 Step 7）：半宽按截断误差自适应，启动时打出来
         print(f"digital-filter: half={kernels.digital.plan.half} u0={kernels.digital.plan.u0} "
               f"temperature={kernels.digital.temperature} seed={args.digitalfilter_seed} "
+              f"initial={getattr(args, 'digitalfilter_initial', 0.0)} "
               f"target={args.digitalfilter_target}")
     if vis_order is not None and args.ref_t is None:
         print(REF_T_WARNING)
