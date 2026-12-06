@@ -351,7 +351,7 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 <tr><td><code>output</code></td><td><code>dir</code>、<code>kstep_show</code>、<code>kstep_save</code>、<code>rolling_plt</code></td></tr>
 <tr><td><code>collection</code></td><td><code>N_coll</code>、<code>time_coll</code>、<code>stridecoll</code>、<code>slices</code></td></tr>
 <tr><td><code>statistics</code></td><td><code>istride</code>、<code>time_mean</code></td></tr>
-<tr><td><code>digitalfilter</code></td><td><code>target</code>、<code>seed</code>（必给）；<code>temperature</code>、<code>u0</code>、<code>period</code>、<code>initial</code>（可选，缺省 0、1、不给和 0）</td></tr>
+<tr><td><code>digitalfilter</code></td><td><code>target</code>、<code>seed</code>（<code>inflow</code> 写 <code>digital_filter</code> 时必给）；<code>temperature</code>、<code>u0</code>、<code>period</code>、<code>initial</code>（可选，缺省 0、1、不给和 0）；<code>inflow</code> 写 <code>profile</code>（或者不写）时这一组不生效，留着不报错（见第 13 节）</td></tr>
 </table>
 <p>顶层另有两个单值字段：<code>precision</code>（<code>fp64</code> 缺省，或 <code>fp32</code>）和 <code>specificboundary</code>（特殊边界脚本名，第 6 节）。</p>
 
@@ -374,7 +374,7 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 <tr><td><code>collection</code></td><td>切片保存，缺省不给。给了以后到 <code>time_coll</code> 的第一个完成步起，每 <code>stridecoll</code> 步把 <code>slices</code> 里每种各写一片（见第 14 节）。</td></tr>
 <tr><td><code>istride</code>、<code>time_mean</code></td><td>时间平均，缺省不给。几步采一个样本、从什么时候开始采，两个一起给（见第 14 节）。</td></tr>
 <tr><td><code>inflow</code></td><td>入口的模式：<code>profile</code> 是定常剖面，缺省；<code>digital_filter</code> 是数字滤波的湍流入口（见第 13 节）。</td></tr>
-<tr><td><code>digitalfilter</code></td><td>数字滤波入口的目标文件、种子、温度脉动的系数和来流速度，选了 <code>digital_filter</code> 才能给（见第 13 节）。</td></tr>
+<tr><td><code>digitalfilter</code></td><td>数字滤波入口的目标文件、种子、温度脉动的系数和来流速度；<code>inflow</code> 写 <code>digital_filter</code> 时才生效，写 <code>profile</code>（或者不写）时这一组不生效、留着不报错（见第 13 节）。</td></tr>
 <tr><td><code>Re</code>、<code>Ama</code>、<code>ref_t</code>、<code>pr</code></td><td>物性：雷诺数、马赫数、参考温度（K）、普朗特数。</td></tr>
 <tr><td><code>aoa</code>、<code>aoss</code></td><td>自由来流的方向，单位度，缺省 0。</td></tr>
 <tr><td><code>wall_temperature</code></td><td>壁温，无量纲，网格有壁面时必给。</td></tr>
@@ -647,7 +647,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <tr><td><code>runner.py</code></td><td>473</td><td>启动，命令行和库共用：<code>select_mesh</code> 选网格（CGNS 的过入口校验、交回拓扑）；<code>prepare</code> 建算例（内置网格建好，CGNS 只存拓扑），返回 <code>Case</code>；<code>start</code> 装配（内置网格、CGNS 各一个私有函数）、打印启动信息，然后是两边同一段的续算、报告 CFL、从实际起点预热，返回 <code>StartedRun</code>。内置网格的 <code>single_kernels</code>、<code>single_stepper</code> 也在这里。</td></tr>
 <tr><td><code>advance.py</code></td><td>230</td><td>推进循环 <code>run(started)</code> 和它拿到的 <code>StartedRun</code>：取步长、走一步、按节奏诊断和存盘，开了 <code>rolling_plt</code> 时存完顺手写 plt。单块和多块共用。</td></tr>
 <tr><td><code>library.py</code></td><td>148</td><td>库接口 <code>load</code>、<code>run</code>、<code>steps</code>；精度按算例设、用完就还。</td></tr>
-<tr><td><code>runtime_config.py</code></td><td>787</td><td>读 <code>input.json</code> 或配置字典、校验、和命令行合并、推导输出前缀；报错时写清出处。</td></tr>
+<tr><td><code>runtime_config.py</code></td><td>781</td><td>读 <code>input.json</code> 或配置字典、校验、和命令行合并、推导输出前缀；报错时写清出处。</td></tr>
 <tr><td><code>init.py</code></td><td>158</td><td>内置网格的初始状态组装 <code>prepare</code>、<code>state_of</code>；特殊边界脚本的加载。</td></tr>
 <tr><td><code>config.py</code>、<code>errors.py</code></td><td>28、16</td><td>精度开关；三类异常 <code>ConfigError</code>、<code>SetupError</code>、<code>RuntimeExecutionError</code>。</td></tr>
 </table>
@@ -765,7 +765,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <p>整张网格里只要有 <code>BCInflow</code> 面，就必须给剖面文件；没有入口面就不能给，给了也报错。文件是文本：第一行是表头，不读；后面每行五个数 <code>y rho u v T</code>，用空格或逗号分开；行数必须等于整张网格 j 方向的点数，程序不插值；w 取 0。多块上，有入口面的块按旁记里自己的位置取剖面的行。</p>
 
 <h3>数字滤波的湍流入口</h3>
-<p>2026-12-04 起。在 <code>boundary</code> 里给 <code>inflow: "digital_filter"</code>，入口就不再是定常的剖面，而是在均值剖面上叠加随时间变化的湍流脉动，做法照 STREAmS 的数字滤波。均值剖面 <code>inflow_profile</code> 照旧要给，另给一组 <code>digitalfilter</code>：</p>
+<p>2026-12-04 起。在 <code>boundary</code> 里给 <code>inflow: "digital_filter"</code>，入口就不再是定常的剖面，而是在均值剖面上叠加随时间变化的湍流脉动，做法照 STREAmS 的数字滤波。均值剖面 <code>inflow_profile</code> 照旧要给，另给一组 <code>digitalfilter</code>。<code>inflow</code> 写 <code>profile</code>（或者不写）时这一组不生效、入口按定常剖面走，留着不报错；两组参数可以都留在配置里，切换只改 <code>inflow</code> 一个值，写别的值是配置错误。不生效不等于不检查：组内已经写下的键仍按各自的规则校验（<code>u0</code>、<code>period</code> 为正，<code>initial</code> 非负，<code>target</code> 要读得出来），笔误在启动时就露出来。写法：</p>
 <pre><code>"boundary": {"inflow": "digital_filter", "inflow_profile": "mean.dat", ...},
 "digitalfilter": {"target": "stress.dat", "seed": 7, "temperature": 0.0, "u0": 1.0}</code></pre>
 <ul>

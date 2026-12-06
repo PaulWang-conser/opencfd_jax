@@ -486,10 +486,10 @@ def _semantic_checks(values: dict[str, Any], sources: dict[str, str],
                                "statistics.time_mean cannot be negative"))
 
     # 数字滤波的湍流入口（V1.0 计划 Step 7）：模式二选一；选了 digital_filter 就要目标和种子（一起给）
-    # 加均值剖面；给了 digitalfilter 却没选 digital_filter 是配错了（initial 也在这一组里，
-    # profile 模式给了它走同一个错）。temperature 和 u0 没给时不补缺省值，用的人自己
-    # getattr（缺省 0.0 和 1.0）；initial 同样（缺省 0.0，V1.0 计划 Step 7.5）。
-    given_df = [key for key in _DIGITALFILTER if key in values]
+    # 加均值剖面。inflow 写 profile（或者不写）时，digitalfilter 这一组不生效、按层流剖面跑——
+    # 留着不报错（jisen 2026-12-06 定：配置里可以同时放两组参数，切换只改 inflow 一个值）；模式
+    # 写错才报错。temperature 和 u0 没给时不补缺省值，用的人自己 getattr（缺省 0.0 和 1.0）；
+    # initial 同样（缺省 0.0，V1.0 计划 Step 7.5）。
     if "boundary_inflow" in values and values["boundary_inflow"] not in INFLOW_MODES:
         raise ConfigError(blame(
             sources, "boundary_inflow",
@@ -509,12 +509,6 @@ def _semantic_checks(values: dict[str, Any], sources: dict[str, str],
                 sources, "inflow_profile",
                 "boundary.inflow=\"digital_filter\" needs the mean inflow profile "
                 "boundary.inflow_profile: the digital-filter inlet fluctuates around it"))
-    elif given_df:
-        raise ConfigError(blame(
-            sources, "boundary_inflow",
-            "the digitalfilter group only applies with boundary.inflow=\"digital_filter\"; "
-            "give the mode or remove "
-            f"{sorted(_DIGITALFILTER[key] for key in given_df)}"))
     if "digitalfilter_u0" in values and values["digitalfilter_u0"] <= 0.0:
         raise ConfigError(blame(
             sources, "digitalfilter_u0",

@@ -25,9 +25,9 @@
   6. 统计：跨 400 个种子把初场速度脉动的协方差累加起来，对着目标应力（离壁面远的行；容差
      照 test_digitalfilter.py 的统计测试）；压力 ρT 叠以前叠以后不变；χ=0 时密度逐位不变、
      温度原样，χ=0.3 时温度是公式值（幅度也进温度公式）；幅度 0.5 的脉动是幅度 1 的一半；
-  7. 配置的错：负数、NaN、无穷大、10**400 这种转不成 float 的合法整数、inflow="profile" 时
-     给了 initial、开着初场扰动但壁面行的目标不是 0（j−、j+ 两个面各查各的那一行），
-     各报各的错；前几条是纯配置的检查，用手写的占位文件，不碰网格；
+  7. 配置的错：负数、NaN、无穷大、10**400 这种转不成 float 的合法整数、开着初场扰动但壁面行的
+     目标不是 0（j−、j+ 两个面各查各的那一行），各报各的错；profile 模式给这一组（含
+     ``initial``）不报错、按层流跑；前几条是纯配置的检查，用手写的占位文件，不碰网格；
   8. 求解器：``initial=1`` 跑 3 步场有限；从第 2 步续算到第 4 步和一口气 4 步比，入口三个
      数组逐位相同、流场按现有容差；同一张检查点分别用 ``initial=0`` 和 ``initial=1`` 续算，
      起点和结果逐位相同（续算不叠）；带壁面的短跑把第一个内点附近压力和节点 ρu 之和的
@@ -647,8 +647,17 @@ def test_configuration_errors(tmp_path):
         r"digitalfilter\.initial needs a finite number")
     bad({"boundary": {"inflow": "digital_filter"}, "digitalfilter": {**df, "initial": 10 ** 400}},
         r"digitalfilter\.initial needs a finite number")
-    bad({"boundary": {"inflow": "profile"}, "digitalfilter": {**df, "initial": 1.0}},
-        r'only applies with boundary\.inflow="digital_filter"')
+    # profile 模式给了这一组（含 initial）：不报错，按层流跑，这一组不生效（jisen 2026-12-06 定）
+    raw = {
+        "case": {"name": "external_flow"},
+        "mesh": {"format": "cgns", "file": str(dummy_mesh)},
+        "boundary": {"wall_temperature": 1.0, "inflow": "profile", "inflow_profile": str(profile)},
+        "time": {"dt": DT, "end_time": 2 * DT},
+        "output": {"dir": str(tmp_path / "out-profile"), "kstep_show": 1, "kstep_save": 1},
+        "digitalfilter": {**df, "initial": 1.0},
+    }
+    runtime_config.resolve_args({}, runtime_config.config_from_dict(raw),
+                                main.build_parser().parse_args([]))
 
 
 @_NEEDS_MESH

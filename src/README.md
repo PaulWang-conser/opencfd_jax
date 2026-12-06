@@ -180,7 +180,7 @@ JSON 分十组，另有顶层的两个单值字段：
 | `output` | `dir`、`kstep_show`、`kstep_save`、`rolling_plt` |
 | `collection` | `N_coll`、`time_coll`、`stridecoll`、`slices` |
 | `statistics` | `istride`、`time_mean` |
-| `digitalfilter` | `target`、`seed`（必给）；`temperature`、`u0`、`period`、`initial`（可选，缺省 0、1、不给和 0） |
+| `digitalfilter` | `target`、`seed`（`inflow` 写 `digital_filter` 时必给）；`temperature`、`u0`、`period`、`initial`（可选，缺省 0、1、不给和 0）；`inflow` 写 `profile`（或者不写）时这一组不生效，留着不报错（组内已给的各键照自身的规则校验） |
 
 顶层的两个单值字段是 `precision`（`fp64` 或 `fp32`）和 `specificboundary`
 （`src/special_boundaries/` 下的脚本名，与 plate、channel 互斥；单块和多块都能配）。
@@ -351,7 +351,16 @@ j 方向的点数，程序不插值；`w` 取 0。入口面只认 i 方向法向
     "aoss": 0.0,
     "wall_temperature": 1.0,
     "outlet_ghost": "keep",
+    "inflow": "profile",
     "inflow_profile": "../Grid/testcgnstest-inlet-const.dat"
+  },
+  "digitalfilter": {
+    "target": "../Grid/testcgnstest-target-const.dat",
+    "seed": 2026,
+    "temperature": 0.0,
+    "u0": 1.0,
+    "period": 3.076923076923077,
+    "initial": 0.0
   },
   "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
   "numerics": {"scheme": "WENO7", "viscous": true, "vis_order": "CD8", "flux_scale": [1521, 3861, 3861]},
@@ -361,8 +370,15 @@ j 方向的点数，程序不插值；`w` 取 0。入口面只认 i 方向法向
 ```
 
 在工作区根目录下跑它：`python -m opencfd_jax.src.main --config opencfd_jax/src/input.json`。
-网格没有入口面时，把 `inflow_profile` 这一行去掉。`aoa`、`aoss`、`wall_temperature` 只有
-JSON 能给，命令行没有对应的选项；出口的开关另有命令行 `--outlet-ghost`（1 的参数表）。
+网格没有入口面时，把 `inflow_profile` 这一行去掉；也就没有数字滤波那一组。`aoa`、`aoss`、
+`wall_temperature` 只有 JSON 能给，命令行没有对应的选项；出口的开关另有命令行 `--outlet-ghost`
+（1 的参数表）。
+
+`inflow` 写 `"profile"`（或者不写）时，`digitalfilter` 那一组不生效、入口按定常剖面走；写
+`"digital_filter"` 时按 1.3 的数字滤波入口走（这时 `inflow_profile` 是它的均值剖面）。所以两组参数
+可以都留在配置里，切换只改 `inflow` 一个值；写别的值是配置错误。不生效不等于不检查：组内已经写下的
+键仍按各自的规则校验（`u0`、`period` 为正，`initial` 非负，`target` 要读得出来），好让笔误在启动时
+就露出来。
 
 **出口。** 缺省的 `keep` 是原码的做法：出口外面不赋值，鬼胞保持它原来的值；`external_flow` 的初场里
 这些鬼胞是零。要零梯度出口，写 `"outlet_ghost": "copy"`：四层鬼胞取紧挨着的那层内点的值。它只改状态的鬼胞，粘性通量的出口鬼胞照旧清零。两种做法在出口附近的结果

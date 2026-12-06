@@ -25,13 +25,15 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from opencfd_jax.src import config
 
 config.enable_x64()
 
-from opencfd_jax.src import init, io, main, multiblock, runner, runtime_config, solver  # noqa: E402
+from opencfd_jax.src import (digitalfilter, init, io, main, multiblock, runner,  # noqa: E402
+                             runtime_config, solver)
 from opencfd_jax.src.errors import RuntimeExecutionError, SetupError  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
@@ -543,7 +545,17 @@ STANDARD_CONTENT = {
         "aoss": 0.0,
         "wall_temperature": 1.0,
         "outlet_ghost": "keep",
+        "inflow": "profile",
         "inflow_profile": "../Grid/testcgnstest-inlet-const.dat",
+    },
+    # 数字滤波那一组照实填好；inflow 写 profile 时它不生效（切换只改 inflow 一个值）
+    "digitalfilter": {
+        "target": "../Grid/testcgnstest-target-const.dat",
+        "seed": 2026,
+        "temperature": 0.0,
+        "u0": 1.0,
+        "period": 40.0 * 3.0 / 39.0,
+        "initial": 0.0,
     },
     "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
     "numerics": {"scheme": "WENO7", "viscous": True, "vis_order": "CD8",
@@ -564,6 +576,17 @@ def _resolve_config(path, *argv):
 def test_standard_input_json_has_the_agreed_content():
     """external_flow 的全部键，一个不多一个不少；相对路径相对 JSON 所在的目录。"""
     assert json.loads(STANDARD.read_text(encoding="utf-8")) == STANDARD_CONTENT
+
+
+def test_standard_input_json_digital_filter_files_agree():
+    """模板里的均值剖面和目标文件是同一条入口高度上的两份表：都是 40 行、y 逐行对得上。
+    把 ``inflow`` 改成 ``digital_filter`` 就能直接跑，不用再动这两份文件。"""
+    root = STANDARD.parent                      # src/，JSON 里的相对路径从它算
+    profile = np.loadtxt(root / STANDARD_CONTENT["boundary"]["inflow_profile"], skiprows=1)
+    target = digitalfilter.read_target(root / STANDARD_CONTENT["digitalfilter"]["target"],
+                                       profile.shape[0])
+    assert profile.shape[0] == 40
+    np.testing.assert_allclose(np.asarray(target.y), profile[:, 0], atol=1e-6)
 
 
 def test_standard_input_json_writes_where_the_command_line_default_does():

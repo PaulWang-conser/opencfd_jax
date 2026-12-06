@@ -6,7 +6,16 @@
     "aoss": 0.0,
     "wall_temperature": 1.0,
     "outlet_ghost": "keep",
+    "inflow": "profile",
     "inflow_profile": "../Grid/testcgnstest-inlet-const.dat"
+  },
+  "digitalfilter": {
+    "target": "../Grid/testcgnstest-target-const.dat",
+    "seed": 2026,
+    "temperature": 0.0,
+    "u0": 1.0,
+    "period": 3.076923076923077,
+    "initial": 0.0
   },
   "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
   "numerics": {"scheme": "WENO7", "viscous": true, "vis_order": "CD8", "flux_scale": [1521, 3861, 3861]},

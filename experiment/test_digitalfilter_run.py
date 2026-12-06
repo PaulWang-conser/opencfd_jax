@@ -1,8 +1,9 @@
 """数字滤波入口接进求解器（V1.0 计划 Step 7 第②小步起，含 sol 第 23、24 轮审查后的修复）。
 
 锁这些：
-  1. 配置：每一条错误各有一测（inflow 的取值、模式和 digitalfilter 组要配套、缺均值剖面、u0、
-     种子的范围、配在不适用的算例上）；
+  1. 配置：每一条错误各有一测（inflow 的取值、digital_filter 模式缺 target/seed/均值剖面、
+     u0/period/initial 的范围、配在不适用的算例上）；profile 模式（含不写 inflow）给了
+     digitalfilter 这一组不报错、也不生效，和只给剖面逐位相同；
   2. 不开数字滤波时逐位不变：缺省和显式 "profile" 的检查点（含 _meta、_blocks）逐位相同；
   3. 跑三步：检查点里有 _df_vf、_df_history、_df_key 和 _meta 的一节，io.load_checkpoint 读回的
      各块里没有它们；i− 侧四层鬼胞等于那一步检查点的 _df_history，不是常数剖面；
@@ -163,8 +164,6 @@ def test_configuration_errors(tmp_path):
          "digitalfilter": {"target": str(target)}}, r"digitalfilter\.seed")
     bad({"boundary": {"inflow": "digital_filter"}, "digitalfilter": base},
         r"needs the mean inflow profile", remove=("boundary.inflow_profile",))
-    bad({"digitalfilter": base},
-        r'only applies with boundary\.inflow="digital_filter"')
     bad({"boundary": {"inflow": "digital_filter"},
          "digitalfilter": {**base, "u0": 0.0}}, r"digitalfilter\.u0 must be a positive number")
     bad({"boundary": {"inflow": "digital_filter"},
@@ -185,6 +184,26 @@ def test_default_and_explicit_profile_are_bit_identical(tmp_path):
     name = io.checkpoint_name(Path(SOURCE).stem, 1)
     assert (out_a / name).name == (out_b / name).name
     with np.load(out_a / name) as one, np.load(out_b / name) as other:
+        assert sorted(one.files) == sorted(other.files)
+        for key in one.files:
+            support.same_bits(one[key], other[key], key)
+
+
+def test_profile_mode_ignores_the_digitalfilter_group(tmp_path):
+    """``inflow`` 写 profile 时，给了 ``digitalfilter`` 这一组也按层流剖面跑：检查点和只给剖面的
+    运行键一样、逐位相同，没有 ``_df_*``（jisen 2026-12-06 定：切换模式只改 inflow 一个值，
+    另一组的参数留着不报错、也不生效；不写 ``inflow`` 那一半由前面缺省和显式 profile 的
+    逐位比较守着）。"""
+    out_plain, out_with = tmp_path / "plain", tmp_path / "with-df"
+    for out in (out_plain, out_with):
+        out.mkdir()
+    main.run(_args(out_plain, 2))
+    main.run(_args(out_with, 2, boundary={"inflow": "profile"},
+                   digitalfilter={"target": str(_target(tmp_path)), "seed": 2026,
+                                  "temperature": 0.0, "u0": 1.0, "initial": 0.0}))
+    name = io.checkpoint_name(Path(SOURCE).stem, 2)
+    with np.load(out_plain / name) as one, np.load(out_with / name) as other:
+        assert not [key for key in other.files if key.startswith("_df_")]   # 没走数字滤波
         assert sorted(one.files) == sorted(other.files)
         for key in one.files:
             support.same_bits(one[key], other[key], key)
