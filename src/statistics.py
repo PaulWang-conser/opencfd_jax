@@ -68,7 +68,8 @@ def due(plan, step, t) -> bool:
 def update(acc: Accumulator, fields: dict, t) -> Accumulator:
     """采一个样本：``fields`` 是 {块号: 这一块内区的原始变量 (5, nk, nj, ni)}，原样加到和上。
 
-    场本来就在显卡上，和也留在显卡上，每采一个样本不出显卡；精度跟着算例（FP32 的算例直接用 float32）。"""
+    推进循环传进来的是它在显卡上换算好的设备数组（``jnp.asarray`` 对设备数组原样返回），和
+    也留在显卡上，每采一个样本不出显卡；精度跟着算例（FP32 的算例直接用 float32）。"""
     for index, primitive in fields.items():
         value = jnp.asarray(primitive)
         acc.sums[index] = value if index not in acc.sums else acc.sums[index] + value

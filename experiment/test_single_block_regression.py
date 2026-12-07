@@ -35,23 +35,27 @@ needs = pytest.mark.skipif(not SAMPLES.exists() or not PLATE_MESH.exists(),
 
 
 def _one_step(name, tmp_path):
-    """走正式入口跑一步，返回 (交给存盘的内区守恒量 (5, nk, nj, ni), 算出它的设备)。"""
+    """走正式入口跑一步，返回 (交给存盘的内区守恒量 (5, nk, nj, ni), 算出它的设备)。
+
+    盯的是 ``io.primitive_array``（推进循环在显卡上备原始量走的那个函数）：它拿到的已经是
+    内区的守恒量，不用再切内区。
+    """
     cfg = runtime_config.load_config(str(REPO / CASES[name]))
     args = runtime_config.resolve_args({}, cfg, main.build_parser().parse_args([]))
     args.out_dir = str(tmp_path)
     handed, where = [], []
-    convert = io.primitive_field
+    convert = io.primitive_array
 
-    def recording(cons, grid, phys):
-        handed.append(np.asarray(cons)[grid.inner()].copy())
+    def recording(cons, phys):
+        handed.append(np.asarray(cons).copy())
         where.append(support.computed_on(cons))
-        return convert(cons, grid, phys)
+        return convert(cons, phys)
 
-    io.primitive_field = recording
+    io.primitive_array = recording
     try:
         main.run(args)
     finally:
-        io.primitive_field = convert
+        io.primitive_array = convert
     assert len(handed) == 1
     return handed[0], where[0]
 

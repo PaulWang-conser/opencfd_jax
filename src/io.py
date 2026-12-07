@@ -58,18 +58,34 @@ def steps_to_end(t: float, end_time: float, dt: float) -> int:
     return math.ceil(ratio - 1e-9 * max(1.0, ratio))
 
 
-def primitive_of(cons, phys):
-    """内区的守恒量 (5, nk, nj, ni) 换成原始变量 (5, nk, nj, ni)：依次是 ρ、u、v、w、T。"""
+def primitive_array(cons, phys):
+    """内区的守恒量 (5, nk, nj, ni) 换成原始变量，交回显卡上的 (5, nk, nj, ni)：依次是 ρ、u、v、w、T。
+
+    ``cons`` 在显卡上时整个换算不出显卡：逐 op 地算（:func:`boundary.primitive`），五份在显卡上
+    ``jnp.stack`` 成一份，调用方一次取回。不整段 jit：融合会改运算的分组，逐位就不一样了。
+    """
     import jax.numpy as jnp
 
     from .boundary import primitive
     rho, u, T = primitive(jnp.asarray(cons), phys)
-    return np.stack([rho, u[0], u[1], u[2], T])
+    return jnp.stack([rho, u[0], u[1], u[2], T])
+
+
+def primitive_of(cons, phys):
+    """内区的守恒量 (5, nk, nj, ni) 换成原始变量 (5, nk, nj, ni)：依次是 ρ、u、v、w、T。
+
+    交回独立、可写的主机数组：换算在显卡上做完（:func:`primitive_array`），一次取回。
+    """
+    return np.array(primitive_array(cons, phys))
 
 
 def primitive_field(cons, grid, phys):
-    """存盘用的一块内区原始变量 (5, nk, nj, ni)。"""
-    return primitive_of(np.asarray(cons[grid.inner()]), phys)
+    """存盘用的一块内区原始变量 (5, nk, nj, ni)。
+
+    ``cons`` 在显卡上时先在显卡上切内区、换算，只取回一次；交回独立、可写的主机数组，和
+    下一步要捐出去的场不共用内存。
+    """
+    return np.array(primitive_array(cons[grid.inner()], phys))
 
 
 def conservative_of(field, phys):

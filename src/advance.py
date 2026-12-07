@@ -68,11 +68,16 @@ def temperature_violation(count, first_flat, nj, nk):
     return stage, rest // nk
 
 
-def run(started: StartedRun):
+def run(started: StartedRun, converted_sink=None):
     """推进循环，每算完一步交出 ``(step, t, cons)``。
 
     只按步数判停：``started.total_steps`` 是终点的步号（见 :func:`io.steps_to_end`）。交出的 ``cons``
     带鬼胞，到下一步开始以前有效。诊断和存盘在这里各只有一个调用点，单块和多块看的是同一份块状态。
+
+    ``converted_sink`` 是可选的回调：这一步存盘时，主机上换算好的各块原始量（{块号: 数组}，独立、
+    可写的内存）在这一步的 npz、plt、切片都写完以后、``yield`` 以前交给它——库接口接住它当这一
+    步的流场，不再换算第二次。只采样不存盘的步不出显卡，没有主机数组可交。缺省 ``None``，行为
+    和不给一样。
     """
     args, blocks, params = started.args, started.blocks, started.params
     cons, t, step = started.cons, started.t, started.step
@@ -119,14 +124,19 @@ def run(started: StartedRun):
             for block in blocks:
                 print(started.diagnose_template.format(name=block.name)
                       + diagnostic_line(cons[block.name], block.grid, t, step, seconds_per_step))
-        # 整块换算好的原始量：存检查点、写 plt、取片、时间平均共用，用到才算
+        # 原始量：存检查点、写 plt、取片、时间平均共用，用到才算。先在显卡上备一份（
+        # primitive_array 新算出来的，本来就是一份独立的显存，不和下一步要捐出去的场共用缓冲，
+        # 捐出去也不影响这一份和统计累加的和）：只采样的步就停在显卡上，统计直接用它，什么都不
+        # 取回主机；存盘的步从这一份一次取回成主机上的 converted，供 npz、plt、切片和库接口。
         saving = io.time_to_save(step, args.kstep_save, step >= started.total_steps)
         sample = started.statistics is not None and statistics.due(started.statistics.plan, step, t)
         converted = None
         if saving or sample:
             try:
-                converted = {index: io.primitive_field(cons[block.name], block.grid, params)
+                on_device = {index: io.primitive_array(cons[block.name][block.grid.inner()], params)
                              for index, block in enumerate(blocks)}
+                if saving:
+                    converted = {index: np.array(field) for index, field in on_device.items()}
             except Exception as exc:
                 raise RuntimeExecutionError(
                     f"runtime error ({'saving checkpoint' if saving else 'statistics'}): "
@@ -136,7 +146,7 @@ def run(started: StartedRun):
         if sample:
             # 先累上这一步的样本，再存检查点：检查点里的平均状态和它的步号对得上（V1.0 计划 Step 6）
             try:
-                statistics.update(acc, converted, t)
+                statistics.update(acc, on_device, t)
             except Exception as exc:
                 raise RuntimeExecutionError(
                     "runtime error (statistics): "
@@ -206,6 +216,10 @@ def run(started: StartedRun):
                     "runtime error (saving slices): "
                     f"case={args.case} step={step} t={t} dt={dt} {started.where} "
                     f"original exception={type(exc).__name__}: {exc}{notes}") from exc
+        if converted is not None and converted_sink is not None:
+            # npz、plt、切片都写完，这一步的主机数组没人再读：交给回调（库接口接住它当这一步
+            # 的流场）。数组是取回主机的新内存，调用的人怎么改都不影响推进。
+            converted_sink(converted)
         yield step, t, cons
     print(f"done: t={t:.4f}, steps={step}, wall={time.time() - t0:.2f}s")
 

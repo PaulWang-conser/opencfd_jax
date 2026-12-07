@@ -93,9 +93,20 @@ def run(case, boundary=None, *, source=None):
     with _precision_for(case.args):
         started = runner.start(case, boundary=boundary, source=source)
         cons = started.cons
-        for _, _, cons in runner.advance(started):
+        final = None
+
+        def keep(converted):
+            # 存盘步推进循环在 npz、plt、切片写完以后交出的主机数组（末步一定存盘，最后一存
+            # 的就是末态）：接住它当返回值，循环完了不再换算一次。数组是取回主机的新内存，
+            # 调用的人怎么改都不影响推进（下一步捐出去的场是另一份）。
+            nonlocal final
+            final = {f"iblk{index}": field for index, field in converted.items()}
+
+        for _, _, cons in runner.advance(started, converted_sink=keep):
             pass
-        return _field(started, cons)
+        if final is None:                # 一步都没走：起点已经在终点，照旧换算起点的场
+            return _field(started, cons)
+        return final
 
 
 def steps(case, boundary=None, *, source=None):
@@ -124,6 +135,15 @@ def steps(case, boundary=None, *, source=None):
     改动会被保留（不被生成器带回去）；生成器关闭或抛错时也还原到最近一次进入时的设置。
     """
     stream = before = None
+    saved = None                     # 存盘步接住的主机数组：推进循环已经换算好的那一份
+
+    def _keep(converted):
+        # 存盘的那一步，推进循环在 npz、plt、切片写完以后交出的主机数组：这一步直接交出去，
+        # 不再换算第二次。存盘交出去的就是推进循环存 npz 用的那一份，而它在 yield 以前已经
+        # 用完了（npz、plt、切片都做完了），调用的人拿去怎么改都不影响推进；数组是取回主机
+        # 的新内存，到下一步开始以前有效。
+        nonlocal saved
+        saved = converted
 
     def _restore():
         if before is not None and config.precision_name() != before:
@@ -135,13 +155,17 @@ def steps(case, boundary=None, *, source=None):
             init.configure_precision(case.args)
             if stream is None:                    # 第一次进来：建算例、准备推进
                 started = runner.start(case, boundary=boundary, source=source)
-                stream = runner.advance(started)
+                stream = runner.advance(started, converted_sink=_keep)
                 primitive = lambda cons, s=started: _field(s, cons)
             try:
                 step, t, cons = next(stream)
             except StopIteration:
                 return                          # done 行已在 advance 里打印；finally 还原
-            field = primitive(cons)
+            if saved is not None:               # 这一步存了盘：交出的就是存检查点用的那一份
+                field = {f"iblk{index}": piece for index, piece in saved.items()}
+                saved = None
+            else:                               # 不存盘的步：照旧换算，只取回一次
+                field = primitive(cons)
             _restore()
             yield step, t, field
     finally:

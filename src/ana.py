@@ -9,13 +9,21 @@ import numpy as np
 
 
 def total_energy(cons, grid):
-    """平均总能量 = mean(rho*E)（内区）。对应 ana_residual。"""
-    return float(np.asarray(cons[grid.inner()][4]).mean())
+    """平均总能量 = mean(rho*E)（内区）。对应 ana_residual。在显卡上归约，只取回一个数；
+    归约的顺序和主机上不一样，末位可能差，逐位的输出用 :func:`total_energy_host`。"""
+    import jax.numpy as jnp
+    return float(jnp.asarray(cons[grid.inner()])[4].mean())
+
+
+def total_energy_host(cons, grid):
+    """平均总能量的主机算法（原来的写法）：内区取回主机再求平均，作逐位输出的退路。"""
+    return float(np.asarray(cons[grid.inner()])[4].mean())
 
 
 def check_nan(cons):
-    """全场（含鬼胞）NaN 检查。返回 True 表示出现 NaN。"""
-    return bool(np.isnan(np.asarray(cons)).any())
+    """全场（含鬼胞）NaN 检查。返回 True 表示出现 NaN。在显卡上算，只取回一个布尔值。"""
+    import jax.numpy as jnp
+    return bool(jnp.isnan(jnp.asarray(cons)).any())
 
 
 def diagnostic_line(cons, grid, t, step, seconds_per_step):
