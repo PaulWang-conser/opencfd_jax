@@ -82,22 +82,31 @@ def compute_metrics_from_coords(coords: dict, dxs, order=6,
     xi, xj, xk = (deriv(Axx, *c) for c in combos)
     yi, yj, yk = (deriv(Ayy, *c) for c in combos)
     zi, zj, zk = (deriv(Azz, *c) for c in combos)
+    del Axx, Ayy, Azz               # 广播出的坐标场只有导数这一个读者，放掉
 
+    # 算一个、取回一个、放掉一个（Step 8 第二阶段 C）：九个导数互相都要用，先都算出来；
+    # 十个度量照现在的式子逐个算，算完立刻 _edge_ghosts、np.array 取回主机、放掉显卡上的
+    # 引用，再算下一个——显卡上任何时刻只有一份度量的中间量活着，装配的瞬时峰值不再随
+    # 十个度量和它们的中间量一起涨。运算和顺序都不动：每个度量用的还是同一批导数、同一
+    # 个式子（各是一次乘、一次减），取回主机是精确拷贝，逐位不变。J 要九个导数都在，放
+    # 最后算；Ajac 跟着。
+    cofactors = (
+        ("Akx", lambda: yj * zk - zj * yk),
+        ("Aky", lambda: zj * xk - xj * zk),
+        ("Akz", lambda: xj * yk - yj * xk),
+        ("Aix", lambda: yk * zi - zk * yi),
+        ("Aiy", lambda: zk * xi - xk * zi),
+        ("Aiz", lambda: xk * yi - yk * xi),
+        ("Asx", lambda: yi * zj - zi * yj),
+        ("Asy", lambda: zi * xj - xi * zj),
+        ("Asz", lambda: xi * yj - yi * xj),
+    )
+    host = {key: np.array(_edge_ghosts(formula())) for key, formula in cofactors}
     J = (xi * yj * zk + yi * zj * xk + zi * xj * yk
          - zi * yj * xk - yi * xj * zk - xi * zj * yk)
-    metrics = {
-        "Ajac": 1.0 / J,
-        "Akx": yj * zk - zj * yk,
-        "Aky": zj * xk - xj * zk,
-        "Akz": xj * yk - yj * xk,
-        "Aix": yk * zi - zk * yi,
-        "Aiy": zk * xi - xk * zi,
-        "Aiz": xk * yi - yk * xi,
-        "Asx": yi * zj - zi * yj,
-        "Asy": zi * xj - xi * zj,
-        "Asz": xi * yj - yi * xj,
-    }
-    return {k: _edge_ghosts(v) for k, v in metrics.items()}
+    host["Ajac"] = np.array(_edge_ghosts(1.0 / J))
+    return {key: host[key] for key in ("Ajac", "Akx", "Aky", "Akz",
+                                       "Aix", "Aiy", "Aiz", "Asx", "Asy", "Asz")}
 
 
 def _edge_ghosts(a, lap=None):

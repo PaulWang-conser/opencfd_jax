@@ -438,8 +438,16 @@ def run(args) -> int:
             memory = {}
 
             def memory_snapshot(name):
-                """读一次整卡的显存统计（整个字典，键名原样存进 JSON）。"""
-                memory[name] = dict(jax.devices()[0].memory_stats())
+                """读一次整卡的显存统计（整个字典，键名原样存进 JSON）。
+
+                CPU 后端没有这份统计（``memory_stats()`` 返回 None）：存一个带附注的空字典
+                （消费方都用 ``.get`` 读，打出来是横线），后面的时刻照样走。
+                """
+                stats = jax.devices()[0].memory_stats()
+                if stats is None:
+                    memory[name] = {"note": "backend reports no memory stats"}
+                else:
+                    memory[name] = dict(stats)
 
             blocks_info = points = cons_dtype = device_kind = None
             start_seconds = start_t = start_step = None
@@ -986,8 +994,13 @@ def analyze(args) -> int:
         memory = {}
 
         def snap(name):
-            """读一次整卡的显存统计（整个字典，键名原样存进 JSON）。"""
-            memory[name] = dict(jax.devices()[0].memory_stats())
+            """读一次整卡的显存统计（整个字典，键名原样存进 JSON）。CPU 后端没有这份
+            统计（返回 None）：存一个带附注的空字典，后面的时刻和 HLO 的导出照样走。"""
+            stats = jax.devices()[0].memory_stats()
+            if stats is None:
+                memory[name] = {"note": "backend reports no memory stats"}
+            else:
+                memory[name] = dict(stats)
 
         snap("before_assembly")
 
@@ -1466,7 +1479,8 @@ def main(argv=None) -> int:
     analyze_parser.add_argument("--hot-steps", type=int, default=20,
                                 help="热步的步数，报去掉前 5 步的中位数（缺省 20）")
     analyze_parser.add_argument("--trace", action=argparse.BooleanOptionalAction, default=True,
-                                help="热步以后存一步的 profiler trace（只存不解析；缺省开）")
+                                help="热步以后存一步的 profiler trace（只存不解析；缺省开；"
+                                     "大网格上可能因 trace 的显存分配失败，那就用 --no-trace 绕）")
     analyze_parser.add_argument("--xla-dump", type=Path, default=None,
                                 help="XLA 导出目录：用 os.execve 重启自己把 XLA_FLAGS 设好，"
                                      "量完从 buffer-assignment 里抠缓冲的大小")
