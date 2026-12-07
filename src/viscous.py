@@ -142,7 +142,7 @@ def dif_bound_for_axis(dif_bound, axis, dif_axis_map=(0, 1, 2)):
 
 def viscous_fluxes(cons, grid, params, bcs, axes=(0,), dx=None, order=6, metrics=None,
                    dif_bound=None, zero_state_ghosts=False, dif_axis_map=(0, 1, 2),
-                   farfield=None, faces=None, fill_state_halos=True):
+                   farfield=None, faces=None, fill_state_halos=True, area=None):
     """粘性通量 Ev，是 viscous_rhs 的前半段。cons 为含鬼胞尺寸但鬼胞未填的守恒量；
     内部先填鬼胞（``fill_state_halos=False`` 表示调用方已在 prepare 中准备好状态）。
 
@@ -155,6 +155,13 @@ def viscous_fluxes(cons, grid, params, bcs, axes=(0,), dx=None, order=6, metrics
     None 等价全 0。
     farfield: 通用 FARFIELD 的 5 分量来流状态，供状态鬼层使用。
     faces: 可选六侧描述；给出时按面填状态和 Ev，支持单侧远场。
+    area: 可选，九个面积系数 ``Ajac × 余子式``（原码 vis_flus_ev_ker 里 ``akx = Ajac*Akx``
+    那一步的乘积，Step 8：装配预先在主机上用 NumPy 乘好、放到设备上，跟着度量当内层 jit
+    的参数传，整步的 jit 不再抬九份重复的常量）。按三个计算方向分成三组
+    ``((Ajac·Akx, Ajac·Aky, Ajac·Akz), (…Aix…), (…Asx…))``，组的顺序是下面 ``ak`` 表的
+    k/i/s（计算 i/j/k 方向），每组依次是 x、y、z 三个分量；**必须和 ``metrics`` 是同一批
+    数乘出来的**（同样的乘法、dtype 和舍入），乘错了不报错、只算错。不给（``None``，缺省）
+    照旧在函数里用 ``Ajac × metrics`` 现乘，数值与给的时候逐位相同。
 
     返回堆叠数组 (4·len(axes), nk+8, nj+8, ni+8)：``axes`` 里每个计算方向占四个平面，
     依次是三个动量方向的粘性通量和能量通量，按 ``axes`` 的顺序排列。不求解的方向
@@ -276,13 +283,16 @@ def viscous_fluxes(cons, grid, params, bcs, axes=(0,), dx=None, order=6, metrics
             2: (s13, s23, s33, E3),
         }
     else:
-        aj = metrics["Ajac"]
         ak = {0: ("Akx", "Aky", "Akz"), 1: ("Aix", "Aiy", "Aiz"),
               2: ("Asx", "Asy", "Asz")}
 
         def evv(axis):
             """把一个计算方向的应力/能量通量投影到曲线坐标的面积加权通量。"""
-            ax, ay, az = (aj * metrics[c] for c in ak[axis])
+            if area is None:
+                aj = metrics["Ajac"]
+                ax, ay, az = (aj * metrics[c] for c in ak[axis])
+            else:
+                ax, ay, az = area[axis]
             return (ax * s11 + ay * s12 + az * s13,
                     ax * s12 + ay * s22 + az * s23,
                     ax * s13 + ay * s23 + az * s33,

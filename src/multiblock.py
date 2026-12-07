@@ -42,7 +42,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import boundary, digitalfilter, inflow, mesh_cgns, runtime_config
+from . import boundary, config, digitalfilter, inflow, mesh_cgns, runtime_config
 from .axes import AXIS_NAMES, SIDES, side_axis
 from .boundary import LAP, PERIODIC, WALL, MeshInfo
 from .cases import (apply_forcing, check_inlet_profile, external_flow_faces, free_stream,
@@ -574,6 +574,9 @@ class BlockSet:
     gamma: float
     sync_tables: tuple = ()
     kernels: dict = field(default_factory=dict, compare=False, repr=False)
+    # 各块设备上的度量和面积系数（:func:`_device_metrics`、:func:`_device_area`），按块名
+    # 缓存，第一次编译时才建；无粘、黏性通量、散度的内层 jit 共用同一份（Step 8 二阶段 B）
+    device: dict = field(default_factory=dict, compare=False, repr=False)
 
     def __getitem__(self, name: str) -> Block:
         for block in self.blocks:
@@ -1525,7 +1528,10 @@ class BlockKernels:
     axes             block.axes
     dx               block.dxs
     scheme           ``scheme``
-    metrics          block.metrics
+    metrics          块集里共享的设备上那份（:func:`_device_metrics`）：主机上的
+                     ``block.metrics`` 不动，这里 ``jnp.asarray`` 了一份，当内层 jit 的
+                     **参数**传（Step 8 二阶段 B：留在闭包里当常量的话，JAX 对常量不做
+                     跨函数的去重，整步的 jit 会一份一份地抬）
     dif_bound        block.execution.band
     dif_axis_map     block.dif_axis_map
     farfield         block.execution.farfield
@@ -1546,6 +1552,9 @@ class BlockKernels:
     ====================  ==========================================================
     params                block.execution.phys
     order                 ``vis_order``
+    area                  九个面积系数 ``Ajac × 余子式``（:func:`_device_area`）：主机上
+                          用 NumPy 乘好、放到设备上，和度量一起当参数传（不在显卡上
+                          现乘，jisen 2026-12-07 定）
     ====================  ==========================================================
 
     ``divergence`` 对交换过的 ``Ev`` 求导，直接调 :func:`viscous_divergence`：
@@ -1574,9 +1583,9 @@ class BlockKernels:
         # 普通切口层的同步（挂了回调时才有）：各块准备好以后、交换以前走一步
         self.sync = plain.sync if built.sync_tables else None
         # 粘性关闭时不编这两个函数，求解函数与无粘时相同
-        self.flux = ([flux_kernel(block, vis_order) for block in built.blocks]
+        self.flux = ([flux_kernel(block, vis_order, built) for block in built.blocks]
                      if vis_order is not None else [])
-        self.divergence = ([divergence_kernel(block, vis_order) for block in built.blocks]
+        self.divergence = ([divergence_kernel(block, vis_order, built) for block in built.blocks]
                            if vis_order is not None else [])
         self.sources = tuple(block.sources for block in built.blocks)
         self.has_source = any(self.sources)
@@ -1586,12 +1595,63 @@ class BlockKernels:
                              if block.execution.digital is not None), None)
 
 
-def flux_kernel(block, order):
+def _device_metrics(built: BlockSet, block: Block) -> dict:
+    """一块的设备上的度量：10 个 METRIC_KEYS 数组，第一次用时建，此后共用同一份。
+
+    主机上的 ``block.metrics`` 不动（CFL 报告、诊断和别处还要用）；这里用 ``jnp.asarray``
+    放一份到设备上（dtype 跟第一次编译时的精度，和闭包常量当时的转换一致，所以按精度分
+    开存）。它们当无粘、黏性通量、散度内层 jit 的**参数**传（不能留在闭包里当常量：JAX
+    对闭包常量不做跨函数的去重，设备数组也一样，整步的 jit 会一份一份地抬），多块在宿主
+    端逐段调时按引用传，不上传（Step 8 二阶段 B）。
+    """
+    key = (block.name, config.precision_name())
+    cached = built.device.get(key)
+    if cached is None:
+        cached = built.device[key] = {
+            "m": {name: jnp.asarray(block.metrics[name]) for name in METRIC_KEYS}}
+    return cached["m"]
+
+
+def _device_area(built: BlockSet, block: Block) -> tuple:
+    """一块的九个面积系数 ``Ajac × 余子式``：沿用主机上 NumPy 的乘法、dtype 和舍入（和
+    ``viscous.viscous_fluxes`` 不给 ``area`` 时现乘的同一批数，逐位相同），乘完放到设备上，
+    和度量一起当内层 jit 的参数传。不在显卡上现乘（jisen 2026-12-07 定：显存的优先级小于
+    计算速度）。组的顺序同 ``viscous`` 里的 ``ak`` 表：k/i/s 三个计算方向，每组是 x、y、z
+    三个分量，顺序和 :func:`viscous.viscous_fluxes` 的 ``area`` 参数一致。第一次用时建。
+    """
+    key = (block.name, config.precision_name())
+    cached = built.device.get(key)
+    if cached is None:
+        _device_metrics(built, block)
+        cached = built.device[key]
+    if "a" not in cached:
+        aj = block.metrics["Ajac"]
+        cofactors = (("Akx", "Aky", "Akz"), ("Aix", "Aiy", "Aiz"), ("Asx", "Asy", "Asz"))
+        cached["a"] = tuple(tuple(jnp.asarray(aj * block.metrics[name]) for name in keys)
+                             for keys in cofactors)
+    return cached["a"]
+
+
+def flux_kernel(block, order, built=None):
     """一块“由状态算 Ev”的 jit 函数，实参见 :class:`BlockKernels` 说明里的第二张表。
 
     测试里只要换粘性这两段时直接用它，不必为了改动粘性把无粘的部分整套重编。
+
+    ``built`` 是块集：给出时（正式装配）度量和面积系数用块集里共享的设备上那份，当内层
+    jit 的参数传（Step 8 二阶段 B）；没给时 metrics 用主机上的 ``block.metrics``、area 在
+    函数里现乘，和以前完全一样。
     """
     execution = block.execution
+    if built is not None and block.metrics is not None:
+        m, a = _device_metrics(built, block), _device_area(built, block)
+        inner = jax.jit(lambda q, m, a: viscous_fluxes(
+            q, block.grid, execution.phys, bcs=execution.bcs, axes=block.axes,
+            dx=block.dxs, order=order, metrics=m,
+            dif_bound=execution.band, zero_state_ghosts=False,
+            dif_axis_map=block.dif_axis_map,
+            farfield=execution.farfield, faces=block.faces, fill_state_halos=False,
+            area=a))
+        return lambda q: inner(q, m, a)
     return jax.jit(lambda q: viscous_fluxes(
         q, block.grid, execution.phys, bcs=execution.bcs, axes=block.axes,
         dx=block.dxs, order=order, metrics=block.metrics,
@@ -1600,9 +1660,20 @@ def flux_kernel(block, order):
         farfield=execution.farfield, faces=block.faces, fill_state_halos=False))
 
 
-def divergence_kernel(block, order):
-    """一块“对 Ev 求导”的 jit 函数，实参见 :class:`BlockKernels` 的说明。"""
+def divergence_kernel(block, order, built=None):
+    """一块“对 Ev 求导”的 jit 函数，实参见 :class:`BlockKernels` 的说明。
+
+    ``built`` 是块集：给出时度量用块集里共享的设备上那份，当内层 jit 的参数传；没给时用
+    主机上的 ``block.metrics``，和以前完全一样。
+    """
     execution = block.execution
+    if built is not None and block.metrics is not None:
+        m = _device_metrics(built, block)
+        inner = jax.jit(lambda ev, m: viscous_divergence(
+            ev, block.grid, axes=block.axes, dx=block.dxs, order=order,
+            metrics=m, dif_bound=execution.band,
+            dif_axis_map=block.dif_axis_map, dtype=block.viscous_dtype))
+        return lambda ev: inner(ev, m)
     return jax.jit(lambda ev: viscous_divergence(
         ev, block.grid, axes=block.axes, dx=block.dxs, order=order,
         metrics=block.metrics, dif_bound=execution.band,
@@ -1614,13 +1685,15 @@ def _plain_kernels(built: BlockSet, flux_scale, scheme="WENO7"):
     gamma = built.gamma
 
     def rhs_of(block):
-        return jax.jit(lambda q: inviscid_rhs(
+        m = _device_metrics(built, block) if block.metrics is not None else None
+        inner = jax.jit(lambda q, m: inviscid_rhs(
             q, block.grid, gamma=gamma, bcs=block.execution.bcs,
             axes=block.axes, dx=block.dxs, scheme=scheme,
-            metrics=block.metrics, dif_bound=block.execution.band,
+            metrics=m, dif_bound=block.execution.band,
             zero_state_ghosts=False, dif_axis_map=block.dif_axis_map,
             farfield=block.execution.farfield, faces=block.faces,
             fill_state_halos=False, flux_scale=flux_scale))
+        return lambda q: inner(q, m)
 
     prepare = [jax.jit(block.execution.prepare) if block.prepare else None
                for block in built.blocks]
