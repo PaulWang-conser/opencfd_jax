@@ -1,5 +1,48 @@
 # 实验与验证记录
 
+## 2026-12-07：Step 8 的量具
+
+Step 8（优化计算速度和显存）先量后改；量具长期留在仓库里，不改 `src/`。两个文件：
+`experiment/perf.py`（量）和 `experiment/perf_cases.py`（造算例）。写出的东西不落在仓库里：
+缺省都写到仓库上一级的 `archive/opencfd_jax_step8_perf_<日期>/`。测试在 WSL 的 GPU 环境跑：
+
+    XLA_PYTHON_CLIENT_PREALLOCATE=false ~/venv-jax/bin/python experiment/perf.py run --case small
+    XLA_PYTHON_CLIENT_PREALLOCATE=false ~/venv-jax/bin/python experiment/perf.py analyze --case small
+
+`run` 量纯推进：import、load、start、第一步的墙钟；窗口一逐步延迟（每步同步，去 warmup）、
+窗口二吞吐（每 10 步才同步）；五个时刻的显存（峰值一律是"截至这个时点"）；nvidia-smi 外部
+采样整卡用量。`--steps` 要比 warmup+两个窗口至少多 1（末步的存盘不能落进窗口），量满就关
+生成器、不走末步。`analyze` 只做单块：照 `_start_multi` 前半段自己装配，量 build_blocks、
+compile_blocks、lower/compile/第一次执行和热步的中位数；存编译分析（hlo.txt、
+memory_analysis）、五个时刻的显存和活缓冲的快照（pprof，尽力解码）；内层 jit 的分项计时
+（只用来找嫌疑，不相加）；`--trace` 存一步的 profiler trace（只存不解析）；`--xla-dump`
+重启自己设 `XLA_FLAGS`，从 buffer-assignment 抠缓冲大小。
+
+预设有六个：`small`（Grid/testcgnstest.cgns）、`box`（现造均匀盒子，`--ni --nj --nk`，
+尺寸一样就复用）、`x2`/`t3`（`Grid/split_cgns.py` 的 `write_preset` 从
+`Grid/testcgnstest_ystr.cgns`——y 向拉伸的那张——现切的多块；拿它们和单块比的时候，
+单块用 `--case Grid/testcgnstest_ystr.cgns`）、`swbli`（拷 examples/LaminarSWBLI 的网格、剖面
+和 80000 步检查点在拷贝件上跑，dt 固定 5e-5）、`large`（box 192×200×144）。`--precision`
+fp64/fp32；`--boundary` 挂 Step 0 的顶部激波回调（只有 swbli 支持）。`--case` 也可以给一个
+含 input.json 的算例目录或一个 CGNS 文件。
+
+I/O 各项（缺省都关）：`--kstep-show`/`--kstep-save`（诊断和存盘的间隔）、`--rolling-plt`
+（存盘顺手写一张 plt，和存盘同步）、`--slices-every N`（每 N 步取一片：第 0 块的一个 i–j 面，
+k 取展向的中间层）、`--stats-every N`（每 N 步采一个样本）。开了任何一项，`--sync-every`
+必须是 1；窗口里每一步记下发生了什么，汇总不触发步的中位数、每项触发的那一步多出来的
+毫秒、按频率摊到每步，存盘的文件数和总大小另记。`--path` 选走法：`advance`（缺省，现在的
+窗口）、`steps`（用 library.steps，每步交主机数组）、`run`（走到底，末步存盘，三段计时和
+child 一样，没有窗口二）。
+
+差分法（和原码那一边同一种口径）：`perf.py diff --case small --n1 500 --n2 1500 --repeats 3`
+——每个步数一个全新的进程（子命令 `child`，父进程调它、不单独用），墙钟从启动进程以前到
+退出，各重复取中位数，相减除以步数差；启动的份额（startup_share）要小于 0.1，不然摘要里
+警告加大 n2。swbli 不支持（它从检查点起步，end_time 设不准）。
+
+`perf_cases.py` 按 (ni, nj, nk) 造均匀盒子的平板类算例，一次写出本程序的 CGNS（bench.cgns、
+inlet.dat、input.json）和原码 OpenCFD-SCU 的三份文件（ocfd/ 下），两边同一份坐标；
+`--check` 用归档算例回读核对写出器（坐标逐点相等、文件逐字节相同）。
+
 **2026-12-02：** 和原码对拍的工具按 jisen 的要求全部删除，以后不再做：`src/utils/compare.py`、`compare_ocfd_jax.py`、`step49/`，连同它们读的数据目录 `ocfd/`、`baseline/`；第 0 步"旧版 JAX 对新版 JAX"的七例基准工具（`run_step0.py`、`check_step0.py`、`step0_cases.py`、`test_check_step0.py`）也一起删除。下面有关它们的段落保留为历史记录，命令已不能运行。当年和原码对拍的记录、签收在 `docs/archive/experiment/`。
 
 **2026-11-19 的要求：** 历史 JAX 基准已按 jisen 要求从工作区删除，以后不再用于对照或验收。当前只用 plate 进行算例验证，对照来源清楚的 OCFD 参考；通用边界和其他接口仍按实际影响运行行为测试。
