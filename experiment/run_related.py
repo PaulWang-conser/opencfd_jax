@@ -5,7 +5,7 @@
     ~/venv-jax/bin/python experiment/run_related.py          # 列出各组和它们含的测试文件数
     ~/venv-jax/bin/python experiment/run_related.py reader   # 跑一组
     ~/venv-jax/bin/python experiment/run_related.py reader config   # 跑几组
-    ~/venv-jax/bin/python experiment/run_related.py all      # 全量（GPU，约一小时）
+    ~/venv-jax/bin/python experiment/run_related.py all      # 全量（GPU，约 100 分钟）
     ~/venv-jax/bin/python experiment/run_related.py library -x -k dict   # 其余参数原样转给 pytest
 
 组按主题分，每个测试文件只属于一个组：
@@ -44,7 +44,7 @@ GROUPS = {
     "reader": _experiment("step6_reader step6_topology "
                           "step6_meshes assemble_single freestream_inlet"),
     "config": _experiment("step3_config step3_5_axes step8_config tails_a case_spec cfl_report rolling_plt slices "
-                          "statistics printout digitalfilter digitalfilter_run digitalfilter_solver "
+                          "statistics printout host_transfers digitalfilter digitalfilter_run digitalfilter_solver "
                           "digitalfilter_initial run_related"),
     "library": _experiment("library specificboundary multiblock_real wall_jet"),
     "multiblock": _experiment("step6_blocks step6_config step6_exchange step6_run step6_acceptance "
