@@ -353,6 +353,9 @@ def build_config(args):
     I/O 各项（``--rolling-plt``、``--slices-every``、``--stats-every``）开了就加进配置：
     切片是第 0 块的一个 i–j 面（内区全幅、k 取展向的中间那一层，下标从 1 起）。"""
     config = _build_config(args)
+    plan = getattr(args, "precision_plan", "fp64")
+    if plan and plan != "fp64":
+        config.setdefault("numerics", {})["precision_plan"] = plan
     if getattr(args, "rolling_plt", False):
         config["output"]["rolling_plt"] = True
     if getattr(args, "stats_every", None):
@@ -1643,6 +1646,9 @@ def _add_case_arguments(parser):
                         help="输出的根目录（缺省 <仓库上一级>/archive/"
                              "opencfd_jax_step8_perf_<日期>/）")
     parser.add_argument("--label", default="run", help="这次测量的名字（缺省 run）")
+    parser.add_argument("--precision-plan", choices=("fp64", "flux-fp32"), default="fp64",
+                        help="混合精度方案（V1.0 计划 Step 8 精度专项）：flux-fp32 只把通量链降到 FP32，"
+                             "状态、RK 阶段组合、增量、时间和统计保持 --precision 给的精度")
     add_cache_arguments(parser)
 
 

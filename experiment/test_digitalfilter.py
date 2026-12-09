@@ -279,15 +279,13 @@ def test_spanwise_wrap_keeps_unit_variance(tmp_path):
     （按 k 归一化）让滤波输出的方差是 1，不是不合并时的 2.5。"""
     plan, _, _ = _uniform_plan(tmp_path, nj=2, nk=10, dy=1.0, dz=0.05, ly=1.0, lz=1.0)
     # Lz/dz = 20：相邻点的相关长度跨过周期，镜像闭式把所有 wrap 的贡献都加满。
-    key = jax.random.key(7)
-    samples = []
-    for _ in range(2000):
-        key, subkey = jax.random.split(key)
-        rf = jax.random.normal(subkey, (3, plan.nj + 2 * plan.half, plan.nk))
-        samples.append(np.asarray(digitalfilter._spatial_filter(
-            rf, jnp.asarray(plan.s), jnp.asarray(plan.dn), jnp.asarray(plan.ly), jnp.asarray(plan.arc),
-            jnp.asarray(plan.period), jnp.asarray(plan.lz), plan.half)))
-    out = np.stack(samples)                                   # (样本, 3, nj, nk)
+    # 2000 个样本一次算完（vmap）：逐个调用要 350 秒，批量化以后是秒级，样本数不变。
+    keys = jax.random.split(jax.random.key(7), 2000)
+    rf = jax.vmap(lambda key: jax.random.normal(
+        key, (3, plan.nj + 2 * plan.half, plan.nk)))(keys)
+    out = np.asarray(jax.vmap(lambda one: digitalfilter._spatial_filter(
+        one, jnp.asarray(plan.s), jnp.asarray(plan.dn), jnp.asarray(plan.ly), jnp.asarray(plan.arc),
+        jnp.asarray(plan.period), jnp.asarray(plan.lz), plan.half))(rf))     # (样本, 3, nj, nk)
     variance = out.var(axis=0)
     assert np.abs(variance - 1.0).max() < 0.1, (float(variance.min()), float(variance.max()))
 

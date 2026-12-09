@@ -334,6 +334,9 @@ CGNS `BCFarfield` 的 `BCDataSet` 来流参数、多块连接与翻转/轴交换
 ```text
 experiment/
   run_related.py          按主题分组跑测试：reader / config / library / multiblock / single / all
+                          跑的时候缺省开持久化编译缓存（2026-12-09）：仓库里有三百多处"起算例"的调用点，
+                          每处新建 jit 闭包都要重新编译，是全量耗时的主要来源。目录缺省在
+                          ~/.cache/opencfd_jax/test-jax-cache；想关掉就设 JAX_ENABLE_COMPILATION_CACHE=false
   test_*.py               测试，每个恰好属于一组（test_run_related.py 盯着）：按步的验收测试，加上格式和物理的
                           单元测试（格式的精度阶、Sod 和 Taylor–Green 的解析解、守恒、粘性的收敛阶等，2026-12-01 从本地
                           tests/ 搬进来入库）

@@ -164,13 +164,20 @@ print("dir:", jax.config.jax_compilation_cache_dir)
 
 
 def _probe(tmp_path, mode, env_dir=None):
-    """独立的进程：缓存门槛放开（好让小算例也写缓存），环境变量在 import jax 以前设好。"""
+    """独立的进程：缓存门槛放开（好让小算例也写缓存），环境变量在 import jax 以前设好。
+
+    ``env_dir`` 为 None 时把外层的缓存环境变量清掉——这些用例测的是"JSON 与环境变量谁说了算"，
+    不能受跑测试时（``run_related.py`` 默认开持久化缓存）带进来的环境变量影响。
+    """
     env = dict(os.environ, JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS="0",
                JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES="-1",
                JAX_PLATFORMS="cpu", XLA_PYTHON_CLIENT_PREALLOCATE="false")
     if env_dir is not None:
         env.update(JAX_ENABLE_COMPILATION_CACHE="true",
                    JAX_COMPILATION_CACHE_DIR=str(env_dir))
+    else:
+        env.pop("JAX_ENABLE_COMPILATION_CACHE", None)
+        env.pop("JAX_COMPILATION_CACHE_DIR", None)
     done = subprocess.run(
         [sys.executable, "-c", _CACHE_PROBE, mode, str(tmp_path / "out"),
          str(tmp_path / "other")],
