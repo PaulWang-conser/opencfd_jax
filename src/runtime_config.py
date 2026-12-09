@@ -63,6 +63,10 @@ _SCHEMA = {
         "vis_order": ("str", "vis_order"),
         "viscous": ("bool", "viscous"),
         "flux_scale": ("triple", "flux_scale"),
+        # 持久化编译缓存（V1.0 计划 Step 8 二阶段 D）：开了以后同一台机器、同一套配置第二次
+        # 起省掉编译；地址缺省是 <output.dir>/jax-cache
+        "compile_cache": ("bool", "compile_cache"),
+        "compile_cache_dir": ("outpath", "compile_cache_dir"),
     },
     "time": {
         "dt": ("dt", "dt"),

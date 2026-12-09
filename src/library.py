@@ -37,7 +37,7 @@ def _precision_for(args):
         if config.precision_name() != before:
             (config.enable_x64 if before == "float64" else config.disable_x64)()
 
-    init.configure_precision(args)
+    init.configure_runtime(args)
     try:
         yield
     finally:
@@ -152,7 +152,7 @@ def steps(case, boundary=None, *, source=None):
     try:
         while True:
             before = config.precision_name()      # 调用者当次进入时的精度
-            init.configure_precision(case.args)
+            init.configure_runtime(case.args)
             if stream is None:                    # 第一次进来：建算例、准备推进
                 started = runner.start(case, boundary=boundary, source=source)
                 stream = runner.advance(started, converted_sink=_keep)

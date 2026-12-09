@@ -393,7 +393,7 @@ def _start_multi(args, setup, boundary, source=None) -> StartedRun:
     if source is not None and not one_block:    # 多块不收源项：装配、加载脚本以前就拒
         raise SetupError("source= is only supported on a mesh with one block (a built-in "
                          "mesh or a CGNS file with one zone)")
-    init.configure_precision(args)
+    init.configure_runtime(args)
     try:
         whole = None if one_block else multiblock._global_sizes(args.mesh)
         built = multiblock.build_blocks(setup.topology, args, whole)
