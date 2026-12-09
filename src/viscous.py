@@ -27,6 +27,7 @@
 
 import jax.numpy as jnp
 
+from . import config
 from .boundary import (LAP, WALL, _EV_WALL_SIGNS,
                        fill_ev_axis, fill_ev_faces, fill_ev_plate_j, fill_ev_wall_j,
                        fill_faces, fill_halos_i, fill_halos_j, fill_halos_k, fill_wall_j,
@@ -192,6 +193,14 @@ def viscous_fluxes(cons, grid, params, bcs, axes=(0,), dx=None, order=6, metrics
         if zero_state_ghosts:
             # 原码语义：非周期物理边界的鬼层是 0（没人给它赋值）
             f = zero_nonperiodic_ghosts(f, bcs, preserve_inflow=True)
+    if config.flux_fp32():
+        # 混合精度（Step 8 精度专项）：状态鬼胞已按当前精度填好，黏性通量链整段走 FP32
+        # （含温度和黏性系数的求值；压力恢复那一步的精度受状态精度限制，见试验四）。
+        f = f.astype(jnp.float32)
+        if metrics is not None:
+            metrics = {key: value.astype(jnp.float32) for key, value in metrics.items()}
+        if area is not None:
+            area = tuple(tuple(value.astype(jnp.float32) for value in group) for group in area)
 
     d, rhou, rhov, rhow, rhoE = f
     # 鬼层按原码口径被清 0 时（zero_state_ghosts），这里会出现 0/0；只在鬼层取值，
@@ -335,6 +344,12 @@ def viscous_divergence(fluxes, grid, axes=(0,), dx=None, order=6, metrics=None,
     if dx is None:
         raise ValueError("viscous_divergence requires dx")
     axes = tuple(axes)
+    if config.flux_fp32():
+        # 混合精度：Ev 和累加都用 FP32（正式路径传进来的 dtype 是守恒量的精度，这里压回 FP32）
+        fluxes = fluxes.astype(jnp.float32)
+        dtype = jnp.float32
+        if metrics is not None:
+            metrics = {key: value.astype(jnp.float32) for key, value in metrics.items()}
     dxs = (dx, dx, dx) if isinstance(dx, (int, float)) else dx
     du = jnp.zeros(grid.shape, dtype=fluxes.dtype if dtype is None else dtype)
     sl_inner = grid.inner()
@@ -351,6 +366,8 @@ def viscous_divergence(fluxes, grid, axes=(0,), dx=None, order=6, metrics=None,
     if metrics is not None:
         # 原码 vis_flux 的散度同样只带 Ajac（与无粘同口径）
         du = du * metrics["Ajac"]
+    if config.flux_fp32():
+        du = du.astype(jnp.float32)
     return du
 
 

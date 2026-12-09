@@ -19,6 +19,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from . import config
 from .boundary import (LAP, NONREFLECTING, NVARS, OUTFLOW, PERIODIC, WALL, fill_faces,
                        fill_halos_i, fill_halos_j, fill_halos_k, fill_wall_j,
                        zero_nonperiodic_ghosts)
@@ -154,6 +155,12 @@ def _rhs_along_axis(cons, axis, grid, gamma, epsl_sw, bcs, dxs,
         if zero_state_ghosts:
             # 当前单块平板口径：保留入口状态，清零其余非周期状态鬼层。
             cons = zero_nonperiodic_ghosts(cons, bcs, preserve_inflow=True)
+    if config.flux_fp32():
+        # 混合精度（Step 8 精度专项）：状态鬼胞已按当前精度填好，通量链从这里整段走 FP32，
+        # 所以 stable 权重公式自动打开（fp.dtype == float32），度量和面积也一起降到 FP32。
+        cons = cons.astype(jnp.float32)
+        if metric is not None:
+            metric = tuple(m.astype(jnp.float32) for m in metric)
     moved = jnp.moveaxis(cons, 1 + array_axis(axis), -1)
     nxi = (grid.ni, grid.nj, grid.nk)[axis]
 
@@ -290,6 +297,8 @@ def inviscid_rhs(cons, grid, gamma=1.4, epsl_sw=0.0, bcs=None, axes=(0,), dx=Non
     if metrics is not None:
         # 只看内区；鬼胞区 du 恒为 0，乘任何有限 Ajac 仍是 0
         du = du * metrics["Ajac"]
+    if config.flux_fp32():
+        du = du.astype(jnp.float32)      # RHS 明确舍到 FP32；RK 阶段组合在调用方按状态的精度做
     return du
 
 

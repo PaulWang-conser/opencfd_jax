@@ -26,3 +26,19 @@ def disable_x64():
 def precision_name():
     """返回当前 JAX 浮点精度名称，供启动日志显示。"""
     return "float64" if jax.config.jax_enable_x64 else "float32"
+
+
+# 混合精度（V1.0 计划 Step 8 精度专项）：状态、RK 阶段组合、增量、时间和统计保持当前精度，
+# 只有通量链（分裂通量 → 界面重构 → 面差分 → 黏性通量 → 散度）降到 FP32。缺省关。
+_FLUX_FP32 = False
+
+
+def set_flux_fp32(flag):
+    """通量链是否降到 FP32（状态和 RK 组合不动）。"""
+    global _FLUX_FP32
+    _FLUX_FP32 = bool(flag)
+
+
+def flux_fp32():
+    """当前通量链是否走 FP32。"""
+    return _FLUX_FP32

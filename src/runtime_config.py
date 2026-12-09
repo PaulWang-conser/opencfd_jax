@@ -23,6 +23,9 @@ from typing import Any, Mapping
 SCHEMES = ("UP7", "NND2", "WENO5", "WENO7",
            "OMP6-1", "OMP6-2", "OMP6-3", "OMP6_HR", "OMP6_LD", "OMP6_CD8")
 VIS_ORDERS = ("CD6", "CD8")
+# 混合精度方案（V1.0 计划 Step 8 精度专项）：fp64 = 通量链也用当前精度（缺省）；
+# flux-fp32 = 状态、RK 阶段组合、增量、时间和统计保持当前精度，只有通量链降到 FP32。
+PRECISION_PLANS = ("fp64", "flux-fp32")
 # 出口状态鬼层：keep=保持原值（原码口径，缺省）；copy=零梯度延拓
 OUTLET_GHOSTS = ("keep", "copy")
 from .cases import CGNS_CASES, PUBLIC_CASE_NAMES
@@ -63,6 +66,8 @@ _SCHEMA = {
         "vis_order": ("str", "vis_order"),
         "viscous": ("bool", "viscous"),
         "flux_scale": ("triple", "flux_scale"),
+        # 混合精度（V1.0 计划 Step 8 精度专项）：缺省 fp64；flux-fp32 只把通量链降到 FP32
+        "precision_plan": ("str", "precision_plan"),
         # 持久化编译缓存（V1.0 计划 Step 8 二阶段 D）：开了以后同一台机器、同一套配置第二次
         # 起省掉编译；地址缺省是 <output.dir>/jax-cache
         "compile_cache": ("bool", "compile_cache"),
@@ -437,6 +442,11 @@ def _semantic_checks(values: dict[str, Any], sources: dict[str, str],
         raise ConfigError(blame(
             sources, "vis_order",
             f"numerics.vis_order does not support {values['vis_order']!r}; options: {VIS_ORDERS}"))
+    if "precision_plan" in values and values["precision_plan"] not in PRECISION_PLANS:
+        raise ConfigError(blame(
+            sources, "precision_plan",
+            f"numerics.precision_plan does not support {values['precision_plan']!r}; "
+            f"options: {PRECISION_PLANS}"))
 
     fmt = values.get("mesh_format")
     if fmt is not None and fmt not in MESH_FORMATS:

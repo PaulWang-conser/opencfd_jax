@@ -1885,6 +1885,9 @@ def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
             for number, terms in enumerate(kernels.sources):   # 别用 index：那是 RK 的阶段号
                 for term in terms:
                     du[number] = du[number] + term(state[number])
+            if config.flux_fp32():
+                # 源项在 FP64 里加完，RHS 仍明确舍到 FP32（混合精度：只让通量链走低精度）
+                du = [item.astype(jnp.float32) for item in du]
         if lean:
             del ready, state          # 这一阶段的准备态：读者都在本阶段，下一阶段开始以前放手
         else:
