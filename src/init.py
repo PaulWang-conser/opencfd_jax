@@ -9,6 +9,7 @@
 
 import importlib.util
 import os
+import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping
@@ -43,41 +44,71 @@ def configure_precision(args) -> None:
         config.enable_x64()
 
 
+def _cache_is_live() -> bool:
+    """JAX 是不是已经建过它的编译缓存对象（第一次编译时建，之后改配置字段不生效）。"""
+    try:
+        from jax._src import compilation_cache
+        return bool(compilation_cache._cache_initialized)
+    except (ImportError, AttributeError):        # 内部名字变了：按“没建过”处理
+        return False
+
+
+def _note_cache_stays(current, asked) -> None:
+    """缓存是进程级设置：先定下来的那个说了算，后来的配置只打一行诊断。"""
+    print(f"note: the compile cache stays at {current or 'off'}: it is a process-level "
+          f"setting and JAX keeps the cache it set up first ({asked} was asked for)")
+
+
 def configure_compile_cache(args) -> None:
     """在创建任何 JAX 数组之前设置持久化编译缓存（V1.0 计划 Step 8 二阶段 D）。
 
-    ``numerics.compile_cache`` 为真时打开，地址 ``numerics.compile_cache_dir`` 缺省是
-    ``<output.dir>/jax-cache``。缺省是关的：开了以后每次运行的输出目录里多一个 ``jax-cache/``。
-    环境变量 ``JAX_ENABLE_COMPILATION_CACHE`` 或 ``JAX_COMPILATION_CACHE_DIR`` 已经设过就不动
-    ——量具和离线脚本用环境变量配，命令行入口和库听 ``input.json``。目录建不出来或写不进去就
-    关掉并打一行提示：缓存只省编译时间，不该让运行起不来。
+    这是**进程级**设置：JAX 在第一次编译时建缓存对象，之后再改 ``jax.config`` 的字段不生效
+    （sol 第 34 轮在 CPU 上实测：先关着编译一次再开到别的目录，条目还是写不进去）。所以这里
+    只在还没建过时按 JSON 设一次，之后再来的配置不切换，只打一行诊断。
+
+    没给 ``numerics.compile_cache`` 这个键就什么都不做；明确写 ``false`` 也不去关已经开着的
+    缓存——库调用不能把调用者自己的设置改掉。环境变量 ``JAX_ENABLE_COMPILATION_CACHE`` 或
+    ``JAX_COMPILATION_CACHE_DIR`` 已经设过就听环境变量的（量具和离线脚本在进程启动前定好）。
+    目录建不出来或写不进去就打一行提示、不开缓存：缓存只省编译时间，不该让运行起不来。
     """
     if (os.environ.get("JAX_ENABLE_COMPILATION_CACHE")
             or os.environ.get("JAX_COMPILATION_CACHE_DIR")):
         return
-    enabled = bool(getattr(args, "compile_cache", False))
+    flag = getattr(args, "compile_cache", None)
+    if flag is None:
+        return                                   # 没给这个键：什么都不做
+    current = jax.config.jax_compilation_cache_dir
+    if flag is not True:
+        if current is not None:
+            _note_cache_stays(current, "off")
+        return
     directory = getattr(args, "compile_cache_dir", None)
-    if enabled and not directory:
+    if not directory:
         out_dir = getattr(args, "out_dir", None)
         directory = str(Path(out_dir) / "jax-cache") if out_dir else None
-    if not enabled or not directory:
-        jax.config.update("jax_enable_compilation_cache", False)
+    if not directory:
         return
-    path = Path(directory)
-    if (jax.config.jax_enable_compilation_cache
-            and jax.config.jax_compilation_cache_dir == str(path)):
-        return                                   # 已经配好了（库在一段里会多次调用）
+    wanted = str(directory)
+    if jax.config.jax_enable_compilation_cache and current == wanted:
+        return                                   # 已经是它了（库在一段里会多次调用）
+    if jax.config.jax_enable_compilation_cache is False:
+        # 调用者用 JAX 的接口显式关过（缺省是开的）：保留他的关闭，只打诊断
+        print(f"note: the compile cache stays off: it was turned off explicitly in this "
+              f"process ({wanted} was asked for)")
+        return
+    if current is not None or _cache_is_live():
+        _note_cache_stays(current, wanted)
+        return
+    path = Path(wanted)
     try:
         path.mkdir(parents=True, exist_ok=True)
-        probe = path / f".opencfd_jax_probe_{os.getpid()}"
-        probe.write_text("", encoding="utf-8")
-        probe.unlink()
-    except OSError as exc:
+        with tempfile.NamedTemporaryFile(dir=path, prefix=".opencfd_jax_probe_", delete=True):
+            pass                                # 独占创建：能写才往下走
+    except (OSError, ValueError) as exc:
         print(f"note: the compile cache is off: cannot write to {path} ({exc})")
-        jax.config.update("jax_enable_compilation_cache", False)
         return
     jax.config.update("jax_enable_compilation_cache", True)
-    jax.config.update("jax_compilation_cache_dir", str(path))
+    jax.config.update("jax_compilation_cache_dir", wanted)
     print(f"compile-cache: {path}")
 
 

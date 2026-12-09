@@ -288,8 +288,14 @@ def _resolve_path(value: str, directory: Path, dotted: str, *, check: bool = Tru
     return str(resolved)
 
 
-def _resolve_out_dir(value: str, directory: Path) -> str:
-    """输出目录允许尚不存在，启动时再创建。"""
+def _resolve_out_dir(value: str, directory: Path, dotted: str = "") -> str:
+    """输出目录允许尚不存在，启动时再创建。
+
+    含 NUL 的路径在这里就报配置错误：``Path.mkdir()`` 遇到它抛的是不带键名的 ``ValueError``，
+    留到启动时才炸说不出是哪个参数（sol 第 34 轮）。
+    """
+    if "\x00" in value:
+        raise ConfigError(f"{dotted or 'the path'} contains a NUL character: {value!r}")
     path = Path(value)
     resolved = path if path.is_absolute() else (directory / path)
     return str(Path(os.path.normpath(str(resolved))))
@@ -306,7 +312,7 @@ def _validate_value(kind: str, value: Any, dotted: str, directory: Path) -> Any:
         return (None if value == "" else
                 _resolve_path(_check_string(value, dotted), directory, dotted, check=False))
     if kind == "outpath":
-        return _resolve_out_dir(_check_string(value, dotted), directory)
+        return _resolve_out_dir(_check_string(value, dotted), directory, dotted)
     if kind == "number":
         return _check_number(value, dotted)
     if kind == "int":

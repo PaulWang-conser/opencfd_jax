@@ -37,8 +37,8 @@ def _precision_for(args):
         if config.precision_name() != before:
             (config.enable_x64 if before == "float64" else config.disable_x64)()
 
-    init.configure_runtime(args)
     try:
+        init.configure_runtime(args)      # 在恢复保护范围以内：初始化抛错也要把精度还回去
         yield
     finally:
         restore()
