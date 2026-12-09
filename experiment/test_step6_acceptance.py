@@ -259,6 +259,39 @@ def test_t_junction_is_independent_of_traversal_order(chain):
                         "t3 共线处")
 
 
+# ---- 正式推进的精简路径（V1.0 计划 Step 8 二阶段 F） ----
+
+@pytest.mark.parametrize("vis_order", (None, "CD8"))
+def test_the_lean_path_keeps_only_the_final_field(chain, vis_order):
+    """``solve_step(lean=True)`` 是正式多块推进用的路径：末态与完整的整步逐位相同，
+    只交回 ``final``、``inlet`` 和 ``cold``，别的字段是空的；审计和它不能同时给。"""
+    built, note = support.blocks("x2"), support.sidecar("x2")
+    kernels = multiblock.compile_blocks(
+        built, support.FLUX_SCALE,
+        vis_order=None if vis_order is None else multiblock.CD_ORDER[vis_order])
+    initial = support.split_field(built, note, chain.start[chain.state.desc.grid.inner()])
+    full, lean = initial, initial
+    for _ in range(STEPS):
+        one = multiblock.solve_step(kernels, full, DT)
+        other = multiblock.solve_step(kernels, lean, DT, lean=True)
+        for name in one.final:
+            _same(other.final[name], one.final[name], f"lean {vis_order} {name}")
+        full, lean = one.final, other.final
+    assert other.du == () and other.prepared == () and other.audits == ()
+    assert other.viscous == () and other.flux == ()
+    assert other.q1 == {} and other.q2 == {}
+    assert other.inlet is None and other.cold is None
+    with pytest.raises(multiblock.SetupError):
+        multiblock.solve_step(kernels, initial, DT, lean=True, audit=True)
+
+
+def test_lean_with_audit_is_rejected_before_anything_runs():
+    """``lean`` 和 ``audit`` 不能同时给：守卫在函数一开头就报 ``SetupError``，早于数字滤波
+    入口状态的推进和任何块调度（sol 第 33 轮），所以连求解函数都不必给。"""
+    with pytest.raises(multiblock.SetupError):
+        multiblock.solve_step(None, {}, 0.0, lean=True, audit=True)
+
+
 # ---- 判别力 ----
 
 def test_using_the_prepared_state_in_the_combination_is_caught(chain, runs):

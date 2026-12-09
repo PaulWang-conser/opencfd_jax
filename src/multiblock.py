@@ -1561,6 +1561,10 @@ class BlockKernels:
     ``grid``、``axes``、``dx``、``metrics``、``dif_bound``、``dif_axis_map`` 与第一张表相同，
     ``order`` 同 ``flux``，``dtype`` 是 ``block.viscous_dtype``（None 时与 ``Ev`` 相同）。
 
+    ``divergence_sum`` 是正式多块推进用的那一半（Step 8 二阶段 F）：对交换过的 ``Ev`` 求导
+    并直接加到无粘右端项上，交回合计的右端项（:func:`divergence_sum_kernel`）。参数与
+    ``divergence`` 相同，另加无粘右端项；黏性分项不落地、不交回。
+
     ``swap`` 搬的是含鬼胞数组的下标，最前面一根轴整段一起搬：守恒量是 5 个分量，
     ``Ev`` 是 12 个平面，都用它。
 
@@ -1587,6 +1591,9 @@ class BlockKernels:
                      if vis_order is not None else [])
         self.divergence = ([divergence_kernel(block, vis_order, built) for block in built.blocks]
                            if vis_order is not None else [])
+        # 正式推进（solve_step 的 lean=True）：散度并上无粘右端项，黏性分项不落地（Step 8 二阶段 F）
+        self.divergence_sum = ([divergence_sum_kernel(block, vis_order, built)
+                                for block in built.blocks] if vis_order is not None else [])
         self.sources = tuple(block.sources for block in built.blocks)
         self.has_source = any(self.sources)
         # 数字滤波入口（V1.0 计划 Step 7）：块集里那一个 execution.digital 不是 None 的块的
@@ -1680,6 +1687,28 @@ def divergence_kernel(block, order, built=None):
         dif_axis_map=block.dif_axis_map, dtype=block.viscous_dtype))
 
 
+def divergence_sum_kernel(block, order, built=None):
+    """一块“对 Ev 求导并加到无粘右端项上”的 jit 函数，实参见 :class:`BlockKernels` 的说明。
+
+    正式的多块推进用（Step 8 二阶段 F）：多一个实参 ``du``（无粘右端项），返回
+    ``du + 黏性分项``，黏性分项不落地，也不在 jit 外面逐 op 分发一次加法。加法的 dtype
+    和舍入与在 jit 外面做 ``a + b`` 相同（同一个逐元素加）。要审计或要分项的调用
+    （:func:`solve_step` 的 ``lean=False``）照旧用 :func:`divergence_kernel`。
+    """
+    execution = block.execution
+    if built is not None and block.metrics is not None:
+        m = _device_metrics(built, block)
+        inner = jax.jit(lambda ev, du, m: du + viscous_divergence(
+            ev, block.grid, axes=block.axes, dx=block.dxs, order=order,
+            metrics=m, dif_bound=execution.band,
+            dif_axis_map=block.dif_axis_map, dtype=block.viscous_dtype))
+        return lambda ev, du: inner(ev, du, m)
+    return jax.jit(lambda ev, du: du + viscous_divergence(
+        ev, block.grid, axes=block.axes, dx=block.dxs, order=order,
+        metrics=block.metrics, dif_bound=execution.band,
+        dif_axis_map=block.dif_axis_map, dtype=block.viscous_dtype))
+
+
 def _plain_kernels(built: BlockSet, flux_scale, scheme="WENO7"):
     """与粘性无关的那部分求解函数：各块的物理准备、无粘 RHS、RK 组合和整轮的守恒量交换。"""
     gamma = built.gamma
@@ -1746,7 +1775,7 @@ def compile_blocks(built: BlockSet, flux_scale, vis_order=None,
 
 
 def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
-               audit=False, inlet=None) -> StepTrace:
+               audit=False, inlet=None, lean=False) -> StepTrace:
     """推进一个整步（R30），返回这一步各个阶段的量。
 
     每个阶段按固定顺序：各块从自己的原始阶段态出发完成物理准备；全块都准备好后，
@@ -1769,7 +1798,19 @@ def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
     得到中点（tₙ+dt/2）和终点（tₙ+dt）；三个阶段求右端项以前的入口历史依次是起点（tₙ）、
     终点（q1 在 tₙ+dt）、中点（q2 在 tₙ+dt/2），整步末尾那次用终点；只交给带数字滤波的
     那一块，别的块照旧。随机流只向前走。
+
+    ``lean`` 打开时是正式的多块推进路径（``runner._start_multi`` 交出来的 ``step_once``，
+    V1.0 计划 Step 8 二阶段 F）：只交回 ``final``、``inlet`` 和 ``cold``，各阶段的数组在
+    最后一个读者读完以后立刻放手，``StepTrace`` 的其余字段是空的；黏性打开时散度的 jit
+    直接输出“无粘 + 黏性”的合计（``kernels.divergence_sum``），黏性分项不落地。数值与
+    ``lean=False`` 逐位相同，接口交换和切口同步的读序不变。``audit=True`` 的调用照旧
+    什么都留，两者不能同时给。
     """
+    if lean and audit:
+        # 守卫放在最前面：早于数字滤波入口状态的推进和任何块调度（sol 第 33 轮）
+        raise SetupError("solve_step: lean=True and audit=True cannot be combined: the lean "
+                         "path keeps only the final field, the audit needs the prepared states")
+
     names = kernels.names
     tables = kernels.tables if order is None else [
         kernels.tables[index] for index in order]
@@ -1830,27 +1871,48 @@ def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
         if kernels.vis_order is not None:
             own = [flux(q) for flux, q in zip(kernels.flux, state)]
             moved = swap_all(own)
-            part = [divergence(ev) for divergence, ev in zip(kernels.divergence, moved)]
-            du = [a + b for a, b in zip(du, part)]
-            viscous.append(dict(zip(names, part)))
-            if audit:
-                fluxes.append(dict(zip(names, moved)))
+            if lean:
+                # 散度的 jit 直接输出合计的右端项，黏性分项不落地（Step 8 二阶段 F 的第二刀）
+                du = [total(ev, q) for total, ev, q in zip(kernels.divergence_sum, moved, du)]
+                del own, moved
+            else:
+                part = [divergence(ev) for divergence, ev in zip(kernels.divergence, moved)]
+                du = [a + b for a, b in zip(du, part)]
+                viscous.append(dict(zip(names, part)))
+                if audit:
+                    fluxes.append(dict(zip(names, moved)))
         if kernels.has_source:                     # 单块的体积力、库的 source=：依次加在无粘和黏性之后
             for number, terms in enumerate(kernels.sources):   # 别用 index：那是 RK 的阶段号
                 for term in terms:
                     du[number] = du[number] + term(state[number])
-        force.append(dict(zip(names, du)))
-        prepared.append(dict(zip(names, state)))
-        audits.append(get_audit(ready, state))
+        if lean:
+            del ready, state          # 这一阶段的准备态：读者都在本阶段，下一阶段开始以前放手
+        else:
+            force.append(dict(zip(names, du)))
+            prepared.append(dict(zip(names, state)))
+            audits.append(get_audit(ready, state))
         if index == 0:
             first = [kernels.q1(raw[n], dt, du[n]) for n in range(count)]
             stage = first
+            if lean:
+                del du                # 第一阶段的右端项：q1 读完就没有读者了
         elif index == 1:
             second = [kernels.q2(raw[n], dt, first[n], du[n]) for n in range(count)]
             stage = second
-    third = [kernels.q3(raw[n], dt, second[n], force[2][name])
-             for n, name in enumerate(names)]
+            if lean:
+                del du, first         # q2 读完：第一阶段的右端项和阶段态都没有读者了
+    if lean:
+        last, stage = du, None       # 放掉第二阶段态在 stage 上的最后一份引用
+    else:
+        last = [force[2][name] for name in names]
+    third = [kernels.q3(raw[n], dt, second[n], last[n]) for n in range(count)]
+    if lean:
+        del du, last, second, raw    # q3 读完：整步起点、两个阶段态和第三阶段的右端项都放手
     ready, state = get_ready(third, inlet_end.history) if inlet is not None else get_ready(third)
+    if lean:
+        del third, ready
+        return StepTrace(final=dict(zip(names, state)), du=(), prepared=(), q1={}, q2={},
+                         audits=(), inlet=inlet_end, cold=cold)
     prepared.append(dict(zip(names, state)))
     audits.append(get_audit(ready, state))
     return StepTrace(final=dict(zip(names, state)), du=tuple(force),

@@ -461,7 +461,7 @@ def _start_multi(args, setup, boundary, source=None) -> StartedRun:
                 return {block.name: field}, new_inlet, cold
     else:
         cons0 = {block.name: block.cons0 for block in built.blocks}
-        step_once = lambda q, dt: multiblock.solve_step(kernels, q, dt).final  # noqa: E731
+        step_once = lambda q, dt: multiblock.solve_step(kernels, q, dt, lean=True).final  # noqa: E731
     return StartedRun(
         args=args, blocks=built.blocks, params=params,
         cons=cons0, t=0.0, step=0, total_steps=0,
