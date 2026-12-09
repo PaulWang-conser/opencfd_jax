@@ -759,17 +759,21 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 
 每次启动都要重新追踪、编译一遍求解函数（单块 14～17 秒，多块 18～25 秒，和网格大小基本无关）。
 `numerics.compile_cache` 写 `true` 就把编好的可执行体存进 `numerics.compile_cache_dir`
-（缺省 `<output.dir>/jax-cache`），同一台机器、同一套配置第二次起直接读回来：单块 13 秒降到
-0.7 秒，多块降一半左右（实测见 `12-1 V1.0版本计划.md` 的 Step 8 二阶段 D）。数值不变——缓存键是
-降低后的程序加编译选项和设备环境，度量、入口剖面这些运行时传的参数不在键里。
+（缺省 `<output.dir>/jax-cache`），同一台机器、同一套配置第二次起直接读回来：单块的编译时间从 13 秒
+降到 0.7 秒，完整的启动 ystr 2.9～3.0 秒、x2 7.4～7.5 秒、t3 11.5～11.9 秒（实测见
+`12-1 V1.0版本计划.md` 的 Step 8 二阶段 D）。数值不变——缓存键是降低后的程序加编译选项和设备环境，
+度量、入口剖面这些运行时传的参数不在键里。
 
 ```json
 "numerics": {"compile_cache": true, "compile_cache_dir": "/data/run1/jax-cache"}
 ```
 
-缺省是关的（开了以后每次运行的输出目录里多一个 `jax-cache/`）。环境变量
-`JAX_ENABLE_COMPILATION_CACHE` 或 `JAX_COMPILATION_CACHE_DIR` 已经设过就听环境变量的；目录建不出来
-或写不进去会自动关掉并打一行 `note: the compile cache is off`，运行照常。缓存目录随时可以整个删掉。
+**这是进程级设置**：JAX 在第一次编译时建缓存对象，之后再改配置字段不生效。所以程序只在第一次编译
+以前按 `input.json` 设一次；同一个进程里后面再来的配置不切换，只打一行
+`note: the compile cache stays at …`。没给这个键就什么都不做；明确写 `false` 也不会去关已经开着的
+缓存——库里先后算几个算例时不会改掉调用者的设置。环境变量 `JAX_ENABLE_COMPILATION_CACHE` 或
+`JAX_COMPILATION_CACHE_DIR` 是进程启动值，设过就听它们的（量具和离线脚本用这一条）。目录建不出来
+或写不进去就不开，并打一行 `note: the compile cache is off`，运行照常。缓存目录随时可以整个删掉。
 
 什么时候用不上：换了显卡型号、驱动或 JAX/XLA 版本、换精度、换格式、换边界函数或特殊边界脚本、
 换网格形状，缓存键就变了，要重新编译（不会算错，只是没省下）；编译时间不到 1 秒的小模块不进缓存
