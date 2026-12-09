@@ -175,7 +175,7 @@ JSON 分十组，另有顶层的两个单值字段：
 | `mesh` | `format`（`builtin`/`cgns`）、`file` |
 | `boundary` | `aoa`、`aoss`（自由来流的攻角、侧滑角，单位是度，缺省 0）；`wall_temperature`（壁面的无量纲温度，`external_flow` 必须给）；`inflow_profile`（入口剖面文件，网格有 `BCInflow` 面时必须给，见 1.3）；`inflow`（入口的模式：`profile` 是定常剖面，缺省；`digital_filter` 是数字滤波的湍流入口，见 1.3）；`outlet_ghost`（出口状态鬼层，`keep` 是缺省，`copy` 是零梯度）。这几项只有 JSON 能给，命令行没有对应的选项（入口剖面另可以用 `--inflow-profile`） |
 | `physics` | `Re`、`Ama`、`ref_t`、`pr`、`tw`（内置网格的 plate 用的壁温，缺省与来流同温） |
-| `numerics` | `scheme`、`vis_order`、`viscous`、`flux_scale`（CGNS 网格的三轴参考尺度，每张都要给，见 1.4） |
+| `numerics` | `scheme`、`vis_order`、`viscous`、`flux_scale`（CGNS 网格的三轴参考尺度，每张都要给，见 1.4）；`compile_cache`（持久化编译缓存，缺省 `false`）、`compile_cache_dir`（缓存目录，缺省 `<output.dir>/jax-cache`，见 1.6） |
 | `time` | `dt`（必填）、`end_time`、`restart`、`resetmean` |
 | `output` | `dir`、`kstep_show`、`kstep_save`、`rolling_plt` |
 | `collection` | `N_coll`、`time_coll`、`stridecoll`、`slices` |
@@ -233,9 +233,10 @@ GPU 和 CPU 的结果不逐位相同，差在舍入量级（一步下来密度�
 `experiment/step6_support.py` 的 `exact`。只检验 FP64：状态是 FP32 的调用方式，在 GPU 上不和
 存下的值比。
 
-GPU 上第一次编译比 CPU 慢得多（plate 的 CGNS 网格约 15 秒，CPU 约 3 秒），编译完以后
-每步约 0.05 秒（CPU 约 0.29 秒）。全量测试在 GPU 上单独跑约 23 分钟。不要和 CPU 上的
-全量同时跑：这一遍自己就占约 10 GB 内存，同时跑会把机器的内存挤爆。
+GPU 上第一次编译比 CPU 慢得多（plate 的 CGNS 网格 15～17 秒，和网格大小基本无关，CPU 约
+3 秒），编译完以后每步约 0.04 秒（FP64；CPU 约 0.29 秒）。全量测试在 GPU 上单独跑约 100
+分钟（2026-12-09 实测）。不要和 CPU 上的全量同时跑：这一遍自己就占约 10 GB 内存，同时跑
+会把机器的内存挤爆。
 
 ### 1.3 用自己的 CGNS 网格：边条和来流怎么设
 
@@ -675,8 +676,9 @@ print(np.abs(forced[1] - plain[1]).max())           # 1.0e-04，就是 G·dt
 - 多块的 CGNS 网格不收源项，给了报 `source= is only supported on a mesh with one block`（`run`
   在调用时就报，`steps` 在第一次取步时报）；从多 zone 文件里只选一个 zone 时能传。
 - 每重新调用一次 `run` 或 `steps`，程序重新准备、重新追踪一次，编译能不能复用没有保证。实测
-  （GPU、FP64、WENO7、CD8，192×180×144 约 500 万个点）新调用的第一步 18 到 20 秒，之后每步
-  0.86 秒。逐站换剖面就是每站重新调用一次；取步开始后改脚本里的变量不生效。
+  （GPU、FP64、WENO7、CD8，192×200×144 约 553 万个点，2026-12-09）新调用的第一步约 19 秒
+  （装配加编译 17.4 秒），之后每步约 0.65 秒。逐站换剖面就是每站重新调用一次；取步开始后改
+  脚本里的变量不生效。
 - 源项不进检查点。复现同一站，重新提供等价的 `source` 和相同的剖面；开新站，传新的，并自己
   保存每站用过的剖面和对应的检查点。到达 `end_time` 的那一步一定存盘，每一站的末尾就是现成的切站点。
 
@@ -752,6 +754,27 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 
 现在的范围：单块和多块 CGNS 网格都能算，边界函数单块和多块都收，源项函数只收只有一块的网格；随时间变的
 边界函数以后。
+
+### 1.6 编译缓存：同一套配置第二次起省掉编译
+
+每次启动都要重新追踪、编译一遍求解函数（单块 14～17 秒，多块 18～25 秒，和网格大小基本无关）。
+`numerics.compile_cache` 写 `true` 就把编好的可执行体存进 `numerics.compile_cache_dir`
+（缺省 `<output.dir>/jax-cache`），同一台机器、同一套配置第二次起直接读回来：单块 13 秒降到
+0.7 秒，多块降一半左右（实测见 `12-1 V1.0版本计划.md` 的 Step 8 二阶段 D）。数值不变——缓存键是
+降低后的程序加编译选项和设备环境，度量、入口剖面这些运行时传的参数不在键里。
+
+```json
+"numerics": {"compile_cache": true, "compile_cache_dir": "/data/run1/jax-cache"}
+```
+
+缺省是关的（开了以后每次运行的输出目录里多一个 `jax-cache/`）。环境变量
+`JAX_ENABLE_COMPILATION_CACHE` 或 `JAX_COMPILATION_CACHE_DIR` 已经设过就听环境变量的；目录建不出来
+或写不进去会自动关掉并打一行 `note: the compile cache is off`，运行照常。缓存目录随时可以整个删掉。
+
+什么时候用不上：换了显卡型号、驱动或 JAX/XLA 版本、换精度、换格式、换边界函数或特殊边界脚本、
+换网格形状，缓存键就变了，要重新编译（不会算错，只是没省下）；编译时间不到 1 秒的小模块不进缓存
+（多块里那些分段 jit 有不少属于这种，所以多块只省一半）；CPU 上编译本来就快，缺省门槛下基本什么都
+写不进缓存（实测把门槛放开到 0 以后 CPU 也能写、能命中）。
 
 
 ***

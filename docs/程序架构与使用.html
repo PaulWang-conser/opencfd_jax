@@ -327,7 +327,7 @@ profile[4, :] = 1e-2                                   # 全场常数能量源 1
 heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 ρE 比 iblk0 那一块多 1e-6，就是 1e-2·dt</code></pre>
 <p>逐站推进的写法：每一站用带 <code>time.restart</code> 的配置重新 <code>oj.load</code>，传这一站的剖面调用 <code>oj.steps</code>，累计的 <code>end_time</code> 要晚于检查点的时间。三件事要记着：</p>
 <ul>
-  <li>每重新调用一次 <code>oj.run</code> 或 <code>oj.steps</code>，程序重新准备、重新追踪一次，编译能不能复用没有保证。实测（GPU、FP64、WENO7、CD8，192×180×144 约 500 万个点）新调用的第一步 18 到 20 秒，之后每步 0.86 秒。取步开始后改脚本里的剖面变量不生效，要换就重新调用。</li>
+  <li>每重新调用一次 <code>oj.run</code> 或 <code>oj.steps</code>，程序重新准备、重新追踪一次，编译能不能复用没有保证。实测（GPU、FP64、WENO7、CD8，192×200×144 约 553 万个点，2026-12-09）新调用的第一步约 19 秒（装配加编译 17.4 秒），之后每步约 0.65 秒。取步开始后改脚本里的剖面变量不生效，要换就重新调用。</li>
   <li>源项不进检查点。复现同一站，重新提供等价的 <code>source</code> 和相同的剖面；开新站，传新的，并自己保存每站用过的剖面和对应的检查点。</li>
   <li>到达 <code>end_time</code> 的那一步一定存盘，每一站的末尾就是现成的切站点。</li>
 </ul>
@@ -346,7 +346,7 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 <tr><td><code>mesh</code></td><td><code>format</code>（builtin 或 cgns，只给 file 时自动推断）、<code>file</code></td></tr>
 <tr><td><code>boundary</code></td><td><code>aoa</code>、<code>aoss</code>、<code>wall_temperature</code>、<code>outlet_ghost</code>、<code>inflow</code>。<code>inflow_profile</code>：网格有入口面时必给</td></tr>
 <tr><td><code>physics</code></td><td><code>Re</code>、<code>Ama</code>、<code>ref_t</code>、<code>pr</code>、<code>tw</code></td></tr>
-<tr><td><code>numerics</code></td><td><code>scheme</code>、<code>vis_order</code>、<code>viscous</code>、<code>flux_scale</code>（CGNS 网格必给，内置网格不能给）</td></tr>
+<tr><td><code>numerics</code></td><td><code>scheme</code>、<code>vis_order</code>、<code>viscous</code>、<code>flux_scale</code>（CGNS 网格必给，内置网格不能给）；<code>compile_cache</code>（持久化编译缓存，缺省 <code>false</code>）、<code>compile_cache_dir</code>（缓存目录，缺省 <code>&lt;output.dir&gt;/jax-cache</code>）</td></tr>
 <tr><td><code>time</code></td><td><code>dt</code>（必给）、<code>end_time</code>、<code>restart</code>、<code>resetmean</code></td></tr>
 <tr><td><code>output</code></td><td><code>dir</code>、<code>kstep_show</code>、<code>kstep_save</code>、<code>rolling_plt</code></td></tr>
 <tr><td><code>collection</code></td><td><code>N_coll</code>、<code>time_coll</code>、<code>stridecoll</code>、<code>slices</code></td></tr>
@@ -354,6 +354,7 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 <tr><td><code>digitalfilter</code></td><td><code>target</code>、<code>seed</code>（<code>inflow</code> 写 <code>digital_filter</code> 时必给）；<code>temperature</code>、<code>u0</code>、<code>period</code>、<code>initial</code>（可选，缺省 0、1、不给和 0）；<code>inflow</code> 写 <code>profile</code>（或者不写）时这一组不生效，留着不报错（见第 13 节）</td></tr>
 </table>
 <p>顶层另有两个单值字段：<code>precision</code>（<code>fp64</code> 缺省，或 <code>fp32</code>）和 <code>specificboundary</code>（特殊边界脚本名，第 6 节）。</p>
+<p><b>编译缓存。</b>每次启动都要重新追踪、编译一遍求解函数（单块 14～17 秒，多块 18～25 秒，和网格大小基本无关）。<code>numerics.compile_cache</code> 写 <code>true</code> 就把编好的可执行体存进 <code>numerics.compile_cache_dir</code>（缺省 <code>&lt;output.dir&gt;/jax-cache</code>），同一台机器、同一套配置第二次起直接读回来：单块 13 秒降到 0.7 秒，多块降一半左右。数值不变——缓存键是降低后的程序加编译选项和设备环境，度量、入口剖面这些运行时传的参数不在键里。缺省是关的（开了以后每次运行的输出目录里多一个 <code>jax-cache/</code>）。环境变量 <code>JAX_ENABLE_COMPILATION_CACHE</code> 或 <code>JAX_COMPILATION_CACHE_DIR</code> 已经设过就听环境变量的；目录建不出来或写不进去会自动关掉并打一行提示，运行照常。换了显卡型号、驱动、JAX/XLA 版本、精度、格式、边界函数或网格形状，缓存键就变了（不会算错，只是没省下）；编译时间不到 1 秒的小模块不进缓存，多块里那些分段 jit 有不少属于这种。</p>
 
 <h3>写字典和写 JSON 的两处不同</h3>
 <ul>
@@ -709,7 +710,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <p>优先级是：程序默认值 → JSON → 命令行。"是不是命令行显式给的"只看参数有没有出现在命令行上，不比较数值。要关掉 JSON 里的布尔项，用 <code>--no-viscous</code>。</p>
 
 <h3>在 WSL 的 GPU 上跑</h3>
-<p>命令一样，只把 Python 换成 <code>/root/venv-jax/bin/python</code>。GPU 上第一次编译慢（plate 的 CGNS 网格约 15 秒），之后每步约 0.05 秒。GPU 和 CPU 的结果不逐位相同，差在舍入量级。脚本里用库时也是换这一个解释器。</p>
+<p>命令一样，只把 Python 换成 <code>/root/venv-jax/bin/python</code>。GPU 上第一次编译慢（plate 的 CGNS 网格 15～17 秒，和网格大小基本无关），之后每步约 0.04 秒（FP64）。GPU 和 CPU 的结果不逐位相同，差在舍入量级。脚本里用库时也是换这一个解释器。</p>
 <pre><code>cd /mnt/d/Desktop/ocfd2jax
 /root/venv-jax/bin/python -m opencfd_jax.src.main --config opencfd_jax/src/input.json</code></pre>
 
@@ -859,7 +860,7 @@ Ma = Ma∞·|V|/√T；一律 float32。zone 的时间是这一步的无量纲�
 <h3>测试怎么跑</h3>
 <p>改了一小步，只做几分钟的针对性检查：编译、对着 diff 读、相关的一两条测试、那一个测试文件，过了就提交（jisen 2026-12-03 定）。要跑一个组时：</p>
 <pre><code>~/venv-jax/bin/python experiment/run_related.py library     # 组名见脚本的说明，all 是全量</code></pre>
-<p>重采、量性能、整组或全量是大验证，攒到一批改动做完、送审以前跑一次，不在每小步后面各跑一遍。动了共用代码的批次才跑全量；只改例子和测试、或者不改数值结果的整理，跑受影响的那几组就够。全量在工作区根目录下，约一小时：</p>
+<p>重采、量性能、整组或全量是大验证，攒到一批改动做完、送审以前跑一次，不在每小步后面各跑一遍。动了共用代码的批次才跑全量；只改例子和测试、或者不改数值结果的整理，跑受影响的那几组就够。全量在工作区根目录下，约 100 分钟（2026-12-09 实测）：</p>
 <pre><code>XLA_PYTHON_CLIENT_PREALLOCATE=false /root/venv-jax/bin/python -m pytest opencfd_jax -q -p no:cacheprovider</code></pre>
 <p>CPU 那一遍（仓库目录 <code>opencfd_jax/</code> 下 <code>python -m pytest . -q</code>，约 20 分钟）平时不跑，要用时再跑。测试里有十几处另起进程跑命令行入口。显存紧的机器上，跑以前关掉 JAX 的显存预分配（上面的环境变量），否则父进程把显存占满、子进程起不来。</p>
 
