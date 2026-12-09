@@ -39,6 +39,29 @@ child 一样，没有窗口二）。
 退出，各重复取中位数，相减除以步数差；启动的份额（startup_share）要小于 0.1，不然摘要里
 警告加大 n2。swbli 不支持（它从检查点起步，end_time 设不准）。
 
+**持久化编译缓存**（Step 8 二阶段 D，2026-12-09）：`run`、`analyze`、`diff`、`child` 和
+`compile-trial` 都有 `--compile-cache`（缺省 `off`）和 `--cache-dir`（缺省
+`<仓库上一级>/archive/opencfd_jax_step8_perf_<日期>/jax-cache`）。量具是量基线的工具，缺省不开：
+要吃缓存显式给 `--compile-cache on`（同一个缓存目录里第二次跑的 `start_seconds` 会低很多，量
+基线别开）。三个开关在 import JAX 以前写进环境变量 `JAX_ENABLE_COMPILATION_CACHE`、
+`JAX_COMPILATION_CACHE_DIR`、`JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS=1`，调用者已经设过的
+不覆盖；`--compile-cache off` 显式设 `false`，这样“开”和“关”的对照才干净。每个 JSON 里记开关、
+目录和缓存目录里的文件数与字节。
+
+    XLA_PYTHON_CLIENT_PREALLOCATE=false ~/venv-jax/bin/python experiment/perf.py compile-trial \
+        --case small --steps 20
+
+`compile-trial` 在独立的进程里对每种情形跑三趟——关缓存的参照、缓存目录清空以后的冷跑、同一
+目录再跑一遍的热跑——冷热两趟的末步检查点都要和参照逐位相同（有一条不过就停下）。情形是同网格
+再跑、同形不同度量、改精度、改回调，外加“缓存里留着上一个回调的条目、这次换了回调”。JAX 不给
+命中计数，JSON 里这一项记“未量”，命中与否看冷热的 `start_seconds`（2.5～7 s 是命中，14～17 s
+是未命中）。
+
+正式运行（命令行入口和 `oj`）不吃这个开关，靠环境变量打开：`JAX_ENABLE_COMPILATION_CACHE=true`
+加 `JAX_COMPILATION_CACHE_DIR=<目录>`。开发机上量具的缺省目录就在归档目录下，不用管；离线的
+工作站把 `--cache-dir` 换成本地盘的用户目录，比如 `--cache-dir ~/.cache/opencfd_jax/jax`，缓存
+可以在本机生成再拷过去。缓存目录随时可以整个删掉：删掉以后下一次运行重新编译一遍，数值不变。
+
 `perf_cases.py` 按 (ni, nj, nk) 造均匀盒子的平板类算例，一次写出本程序的 CGNS（bench.cgns、
 inlet.dat、input.json）和原码 OpenCFD-SCU 的三份文件（ocfd/ 下），两边同一份坐标；
 `--check` 用归档算例回读核对写出器（坐标逐点相等、文件逐字节相同）。

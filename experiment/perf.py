@@ -51,6 +51,17 @@
 用 ``os.execve`` 重启自己把 ``XLA_FLAGS`` 设好，量完从导出的 ``buffer-assignment`` 里抠缓冲
 的大小。
 
+``--compile-cache``（缺省 ``off``）和 ``--cache-dir``（缺省 ``<--out>/jax-cache``）：JAX 自带的
+持久化编译缓存（V1.0 计划 Step 8 二阶段 D）。量具是量基线的工具，缺省不开：要吃缓存显式给
+``--compile-cache on``。三个开关在 ``import jax`` 以前写进环境变量
+（``JAX_ENABLE_COMPILATION_CACHE``、``JAX_COMPILATION_CACHE_DIR``、
+``JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS``），调用者已经设过的不覆盖；``off`` 时显式设
+``false``，这样“开”和“关”的对照才干净。每个 JSON 里记开关、目录和缓存目录里的文件数与字节。
+
+子命令 ``compile-trial``：D 的冷热对照。每种情形在独立的进程里跑三趟——关缓存的参照、缓存
+目录清空以后的冷跑、同一目录再跑一遍的热跑——冷热两趟的末步检查点都要和参照逐位相同；最后
+再加一种“缓存里留着上一个回调的条目、这次换了回调”的情形，确认不会错误命中。
+
 ``--out`` 的缺省是仓库上一级的 ``archive/opencfd_jax_step8_perf_<日期>/``：量具写出的东西
 不落在仓库里。
 """
@@ -92,6 +103,53 @@ SWBLI_DT = 5e-5                              # 这个预设的 dt 固定，--dt 
 # 缺省的输出目录：仓库上一级的 archive（量具写出的东西不落在仓库里）
 DEFAULT_OUT = (REPO.parents[0] / "archive"
                / f"opencfd_jax_step8_perf_{datetime.date.today().isoformat()}")
+
+# 持久化编译缓存的缺省目录（V1.0 计划 Step 8 二阶段 D）：和量具的输出放在一起，不落在仓库里
+DEFAULT_CACHE_DIR = DEFAULT_OUT / "jax-cache"
+CACHE_ENV_KEYS = ("JAX_ENABLE_COMPILATION_CACHE", "JAX_COMPILATION_CACHE_DIR",
+                  "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS")
+
+
+def setup_compile_cache(args) -> dict:
+    """把编译缓存的开关写进环境变量，返回记进 JSON 的那一段。
+
+    必须在 ``import jax`` 以前调用；调用者已经设过的不覆盖（``setdefault``）。
+    ``--compile-cache off`` 时显式设 ``JAX_ENABLE_COMPILATION_CACHE=false``，这样“开”和“关”
+    的对照才干净。JAX 不给命中计数，这一项记“未量”，命中与否看冷热的 ``start_seconds``。
+    """
+    enabled = getattr(args, "compile_cache", "off") != "off"
+    directory = Path(getattr(args, "cache_dir", DEFAULT_CACHE_DIR))
+    os.environ.setdefault("JAX_ENABLE_COMPILATION_CACHE", "true" if enabled else "false")
+    if enabled:
+        os.environ.setdefault("JAX_COMPILATION_CACHE_DIR", str(directory))
+        os.environ.setdefault("JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS", "1")
+    return {"enabled": enabled, "dir": str(directory), "hit": "未量",
+            "min_compile_time_secs": os.environ.get(
+                "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS"),
+            "dir_files": None, "dir_bytes": None}
+
+
+def cache_dir_stats(entry: dict) -> dict:
+    """量完以后数一数缓存目录里的文件和字节，记进 ``entry``。"""
+    if not entry["enabled"]:
+        return entry
+    directory = Path(entry["dir"])
+    files = ([path for path in directory.rglob("*") if path.is_file()]
+             if directory.is_dir() else [])
+    entry["dir_files"] = len(files)
+    entry["dir_bytes"] = sum(path.stat().st_size for path in files)
+    return entry
+
+
+def add_cache_arguments(parser):
+    """``run``、``analyze``、``diff``、``child`` 和 ``compile-trial`` 共用的编译缓存参数。"""
+    parser.add_argument("--compile-cache", choices=("on", "off"), default="off",
+                        help="JAX 的持久化编译缓存（缺省 off：量具量基线，缺省行为不变；on 时"
+                             "写进缓存，off 时显式设 JAX_ENABLE_COMPILATION_CACHE=false）")
+    parser.add_argument("--cache-dir", type=Path, default=DEFAULT_CACHE_DIR,
+                        help="编译缓存目录（缺省 <仓库上一级>/archive/"
+                             "opencfd_jax_step8_perf_<日期>/jax-cache；离线的工作站换成本地盘"
+                             "的用户目录，比如 ~/.cache/opencfd_jax/jax）")
 
 
 class GpuSampler:
@@ -362,11 +420,17 @@ def _format_bytes(value):
     return f"{value / 2 ** 20:.1f} MiB ({value} bytes)"
 
 
+def _format_seconds(value):
+    """秒数 → 人读的字符串；这一趟没跑成时给横线。"""
+    return "-" if value is None else f"{value:.2f}s"
+
+
 def run(args) -> int:
     """子命令 ``run``：按委托的走法量一轮，写 JSON、打摘要。"""
     program_start = time.perf_counter()
     # 预占关掉是量显存的前提：调用者没给就补上（显式的环境变量不被覆盖）。要在 import jax 以前
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+    cache = setup_compile_cache(args)
 
     sampler = GpuSampler(loop_ms=args.sample_ms)
     sampling = sampler.start()
@@ -721,6 +785,7 @@ def run(args) -> int:
             "idle_seconds": args.idle_seconds, "rows": sampler.rows,
             "used_mib_min": min(used) if used else None,
             "used_mib_max": max(used) if used else None},
+        "compile_cache": cache_dir_stats(cache),
         "program_seconds": time.perf_counter() - program_start,
     }
     out_label = Path(args.out) / args.label
@@ -948,6 +1013,7 @@ def analyze(args) -> int:
     ``--xla-dump`` 时从导出的 ``buffer-assignment`` 里抠缓冲的大小。"""
     program_start = time.perf_counter()
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+    cache = setup_compile_cache(args)
     # XLA 的环境变量必须在 import JAX 以前设好：没设就把自己重新启动一次
     # （同一个解释器、同一套参数，环境里加上 XLA_FLAGS）
     if args.xla_dump and "--xla_dump_to" not in os.environ.get("XLA_FLAGS", ""):
@@ -1185,6 +1251,7 @@ def analyze(args) -> int:
         "memory_stats": memory, "memory_deltas": deltas,
         "device_memory_profile": {"path": str(pprof_path),
                                    "size": pprof_path.stat().st_size, **snapshot},
+        "compile_cache": cache_dir_stats(cache),
     }
     json_path = out_label / f"{args.label}-analyze-{args.precision}-{stamp}.json"
     json_path.write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
@@ -1235,6 +1302,7 @@ def child(args) -> int:
     一步含存盘，单列。三段、逐步毫秒和显存写进 ``<out>/<label>/n<N>_r<k>.json``。"""
     program_start = time.perf_counter()
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+    cache = setup_compile_cache(args)
     import jax
     from opencfd_jax.src import library, runner
 
@@ -1248,10 +1316,15 @@ def child(args) -> int:
     config.pop("collection", None)
     case = library.load(config)
     device_kind = jax.devices()[0].device_kind
+    # D 的冷热对照用的库边界函数：整块乘一个系数，写权限由 attach_boundaries 管
+    boundary = None
+    if args.boundary_factor is not None:
+        factor = args.boundary_factor
+        boundary = lambda q, info: q * factor      # noqa: E731
 
     with library._precision_for(case.args):
         start_start = time.perf_counter()
-        started = runner.start(case)
+        started = runner.start(case, boundary=boundary)
         jax.block_until_ready(started.cons)
         start_seconds = time.perf_counter() - start_start
 
@@ -1286,6 +1359,7 @@ def child(args) -> int:
                                                 if len(step_ms) > 1 else None)},
         "memory_stats": memory,
         "cons_dtype": dtype,
+        "compile_cache": cache_dir_stats(cache),
         "program_seconds": time.perf_counter() - program_start,
     }
     out_label = Path(args.out) / args.label
@@ -1304,6 +1378,7 @@ def diff(args) -> int:
     ``swbli`` 预设不支持：它从检查点起步，起步的 ``t`` 只有检查点知道，``end_time`` 设不准。"""
     program_start = time.perf_counter()
     os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+    cache = setup_compile_cache(args)
     out_label = Path(args.out) / args.label
     out_label.mkdir(parents=True, exist_ok=True)
 
@@ -1319,8 +1394,11 @@ def diff(args) -> int:
                        "--steps", str(steps), "--dt", str(args.dt),
                        "--ni", str(args.ni), "--nj", str(args.nj), "--nk", str(args.nk),
                        "--out", str(args.out), "--label", args.label,
-                       "--repeat", str(repeat)]
-            env = dict(os.environ)
+                       "--repeat", str(repeat),
+                       "--compile-cache", args.compile_cache,
+                       "--cache-dir", str(args.cache_dir)]
+            env = {key: value for key, value in os.environ.items()
+                   if key not in CACHE_ENV_KEYS}        # 缓存的开关由子进程自己的参数定
             env["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"   # 原样传下去，再保证这一项
             wall_start = time.perf_counter()
             with open(log_path, "w", encoding="utf-8") as log:
@@ -1371,6 +1449,7 @@ def diff(args) -> int:
         "startup_share": startup_share,
         "failures": failures,
         "children": children,
+        "compile_cache": cache_dir_stats(cache),
         "derived": {
             "loop_per_step_ms_median": _median_of("loop_per_step_ms"),
             "start_seconds_median": _median_of("start_seconds"),
@@ -1405,6 +1484,122 @@ def diff(args) -> int:
     if failures:
         print(f"failures: {len(failures)} child process(es) exited non-zero (see the log files)")
     return 0
+
+
+# ---- 子命令 compile-trial：持久化编译缓存的冷热对照（V1.0 计划 Step 8 二阶段 D）----
+
+
+# 每种情形：(名字, 传给 child 的额外参数, 冷跑以前要不要清空缓存目录,
+#            要不要先在“上一个情形留下的缓存”里跑一趟——验不会错误命中)
+TRIAL_SCENARIOS = (
+    ("同网格再跑", {}, True, False),
+    ("同形不同度量", {"case": "Grid/testcgnstest_ystr.cgns"}, True, True),
+    ("改精度", {"precision": "fp32"}, True, True),
+    ("改回调", {"boundary_factor": 1.0}, True, True),
+    # 缓存里留着上一个回调的条目，这一次换了回调：不能错误命中
+    ("换了回调（缓存里是上一个回调的条目）", {"boundary_factor": 1.001}, False, False),
+)
+
+
+def _trial_child(args, label, extra, cache_mode):
+    """跑一趟 ``child``，返回 (start_seconds, 末步检查点的路径, 日志路径)。"""
+    command = [sys.executable, str(Path(__file__).resolve()), "child",
+               "--case", extra.get("case", args.case),
+               "--precision", extra.get("precision", args.precision),
+               "--steps", str(args.steps), "--dt", str(args.dt),
+               "--ni", str(args.ni), "--nj", str(args.nj), "--nk", str(args.nk),
+               "--out", str(args.out), "--label", label, "--repeat", "1",
+               "--compile-cache", cache_mode, "--cache-dir", str(args.cache_dir)]
+    if "boundary_factor" in extra:
+        command += ["--boundary-factor", str(extra["boundary_factor"])]
+    out_label = Path(args.out) / label
+    out_label.mkdir(parents=True, exist_ok=True)
+    log_path = out_label / "child.log"
+    env = {key: value for key, value in os.environ.items() if key not in CACHE_ENV_KEYS}
+    env["XLA_PYTHON_CLIENT_PREALLOCATE"] = "false"
+    with open(log_path, "w", encoding="utf-8") as log:
+        code = subprocess.run(command, cwd=str(REPO), stdout=log,
+                              stderr=subprocess.STDOUT, env=env).returncode
+    json_path = out_label / f"n{args.steps}_r1.json"
+    if code != 0 or not json_path.is_file():
+        return None, None, log_path
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    checkpoints = sorted((out_label / "out").glob("*.npz"))
+    return data["timings"]["start_seconds"], (checkpoints[-1] if checkpoints else None), log_path
+
+
+def _same_checkpoint(left, right) -> bool:
+    """两个检查点文件逐位相同（每个数组的字节都比）。"""
+    import numpy as np
+    with np.load(left) as a, np.load(right) as b:
+        return a.files == b.files and all(a[key].tobytes() == b[key].tobytes()
+                                          for key in a.files)
+
+
+def compile_trial(args) -> int:
+    """子命令 ``compile-trial``：持久化编译缓存的冷热对照（V1.0 计划 Step 8 二阶段 D）。
+
+    每种情形在独立的进程里跑三趟：关缓存的参照、缓存目录清空以后的冷跑、同一目录再跑一遍的
+    热跑。冷热两趟的末步检查点都要和参照逐位相同——这是这一项的硬门槛，有一条不过就停下。
+    后面几种情形在清空缓存以前先在“上一个情形留下的缓存”里跑一趟（带着别的网格、别的精度或
+    别的回调的条目），同样要和参照逐位相同；最后一种情形不清空缓存目录：里面留着上一个回调
+    编出来的条目，这一次换了回调，确认不会错误命中。``--steps`` 缺省 60，每一趟都是 ``child``
+    （走到底、末步存盘）。
+    """
+    program_start = time.perf_counter()
+    os.environ.setdefault("XLA_PYTHON_CLIENT_PREALLOCATE", "false")
+    out_label = Path(args.out) / args.label
+    out_label.mkdir(parents=True, exist_ok=True)
+
+    rows, failed = [], 0
+    for index, (name, extra, wipe, foreign) in enumerate(TRIAL_SCENARIOS):
+        tag = f"trial{index}"
+        reference, ref_ckpt, ref_log = _trial_child(args, f"{tag}-off", extra, "off")
+        starts, same, logs = {"off": reference}, {}, [str(ref_log)]
+
+        def record(key, label):
+            seconds, ckpt, log = _trial_child(args, label, extra, "on")
+            starts[key] = seconds
+            same[key] = (None if ckpt is None or ref_ckpt is None
+                         else _same_checkpoint(ckpt, ref_ckpt))
+            logs.append(str(log))
+
+        if foreign:                                   # 上一个情形留下的缓存：不能错误命中
+            record("foreign", f"{tag}-foreign")
+        if wipe:
+            shutil.rmtree(args.cache_dir, ignore_errors=True)
+            record("cold", f"{tag}-cold")
+        record("warm", f"{tag}-warm")
+        ok = reference is not None and all(value is True for value in same.values())
+        failed += 0 if ok else 1
+        rows.append({"scenario": name, "extra": extra, "wipe_cache": wipe,
+                     "foreign_cache": foreign, "start_seconds": starts,
+                     "bitwise_same_as_off": same, "logs": logs})
+        warm = starts.get("warm")
+        saved = (f"{reference - warm:.2f}s" if reference is not None and warm is not None
+                 else "-")
+        print(f"{name:<28} off={_format_seconds(reference)} "
+              f"foreign={_format_seconds(starts.get('foreign'))} "
+              f"cold={_format_seconds(starts.get('cold'))} "
+              f"warm={_format_seconds(warm)} 省={saved} 逐位={same}")
+
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    cached = ([path for path in Path(args.cache_dir).rglob("*") if path.is_file()]
+              if Path(args.cache_dir).is_dir() else [])
+    result = {"label": args.label, "case": args.case, "precision": args.precision,
+              "steps": args.steps, "cache_dir": str(args.cache_dir),
+              "cache_dir_files": len(cached),
+              "cache_dir_bytes": sum(path.stat().st_size for path in cached),
+              "scenarios": rows, "failed": failed,
+              "environment": {"platform": platform.platform(),
+                              "python": platform.python_version()},
+              "program_seconds": time.perf_counter() - program_start}
+    json_path = out_label / f"{args.label}-compile-trial-{stamp}.json"
+    json_path.write_text(json.dumps(result, indent=1, ensure_ascii=False) + "\n",
+                         encoding="utf-8")
+    print(f"\nwritten: {json_path}")
+    print("ALL WITHIN LINE" if not failed else f"{failed} scenario(s) FAILED")
+    return 1 if failed else 0
 
 
 def _add_case_arguments(parser):
@@ -1448,6 +1643,7 @@ def _add_case_arguments(parser):
                         help="输出的根目录（缺省 <仓库上一级>/archive/"
                              "opencfd_jax_step8_perf_<日期>/）")
     parser.add_argument("--label", default="run", help="这次测量的名字（缺省 run）")
+    add_cache_arguments(parser)
 
 
 def main(argv=None) -> int:
@@ -1503,6 +1699,7 @@ def main(argv=None) -> int:
     diff_parser.add_argument("--nk", type=int, default=40)
     diff_parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     diff_parser.add_argument("--label", default="diff")
+    add_cache_arguments(diff_parser)
 
     child_parser = sub.add_parser(
         "child", help="差分法的子进程：走到底，三段计时和逐步毫秒写一份 JSON（不单独用）")
@@ -1510,8 +1707,19 @@ def main(argv=None) -> int:
     child_parser.set_defaults(label="child")
     child_parser.add_argument("--repeat", type=int, default=1,
                               help="重复序号，只进子进程 JSON 的文件名（diff 传）")
+    child_parser.add_argument("--boundary-factor", type=float, default=None,
+                              help="D 的冷热对照用的库边界函数：整块乘这个系数（权限由 "
+                                   "attach_boundaries 管，只改物理面的窗口）；缺省不挂回调")
+
+    trial_parser = sub.add_parser(
+        "compile-trial", help="持久化编译缓存的冷热对照：每种情形在独立的进程里跑关缓存、"
+                              "冷、热三趟，冷热两趟的末步检查点要和关缓存的逐位相同")
+    _add_case_arguments(trial_parser)
+    trial_parser.set_defaults(label="compile-trial")
 
     args = parser.parse_args(argv)
+    if args.command == "compile-trial":
+        return compile_trial(args)
     if args.command == "analyze":
         if args.boundary:
             parser.error("analyze does not support the boundary callback: assemble the "
