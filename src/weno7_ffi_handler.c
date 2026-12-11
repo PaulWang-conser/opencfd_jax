@@ -103,23 +103,33 @@ static int ensure_loaded(char *why, size_t why_len) {
     pthread_mutex_lock(&g_mu);
     int rc = 0;
     if (!g_lib) {
-        g_lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_GLOBAL);
-        if (!g_lib) {
+        void *lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_GLOBAL);
+        if (!lib) {
             snprintf(why, why_len, "weno7_ffi: dlopen libcuda.so.1 失败");
             pthread_mutex_unlock(&g_mu);
             return -12;
         }
-        p_cuModuleLoadData = (CUresult (*)(CUmodule *, const void *))dlsym(g_lib, "cuModuleLoadData");
-        p_cuModuleGetFunction = (CUresult (*)(CUfunction *, CUmodule, const char *))dlsym(g_lib, "cuModuleGetFunction");
-        p_cuLaunchKernel = (CUresult (*)(CUfunction, unsigned, unsigned, unsigned,
-                                        unsigned, unsigned, unsigned, unsigned,
-                                        CUstream, void **, void **))dlsym(g_lib, "cuLaunchKernel");
-        p_cuCtxGetCurrent = (CUresult (*)(CUcontext *))dlsym(g_lib, "cuCtxGetCurrent");
-        if (!p_cuModuleLoadData || !p_cuModuleGetFunction || !p_cuLaunchKernel || !p_cuCtxGetCurrent) {
+        /* 符号先解到局部变量，全部解出来才发布：中途失败时 g_lib 仍是 NULL，下次调用会重新解析，
+         * 不会拿着空函数指针去调。 */
+        CUresult (*load)(CUmodule *, const void *) =
+            (CUresult (*)(CUmodule *, const void *))dlsym(lib, "cuModuleLoadData");
+        CUresult (*getfn)(CUfunction *, CUmodule, const char *) =
+            (CUresult (*)(CUfunction *, CUmodule, const char *))dlsym(lib, "cuModuleGetFunction");
+        CUresult (*launch)(CUfunction, unsigned, unsigned, unsigned, unsigned, unsigned,
+                           unsigned, unsigned, CUstream, void **, void **) =
+            (CUresult (*)(CUfunction, unsigned, unsigned, unsigned, unsigned, unsigned,
+                          unsigned, unsigned, CUstream, void **, void **))dlsym(lib, "cuLaunchKernel");
+        CUresult (*getctx)(CUcontext *) = (CUresult (*)(CUcontext *))dlsym(lib, "cuCtxGetCurrent");
+        if (!load || !getfn || !launch || !getctx) {
             snprintf(why, why_len, "weno7_ffi: libcuda.so.1 里缺符号");
             pthread_mutex_unlock(&g_mu);
             return -13;
         }
+        p_cuModuleLoadData = load;
+        p_cuModuleGetFunction = getfn;
+        p_cuLaunchKernel = launch;
+        p_cuCtxGetCurrent = getctx;
+        g_lib = lib;
     }
     CUcontext ctx = NULL;
     rc = p_cuCtxGetCurrent(&ctx);
@@ -151,6 +161,12 @@ static int ensure_loaded(char *why, size_t why_len) {
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
     fseek(f, 0, SEEK_SET);
+    if (n <= 0) {
+        fclose(f);
+        snprintf(why, why_len, "weno7_ffi: cubin %s 是空的", g_cubin);
+        pthread_mutex_unlock(&g_mu);
+        return -15;
+    }
     void *buf = malloc((size_t)n);
     if (!buf || fread(buf, 1, (size_t)n, f) != (size_t)n) {
         fclose(f);
@@ -207,10 +223,18 @@ static int scalar_double(const void *attr, double *out) {
     }
 }
 
-static int64_t elem_count(const XLA_FFI_Buffer *b) {
-    int64_t n = 1;
-    for (int64_t i = 0; i < b->rank && b->dims; ++i) n *= b->dims[i];
-    return n;
+/* 形状对不对：秩至少 1，前导维的乘积等于 rows，末轴等于 last。
+ * 只比元素总数不够——(28, 4) 和 (4, 28) 的元素数相同，末轴错位时核会把行读错。 */
+static int shape_is(const XLA_FFI_Buffer *b, int64_t rows, int64_t last) {
+    if (b->rank < 1 || !b->dims) return 0;
+    if (b->dims[b->rank - 1] != last) return 0;
+    int64_t lead = 1;
+    for (int64_t i = 0; i < b->rank - 1; ++i) {
+        if (b->dims[i] < 1) return 0;
+        lead *= b->dims[i];
+        if (lead > rows) return 0;              /* 提前停，免得乘积溢出 */
+    }
+    return lead == rows;
 }
 
 static int is_f64(const XLA_FFI_Buffer *b) {
@@ -232,10 +256,15 @@ XLA_FFI_Error *weno7_ffi_handler(XLA_FFI_CallFrame *frame) {
     int got_rows = 0, got_nx = 0, got_eps = 0, bad = 0;
     for (int64_t i = 0; i < frame->attrs.size; ++i) {
         const XLA_FFI_ByteSpan *name = frame->attrs.names[i];
+        if (!attr_is(name, "rows") && !attr_is(name, "nx") && !attr_is(name, "eps"))
+            continue;
+        /* 先确认类别是标量，再按 XLA_FFI_Scalar 解读：数组、字典、字符串的内存布局不是那样 */
+        if (frame->attrs.types[i] != XLA_FFI_AttrType_SCALAR)
+            return err(frame, "weno7_ffi: rows / nx / eps 必须是标量属性");
         const void *attr = frame->attrs.attrs[i];
         if (attr_is(name, "rows")) { got_rows = 1; bad |= !scalar_int(attr, &rows); }
         else if (attr_is(name, "nx")) { got_nx = 1; bad |= !scalar_int(attr, &nx); }
-        else if (attr_is(name, "eps")) { got_eps = 1; bad |= !scalar_double(attr, &eps); }
+        else { got_eps = 1; bad |= !scalar_double(attr, &eps); }
     }
     if (!got_rows || !got_nx || !got_eps)
         return err(frame, "weno7_ffi: 缺 rows / nx / eps 属性");
@@ -245,21 +274,23 @@ XLA_FFI_Error *weno7_ffi_handler(XLA_FFI_CallFrame *frame) {
         return err(frame, "weno7_ffi: rows 和 nx 必须为正");
     if (!isfinite(eps) || !(eps > 0.0))
         return err(frame, "weno7_ffi: eps 必须有限且为正");
+    /* 先把单个量约束住，后面算乘积才不会溢出 */
+    if (rows > INT_MAX || nx > INT_MAX - 2 * WENO7_FFI_LAP)
+        return err(frame, "weno7_ffi: rows / nx 超出核里 int 索引的范围");
 
     long faces = (long)nx + 1;
     long groups = (faces + WENO7_FFI_FPT - 1) / WENO7_FFI_FPT;   /* 每个线程算 FPT 个面 */
     long total = (long)rows * groups;
-    if (nx + 2 * WENO7_FFI_LAP > INT_MAX || total > INT_MAX)
-        return err(frame, "weno7_ffi: rows × nx 超出核里 int 索引的范围");
+    if (total > INT_MAX)
+        return err(frame, "weno7_ffi: rows × 组数 超出核里 int 索引的范围");
 
-    int64_t in_elems = (int64_t)rows * (nx + 2 * WENO7_FFI_LAP);
-    int64_t out_elems = (int64_t)rows * (nx + 1);
     if (!is_f64(gp) || !is_f64(gm) || !is_f64(op) || !is_f64(om))
         return err(frame, "weno7_ffi: 输入输出都必须是 float64");
-    if (elem_count(gp) != in_elems || elem_count(gm) != in_elems)
-        return err(frame, "weno7_ffi: 输入的元素数和 rows × (nx + 2*LAP) 对不上");
-    if (elem_count(op) != out_elems || elem_count(om) != out_elems)
-        return err(frame, "weno7_ffi: 输出的元素数和 rows × (nx + 1) 对不上");
+    /* 形状按秩、前导维和末轴核：元素总数相同但末轴错位的缓冲区（比如 (28, 4) 和 (4, 28)）不能放过 */
+    if (!shape_is(gp, rows, nx + 2 * WENO7_FFI_LAP) || !shape_is(gm, rows, nx + 2 * WENO7_FFI_LAP))
+        return err(frame, "weno7_ffi: 输入的形状和 rows × (nx + 2*LAP) 对不上");
+    if (!shape_is(op, rows, nx + 1) || !shape_is(om, rows, nx + 1))
+        return err(frame, "weno7_ffi: 输出的形状和 rows × (nx + 1) 对不上");
 
     XLA_FFI_Stream_Get_Args sargs;
     sargs.struct_size = XLA_FFI_Stream_Get_Args_STRUCT_SIZE;

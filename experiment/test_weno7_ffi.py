@@ -153,6 +153,13 @@ def test_handler_rejects_bad_buffers():
     good = jnp.asarray(_field(rows, nx))
     with pytest.raises(Exception, match="weno7_ffi"):
         call(good, good, rows=rows, nx=nx, eps=0.0)      # eps 不是有限正数
+    with pytest.raises(Exception, match="weno7_ffi"):
+        call(good, good, rows=rows, nx=nx, eps="abc")    # eps 不是标量属性
+    swapped = jnp.asarray(_field(rows, nx).T.copy())     # 元素数一样，末轴错位
+    with pytest.raises(Exception, match="weno7_ffi"):
+        call(swapped, swapped, rows=rows, nx=nx, eps=_WENO7_EPS)
+    with pytest.raises(Exception, match="weno7_ffi"):
+        call(good, good, rows=2 ** 40, nx=nx, eps=_WENO7_EPS)   # 属性值超出核里 int 索引
 
 
 @pytest.mark.parametrize("bound,nonref", [(None, (False, False)),

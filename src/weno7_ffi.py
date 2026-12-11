@@ -38,45 +38,58 @@ TARGET = "weno7_f64_pm"          # 注册给 XLA 的 target 名
 FUNCTION = "k_weno7_f64_pm"      # cubin 里的核函数名
 FPT = 4                          # 每个线程算几个相邻面
 BLOCK = 128                      # 启动的 block 尺寸
-# 允许 FMA 收缩（这是手写 FP64 核比 JAX 快 25~34% 的主要来源）；除法和开方保持 IEEE 精度。
-NVRTC_OPTIONS = ("--prec-div=true", "--prec-sqrt=true", "--ftz=false")
+# 乘加由核里的 __fma_rn 显式给出，编译器自己不再收缩（--fmad=false）；除法和开方保持 IEEE 精度。
+NVRTC_OPTIONS = ("--fmad=false", "--prec-div=true", "--prec-sqrt=true", "--ftz=false")
 HANDLER_SOURCE = Path(__file__).with_name("weno7_ffi_handler.c")
 
 KERNEL_SOURCE = f"""
 #define LAP {LAP}
 #define FPT {FPT}
 
-/* 一个面的 WENO7 重构：s0..s6 是模板上的七个分裂通量。 */
+/* 一个面的 WENO7 重构：s0..s6 是模板上的七个分裂通量。
+ * 乘加全部写成显式的 __fma_rn（编译时另加 --fmad=false，编译器不再自己收缩）：这样每一份展开的
+ * 循环走的是同一串操作，常数行上各面的结果逐位相同。让编译器自己收缩时它给各份选的 FMA 结合
+ * 不一样，同一行里会差 1 ulp，对称算例上会被放大成可见的展向不对称。 */
+__device__ __forceinline__ double lin4(double c0, double a0, double c1, double a1,
+                                       double c2, double a2, double c3, double a3) {{
+    return __fma_rn(c0, a0, __fma_rn(c1, a1, __fma_rn(c2, a2, __dmul_rn(c3, a3))));
+}}
+
+__device__ __forceinline__ double smooth(double ta, double tb, double tc) {{
+    return __fma_rn(80.0, __dmul_rn(ta, tc),
+                    __fma_rn(1043.0, __dmul_rn(tc, tc),
+                             __fma_rn(1040.0, __dmul_rn(tb, tb),
+                                      __dmul_rn(960.0, __dmul_rn(ta, ta)))));
+}}
+
 __device__ __forceinline__ double weno7_face(double s0, double s1, double s2, double s3,
                                             double s4, double s5, double s6, double eps) {{
-    double t0 = -2.0 * s0 + 9.0 * s1 - 18.0 * s2 + 11.0 * s3;
-    double t1 = -6.0 * s0 + 24.0 * s1 - 30.0 * s2 + 12.0 * s3;
-    double t2 = -6.0 * s0 + 18.0 * (s1 - s2) + 6.0 * s3;
-    double S0 = 960.0 * t0 * t0 + 1040.0 * t1 * t1 + 1043.0 * t2 * t2 + 80.0 * t0 * t2;
-    t0 = s1 - 6.0 * s2 + 3.0 * s3 + 2.0 * s4;
-    t1 = 6.0 * s2 - 12.0 * s3 + 6.0 * s4;
-    t2 = -6.0 * s1 + 18.0 * (s2 - s3) + 6.0 * s4;
-    double S1 = 960.0 * t0 * t0 + 1040.0 * t1 * t1 + 1043.0 * t2 * t2 + 80.0 * t0 * t2;
-    t0 = -2.0 * s2 - 3.0 * s3 + 6.0 * s4 - s5;
-    t1 = 6.0 * s3 - 12.0 * s4 + 6.0 * s5;
-    t2 = -6.0 * s2 + 18.0 * (s3 - s4) + 6.0 * s5;
-    double S2 = 960.0 * t0 * t0 + 1040.0 * t1 * t1 + 1043.0 * t2 * t2 + 80.0 * t0 * t2;
-    t0 = -11.0 * s3 + 18.0 * s4 - 9.0 * s5 + 2.0 * s6;
-    t1 = 12.0 * s3 - 30.0 * s4 + 24.0 * s5 - 6.0 * s6;
-    t2 = -6.0 * s3 + 18.0 * (s4 - s5) + 6.0 * s6;
-    double S3 = 960.0 * t0 * t0 + 1040.0 * t1 * t1 + 1043.0 * t2 * t2 + 80.0 * t0 * t2;
-    double b0 = eps + S0; double b1 = eps + S1; double b2 = eps + S2; double b3 = eps + S3;
+    double S0 = smooth(lin4(-2.0, s0, 9.0, s1, -18.0, s2, 11.0, s3),
+                       lin4(-6.0, s0, 24.0, s1, -30.0, s2, 12.0, s3),
+                       lin4(-6.0, s0, 18.0, s1, -18.0, s2, 6.0, s3));
+    double S1 = smooth(lin4(1.0, s1, -6.0, s2, 3.0, s3, 2.0, s4),
+                       lin4(6.0, s2, -12.0, s3, 6.0, s4, 0.0, s4),
+                       lin4(-6.0, s1, 18.0, s2, -18.0, s3, 6.0, s4));
+    double S2 = smooth(lin4(-2.0, s2, -3.0, s3, 6.0, s4, -1.0, s5),
+                       lin4(6.0, s3, -12.0, s4, 6.0, s5, 0.0, s5),
+                       lin4(-6.0, s2, 18.0, s3, -18.0, s4, 6.0, s5));
+    double S3 = smooth(lin4(-11.0, s3, 18.0, s4, -9.0, s5, 2.0, s6),
+                       lin4(12.0, s3, -30.0, s4, 24.0, s5, -6.0, s6),
+                       lin4(-6.0, s3, 18.0, s4, -18.0, s5, 6.0, s6));
+    double b0 = __dadd_rn(eps, S0); double b1 = __dadd_rn(eps, S1);
+    double b2 = __dadd_rn(eps, S2); double b3 = __dadd_rn(eps, S3);
     double a0 = b1 * b1 * b2 * b2 * b3 * b3;
     double a1 = 12.0 * b0 * b0 * b2 * b2 * b3 * b3;
     double a2 = 18.0 * b0 * b0 * b1 * b1 * b3 * b3;
     double a3 = 4.0 * b0 * b0 * b1 * b1 * b2 * b2;
-    double am = a0 + a1 + a2 + a3;
-    double q0 = -3.0 * s0 + 13.0 * s1 - 23.0 * s2 + 25.0 * s3;
-    double q1 = s1 - 5.0 * s2 + 13.0 * s3 + 3.0 * s4;
-    double q2 = -s2 + 7.0 * s3 + 7.0 * s4 - s5;
-    double q3 = 3.0 * s3 + 13.0 * s4 - 5.0 * s5 + s6;
-    double p = (q0 * a0 + q1 * a1) + (q2 * a2 + q3 * a3);
-    return p / (12.0 * am);
+    double am = __dadd_rn(__dadd_rn(a0, a1), __dadd_rn(a2, a3));
+    double q0 = lin4(-3.0, s0, 13.0, s1, -23.0, s2, 25.0, s3);
+    double q1 = lin4(1.0, s1, -5.0, s2, 13.0, s3, 3.0, s4);
+    double q2 = lin4(-1.0, s2, 7.0, s3, 7.0, s4, -1.0, s5);
+    double q3 = lin4(3.0, s3, 13.0, s4, -5.0, s5, 1.0, s6);
+    double p = lin4(1.0, __dmul_rn(q0, a0), 1.0, __dmul_rn(q1, a1),
+                    1.0, __dmul_rn(q2, a2), 1.0, __dmul_rn(q3, a3));
+    return __ddiv_rn(p, __dmul_rn(12.0, am));
 }}
 
 /* g 正、负两组分裂通量都是 (rows, nx+2*LAP) 行主序；out 是各自的 (rows, nx+1) 面通量。
@@ -107,11 +120,16 @@ extern "C" __global__ void {FUNCTION}(const double* __restrict__ gp,
 #pragma unroll
     for (int f = 0; f < FPT; ++f) {{
         const int j = j0 + f;
-        if (j >= faces) break;
-        op[(long)row * faces + j] =
+        /* 四个面都算，只跳过越界的写入：每个面走的是同一段代码，常数行上各面的结果逐位相同
+         * （带 break 时展开的各份舍入不同，同一行里会差 1 ulp，对称算例上会被放大） */
+        const double vp =
             weno7_face(sp[f], sp[f + 1], sp[f + 2], sp[f + 3], sp[f + 4], sp[f + 5], sp[f + 6], eps);
-        om[(long)row * faces + j] =
+        const double vm =
             weno7_face(sm[f + 7], sm[f + 6], sm[f + 5], sm[f + 4], sm[f + 3], sm[f + 2], sm[f + 1], eps);
+        if (j < faces) {{
+            op[(long)row * faces + j] = vp;
+            om[(long)row * faces + j] = vm;
+        }}
     }}
 }}
 """
@@ -210,7 +228,6 @@ def faces(fp, fm, eps):
     通量 ``(Fp, Fm)`` 末轴长 ``nx+1``，其余轴和输入一样。``eps`` 是该方向通量单位下的 epsilon，
     必须是有限正数。不合这些条件直接报错——核按 double 读四个缓冲区，形状或 dtype 不对会越界。
     """
-    _register()
     if fp.dtype != jnp.float64 or fm.dtype != jnp.float64:
         raise ValueError(f"weno7_ffi.faces: 输入要 float64，给的是 {fp.dtype} 和 {fm.dtype}")
     if fp.shape != fm.shape:
@@ -231,6 +248,7 @@ def faces(fp, fm, eps):
     if nx + 2 * LAP > 2 ** 31 - 1 or rows * groups > 2 ** 31 - 1:
         raise ValueError(f"weno7_ffi.faces: rows={rows}、nx={nx} 超出核里 int 索引的范围")
     lead = tuple(fp.shape[:-1])
+    _register()                      # 校验都过了才注册：坏输入不该先触发编译或缺依赖的报错
     out = jax.ShapeDtypeStruct(lead + (nx + 1,), fp.dtype)
     call = jffi.ffi_call(TARGET, (out, out), custom_call_api_version=4)
     return call(fp, fm, rows=rows, nx=nx, eps=eps)
