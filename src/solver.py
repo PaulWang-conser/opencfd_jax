@@ -198,8 +198,7 @@ def _rhs_along_axis(cons, axis, grid, gamma, epsl_sw, bcs, dxs,
                                              stable=stable, nonref=nonref)
         elif scheme in SOLVE_SCHEMES:
             du_var = SOLVE_SCHEMES[scheme](fp[var], fm[var], dxs[axis], bound=bound,
-                                           stable=stable, nonref=nonref,
-                                           **eps_kwargs)
+                                           stable=stable, nonref=nonref, **eps_kwargs)
         else:
             raise ValueError(f"unknown scheme: {scheme}")
         du_vars.append(du_var)
@@ -315,6 +314,48 @@ def rk3_q2(cons, dt, q1, du2):
 def rk3_q3(cons, dt, q2, du3):
     """RK3 第三阶段的组合；``q2`` 是准备之前的第二阶段态。"""
     return cons / 3.0 + (2.0 / 3.0) * (q2 + dt * du3)
+
+
+def _as_fp64(value):
+    """升到 FP64（x64 开着时才是真的 FP64；``state-fp32-compensated`` 要求 x64 开着）。"""
+    return jnp.asarray(value, dtype=jnp.float64)
+
+
+def rk3_q1_delta(cons, comp, dt, du1):
+    """补偿阶段更新的第一阶段：``q1 = fl(v + dt·du1)``，其中 ``v = q + c``。
+
+    ``cons``、``comp`` 是 FP32 的状态和补偿项，``du1`` 是 FP32 的右端项；增量在 FP64 里算好
+    再按状态的精度存回去（:func:`config.state_fp32` 打开时由 ``multiblock.solve_step`` 调）。
+    """
+    total = _as_fp64(cons) + _as_fp64(comp) + _as_fp64(dt) * _as_fp64(du1)
+    return total.astype(cons.dtype)
+
+
+def rk3_q2_delta(cons, comp, dt, du1, du2):
+    """第二阶段：``q2 = fl(v + ¼·dt·(du1 + du2))``——Shu–Osher 组合的增量形式。
+
+    与 ``0.75·q + 0.25·(q1 + dt·du2)`` 在解析上相同（``q1 = q + dt·du1``），但系数乘法不再
+    作用在状态上：常状态（``du ≡ 0``）时增量恒为 0，状态逐位不变。
+    """
+    total = (_as_fp64(cons) + _as_fp64(comp)
+             + 0.25 * _as_fp64(dt) * (_as_fp64(du1) + _as_fp64(du2)))
+    return total.astype(cons.dtype)
+
+
+def rk3_q3_delta(cons, comp, dt, du1, du2, du3):
+    """第三阶段：返回 ``(q3, c3)``。``c3`` 是存回 FP32 时舍掉的那一部分，下一步加回去。
+
+    ``q3 = fl(v + dt·((du1 + du2)/6 + (2/3)·du3))``（``q/3 + (2/3)(q2 + dt·du3)`` 的增量形式），
+    ``c3 = fl((v + Δ) − q3)``。整步只有这一次舍入进状态，跨步靠 ``c`` 把舍掉的部分攒回来，
+    所以小于半个 ulp 的增量不会被吞掉。
+    """
+    total = (_as_fp64(cons) + _as_fp64(comp)
+             + _as_fp64(dt) * ((_as_fp64(du1) + _as_fp64(du2)) / 6.0
+                               + (2.0 / 3.0) * _as_fp64(du3)))
+    # ``out`` 要过一道 optimization_barrier：GPU 上 XLA 会把 ``total − fl32(total)`` 认成恒等式
+    # 折成 0（2026-12-10 实测：jit 下补偿项全零、急切求值不为零），barrier 之后与急切求值逐位相同
+    out = jax.lax.optimization_barrier(total.astype(cons.dtype))
+    return out, (total - _as_fp64(out)).astype(comp.dtype)
 
 
 def rk3_step_stages(cons, dt, rhs_fn):

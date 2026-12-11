@@ -24,8 +24,10 @@ SCHEMES = ("UP7", "NND2", "WENO5", "WENO7",
            "OMP6-1", "OMP6-2", "OMP6-3", "OMP6_HR", "OMP6_LD", "OMP6_CD8")
 VIS_ORDERS = ("CD6", "CD8")
 # 混合精度方案（V1.0 计划 Step 8 精度专项）：fp64 = 通量链也用当前精度（缺省）；
-# flux-fp32 = 状态、RK 阶段组合、增量、时间和统计保持当前精度，只有通量链降到 FP32。
-PRECISION_PLANS = ("fp64", "flux-fp32")
+# flux-fp32 = 状态、RK 阶段组合、增量、时间和统计保持当前精度，只有通量链降到 FP32；
+# state-fp32-compensated = 通量链 FP32，状态也存 FP32（另带一份 FP32 补偿项），
+# RK 阶段组合改成增量形式、增量在 FP64 里累加后存回 FP32（sol 第 39 轮顺序的 ②）。
+PRECISION_PLANS = ("fp64", "flux-fp32", "state-fp32-compensated")
 # 出口状态鬼层：keep=保持原值（原码口径，缺省）；copy=零梯度延拓
 OUTLET_GHOSTS = ("keep", "copy")
 from .cases import CGNS_CASES, PUBLIC_CASE_NAMES
@@ -58,6 +60,8 @@ _SCHEMA = {
         "aoa": ("number", "boundary_aoa"),
         "aoss": ("number", "boundary_aoss"),
         "outlet_ghost": ("str", "boundary_outlet_ghost"),
+        # 远场是否保留网格文件给的单侧差分带（缺省 false = 关带，与 OCFD 参考配置一致）
+        "farfield_band": ("bool", "boundary_farfield_band"),
         "inflow_profile": ("path", "inflow_profile"),
         "inflow": ("str", "boundary_inflow"),
     },
@@ -750,6 +754,12 @@ def resolve_args(explicit: Mapping[str, Any], config: Config | None,
             sources, "boundary_outlet_ghost",
             "boundary.outlet_ghost only applies to external_flow with a CGNS mesh: the built-in "
             "mesh does not use this switch"))
+    # farfield_band 同样只有 CGNS 装配分支消费（内置算例的带由 plate_dif_bound 给）。
+    if fmt != "cgns" and "boundary_farfield_band" in given:
+        raise ConfigError(blame(
+            sources, "boundary_farfield_band",
+            "boundary.farfield_band only applies to external_flow with a CGNS mesh: the built-in "
+            "cases set their bands with plate_dif_bound"))
     # 滚动输出 plt 只有 CGNS 网格写得出来（每块带着坐标）。内置算例开了就报错，不悄悄跳过。
     if merged.get("rolling_plt") and fmt != "cgns":
         raise ConfigError(blame(

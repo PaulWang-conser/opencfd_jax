@@ -312,7 +312,8 @@ def _weno7_face_P(g, eps=None, stable=False):
          + (s1 - 5.0 * s2 + 13.0 * s3 + 3.0 * s4) * a1
          + (-s2 + 7.0 * s3 + 7.0 * s4 - s5) * a2
          + (3.0 * s3 + 13.0 * s4 - 5.0 * s5 + s6) * a3)
-    return p / (12.0 * am)
+    out = p / (12.0 * am)
+    return out
 
 
 # ---- OMP6（307-309，OCFD_Schemes.cu:937-1002；P off -3..4，8 点）----

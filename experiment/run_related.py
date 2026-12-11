@@ -44,7 +44,7 @@ def _experiment(stems: str) -> list[str]:
 GROUPS = {
     "reader": _experiment("step6_reader step6_topology "
                           "step6_meshes assemble_single freestream_inlet"),
-    "config": _experiment("step3_config step3_5_axes step8_config step8_precision_plan tails_a case_spec cfl_report "
+    "config": _experiment("step3_config step3_5_axes step8_config step8_precision_plan step8_state_fp32 tails_a case_spec cfl_report "
                           "rolling_plt slices statistics printout host_transfers digitalfilter digitalfilter_run "
                           "digitalfilter_solver digitalfilter_initial run_related"),
     "library": _experiment("library specificboundary multiblock_real wall_jet"),
@@ -59,7 +59,9 @@ GROUPS = {
                           # 边界带的模板、体积力口径、ε 换算。原先在本地 tests/，2026-12-01 入库
                           "conservation flux_template_boundaries forcing io_mesh "
                           "nz_grid periodic_axes plate_boundaries ref_t scheme_family scheme_names "
-                          "sod taylor_green up7 viscous wall_poiseuille weno_eps_scale")
+                          "sod taylor_green up7 viscous wall_poiseuille weno_eps_scale "
+                          # Step 8 精度专项的壁面诊断（壁压、壁面摩擦系数）
+                          "step8_wall_diagnostics")
               # tests/ 下的都一起跑；里面读仓库外 channel_case_iiA 数据的用例，数据不在就跳过
               + sorted(f"tests/{path.name}" for path in (REPO / "tests").glob("test_*.py")),
 }

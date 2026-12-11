@@ -63,11 +63,18 @@ def primitive_array(cons, phys):
 
     ``cons`` 在显卡上时整个换算不出显卡：逐 op 地算（:func:`boundary.primitive`），五份在显卡上
     ``jnp.stack`` 成一份，调用方一次取回。不整段 jit：融合会改运算的分组，逐位就不一样了。
+
+    「FP32 状态 + 补偿阶段更新」（``config.state_fp32()``）下状态是 FP32，这里先升到 FP64 再换算：
+    压力、温度和内能的恢复留 FP64（sol 第 39 轮的第一版保留精度）。别的策略下不升精度，行为不变。
     """
     import jax.numpy as jnp
 
+    from . import config
     from .boundary import primitive
-    rho, u, T = primitive(jnp.asarray(cons), phys)
+    value = jnp.asarray(cons)
+    if config.state_fp32():
+        value = value.astype(jnp.float64)
+    rho, u, T = primitive(value, phys)
     return jnp.stack([rho, u[0], u[1], u[2], T])
 
 
@@ -128,6 +135,53 @@ def _json_array(value):
 _MEAN_KEY = re.compile(r"_mean(\d+)")
 #: 检查点里数字滤波入口的状态（V1.0 计划 Step 7）：三个 ``_df_`` 开头的数组也是附加数组
 _DF_KEY = re.compile(r"_df_\w+")
+#: 检查点里「FP32 状态 + 补偿阶段更新」的补偿项（V1.0 计划 Step 8 精度专项）：每块一个内区数组，
+#: 名字是 ``_comp`` 加块号，形状与 ``b{块号}`` 相同
+_COMP_KEY = re.compile(r"_comp(\d+)")
+#: 补偿项键的前缀：带这个前缀的键都算补偿项（``_compX`` 这种连块号都不是的也算，:func:`load_comp`
+#: 读的时候照样报；主场读取 :func:`load_checkpoint` 把这一组键排除在外）
+_COMP_PREFIX = "_comp"
+
+
+def load_comp(path):
+    """检查点里的补偿项（:func:`config.state_fp32` 的策略写进去的）：按块号排的各个内区数组。
+
+    没有这一项的检查点（别的精度策略写的、这一项加进来以前写的）返回 ``None``。读盘和解码出的错
+    包成带路径的 ``CheckpointError``。
+
+    键名必须是 ``_comp0``、``_comp1``…… 连续无缺号（``_comp00`` 这种写法是重复的块号），每个数组
+    是 FP32 且全部有限；不合这些的报 ``CheckpointError``，不把别的块号的数组静默配给这一块
+    （sol 第 42、43 轮）。``_comp`` 前缀的键都算补偿项：``_compX`` 这种连块号都不是，照样报。
+    """
+    try:
+        with np.load(path) as data:
+            names = [name for name in data.files if name.startswith(_COMP_PREFIX)]
+            if not names:
+                return None
+            found = [(name, data[name]) for name in names]
+    except (OSError, ValueError, KeyError, TypeError, EOFError,
+            zipfile.BadZipFile) as exc:      # BadZipFile：写到一半中断的文件
+        raise CheckpointError(f"{path} cannot be read: {type(exc).__name__}: {exc}") from exc
+    # 校验放在读盘那一段以外：自己抛的 CheckpointError（ValueError 的子类）不要被再包一层
+    def refuse():
+        raise CheckpointError(
+            f"{path} holds the compensation terms {sorted(names)}: the block numbers must be "
+            "_comp0, _comp1, ... without gaps or repeats")
+
+    if any(not _COMP_KEY.fullmatch(name) for name in names):
+        refuse()                                   # _compX 这种：连块号都不是
+    arrays = []
+    for index, (name, array) in enumerate(
+            sorted(found, key=lambda item: int(item[0][len(_COMP_PREFIX):]))):
+        if name != f"_comp{index}":
+            refuse()
+        if array.dtype != np.float32:
+            raise CheckpointError(
+                f"{path}: the compensation term {name} is {array.dtype}, this build reads float32")
+        if not np.isfinite(array).all():
+            raise CheckpointError(f"{path}: the compensation term {name} holds non-finite values")
+        arrays.append(array)
+    return arrays
 
 
 def load_mean(path):
@@ -148,6 +202,16 @@ def has_mean(path) -> bool:
     """检查点里有没有时间平均的累加状态。只看键名、不读数组。"""
     with np.load(path) as data:
         return any(_MEAN_KEY.fullmatch(name) for name in data.files)
+
+
+def has_comp(path) -> bool:
+    """检查点里有没有补偿项（``_comp`` 前缀的键都算）。只看键名、不读数组。
+
+    不用补偿项的策略续算时用它：那一路只提示丢掉，补偿项不合格（:func:`load_comp` 会报的那些）
+    不该拦住那次续算。
+    """
+    with np.load(path) as data:
+        return any(name.startswith(_COMP_PREFIX) for name in data.files)
 
 
 def load_df(path):
@@ -213,7 +277,7 @@ def load_checkpoint(path, phys=None, inner=None):
             listed = "_blocks" in data.files
             keys = [name for name in data.files
                     if name not in ("_meta", "_blocks") and not _MEAN_KEY.fullmatch(name)
-                    and not _DF_KEY.fullmatch(name)]
+                    and not _DF_KEY.fullmatch(name) and not name.startswith(_COMP_PREFIX)]
             if keys and all(_BLOCK_KEY.fullmatch(name) for name in keys):
                 order = sorted(keys, key=lambda name: int(name[1:]))
                 if [int(name[1:]) for name in order] != list(range(len(order))):
@@ -444,7 +508,7 @@ def restore_run(args, blocks, params, *, single, mesh=None):
     读不了、给反了、自己前后不一致、场放不进这一次的内区。先核对网格，再看场放不放得进。返回
     ({块名: 起点}, t, step, 启动时要提示的事)。
     """
-    from . import runtime_config
+    from . import config, runtime_config
     from .errors import SetupError
     try:
         meta, listed, fields = load_checkpoint(args.restart, params)
@@ -491,8 +555,11 @@ def restore_run(args, blocks, params, *, single, mesh=None):
         raise runtime_config.ConfigError(
             "the restart checkpoint does not match the mesh of this run: " + "; ".join(problems))
     start, changed, dtype, field_dtype = {}, [], None, None
+    # 「FP32 状态 + 补偿阶段更新」：续出来的起点按状态的表示存成 FP32；换算仍在 FP64 里做
+    # （内能恢复留 FP64），算完再落到 FP32。别的策略下 dtype 就是 cons0 的精度，行为不变。
+    state_fp32 = config.state_fp32()
     for block, field in zip(blocks, fields):
-        dtype = np.asarray(block.cons0).dtype
+        dtype = np.float32 if state_fp32 else np.asarray(block.cons0).dtype
         field_dtype = field.dtype
         if single or len(blocks) == 1:
             inner = tuple(s.stop - s.start for s in block.grid.inner()[1:])
@@ -502,8 +569,9 @@ def restore_run(args, blocks, params, *, single, mesh=None):
                     "this run, the interior shapes differ, "
                     f"the checkpoint has {field.shape[1:]}, this run has {inner}")
         changed.append(field_dtype != dtype)
-        own = np.array(block.cons0)
-        own[block.grid.inner()] = np.asarray(conservative_of(field.astype(dtype), params))
+        own = np.array(block.cons0, dtype=dtype)
+        source = field.astype(np.float64) if state_fp32 else field.astype(dtype)
+        own[block.grid.inner()] = np.asarray(conservative_of(source, params), dtype=dtype)
         start[block.name] = own
     messages = []
     if unchecked:
@@ -512,21 +580,50 @@ def restore_run(args, blocks, params, *, single, mesh=None):
     note = legacy_case_note(meta, args.case)
     if note:
         messages.append(note)
-    if any(changed):
+    recorded_plan = meta.get("precision_plan")
+    plan_changed = recorded_plan is not None and recorded_plan != config.precision_plan()
+    if plan_changed:
+        # 检查点记了策略就必须和这一次的一样才对得上表示；不一样只提示，不静默改精度
+        messages.append(f"precision plan changed: the checkpoint was written with "
+                        f"{recorded_plan!r}, this run is {config.precision_plan()!r}; "
+                        f"the restarted values will change accordingly")
+    elif not state_fp32 and any(changed):
         messages.append(f"precision changed: the checkpoint is {field_dtype}, this run is {dtype}, "
                         f"the restarted values will change accordingly")
+    recorded_state = meta.get("state_representation")
+    if isinstance(recorded_state, dict):
+        # 记下来的表示也核一遍：版本不是这一版读的那一版只提示；策略没变而表示变了
+        # （记了表示、没记策略的检查点）同样提示
+        mine = "fp32+comp-fp32" if state_fp32 else "fp64"
+        if recorded_state.get("version") != 1:
+            messages.append(f"state representation version {recorded_state.get('version')!r} in "
+                            f"the checkpoint; this build reads version 1, the restarted values "
+                            f"may differ")
+        elif not plan_changed and recorded_state.get("state") not in (None, mine):
+            messages.append(f"state representation changed: the checkpoint was written with "
+                            f"{recorded_state.get('state')!r}, this run is {mine!r}; "
+                            f"the restarted values will change accordingly")
     return start, float(t), int(step), messages
 
 
 def checkpoint_meta(args, params, t, step, dt, viscous, mesh, ni=None):
     """检查点 ``_meta`` 的内容：原有的项不变，另加粘性开关、导数的阶数、精度和网格。
-    单块给 ``ni``（记作 ``N``）；多块不给。"""
+    单块给 ``ni``（记作 ``N``）；多块不给。
+
+    精度策略和状态的表示版本也记在这里（V1.0 计划 Step 8 精度专项）：``precision_plan`` 是
+    这次运行生效的策略名，``state_representation`` 记状态的表示（FP64，还是 FP32 状态加一份
+    FP32 补偿项）和它的版本号；续算按记下来的表示恢复，不静默改精度。
+    """
     from . import config
     meta = {"t": t, "step": step, "dt": dt, "case": args.case,
             "scheme": args.scheme, "gamma": params.gamma, "Re": params.Re,
             "Ama": params.Ama, "Ref_T": params.Ref_T, "Pr": params.Pr,
             "viscous": bool(viscous), "vis_order": args.vis_order,
-            "precision": config.precision_name(), "mesh": mesh}
+            "precision": config.precision_name(), "precision_plan": config.precision_plan(),
+            "state_representation": {
+                "version": 1,
+                "state": "fp32+comp-fp32" if config.state_fp32() else "fp64"},
+            "mesh": mesh}
     if ni is not None:
         meta["N"] = ni
     return meta

@@ -173,9 +173,9 @@ JSON 分十组，另有顶层的两个单值字段：
 |---|---|
 | `case` | `name`；内置网格的 `plate` 用的 `inflow_profile`（可以不给）、`p_grad`、`forcing_work`、`plate_x0`、`plate_x1`、`plate_h` |
 | `mesh` | `format`（`builtin`/`cgns`）、`file` |
-| `boundary` | `aoa`、`aoss`（自由来流的攻角、侧滑角，单位是度，缺省 0）；`wall_temperature`（壁面的无量纲温度，`external_flow` 必须给）；`inflow_profile`（入口剖面文件，网格有 `BCInflow` 面时必须给，见 1.3）；`inflow`（入口的模式：`profile` 是定常剖面，缺省；`digital_filter` 是数字滤波的湍流入口，见 1.3）；`outlet_ghost`（出口状态鬼层，`keep` 是缺省，`copy` 是零梯度）。这几项只有 JSON 能给，命令行没有对应的选项（入口剖面另可以用 `--inflow-profile`） |
+| `boundary` | `aoa`、`aoss`（自由来流的攻角、侧滑角，单位是度，缺省 0）；`wall_temperature`（壁面的无量纲温度，`external_flow` 必须给）；`inflow_profile`（入口剖面文件，网格有 `BCInflow` 面时必须给，见 1.3）；`inflow`（入口的模式：`profile` 是定常剖面，缺省；`digital_filter` 是数字滤波的湍流入口，见 1.3）；`outlet_ghost`（出口状态鬼层，`keep` 是缺省，`copy` 是零梯度）；`farfield_band`（远场侧是否开单侧差分带，布尔，缺省 `false`，只有 CGNS 网格能给，见 7.1.1）。这几项只有 JSON 能给，命令行没有对应的选项（入口剖面另可以用 `--inflow-profile`） |
 | `physics` | `Re`、`Ama`、`ref_t`、`pr`、`tw`（内置网格的 plate 用的壁温，缺省与来流同温） |
-| `numerics` | `scheme`、`vis_order`、`viscous`、`flux_scale`（CGNS 网格的三轴参考尺度，每张都要给，见 1.4）；`compile_cache`（持久化编译缓存，缺省 `false`）、`compile_cache_dir`（缓存目录，缺省 `<output.dir>/jax-cache`，见 1.6） |
+| `numerics` | `scheme`、`vis_order`、`viscous`、`flux_scale`（CGNS 网格的三轴参考尺度，每张都要给，见 1.4）；`precision_plan`（混合精度策略，缺省 `fp64`，见下）；`compile_cache`（持久化编译缓存，缺省 `false`）、`compile_cache_dir`（缓存目录，缺省 `<output.dir>/jax-cache`，见 1.6） |
 | `time` | `dt`（必填）、`end_time`、`restart`、`resetmean` |
 | `output` | `dir`、`kstep_show`、`kstep_save`、`rolling_plt` |
 | `collection` | `N_coll`、`time_coll`、`stridecoll`、`slices` |
@@ -184,6 +184,29 @@ JSON 分十组，另有顶层的两个单值字段：
 
 顶层的两个单值字段是 `precision`（`fp64` 或 `fp32`）和 `specificboundary`
 （`src/special_boundaries/` 下的脚本名，与 plate、channel 互斥；单块和多块都能配）。
+
+**混合精度**（`numerics.precision_plan`，V1.0 计划 Step 8 精度专项）：
+
+- `fp64`（缺省）：整条链都用当前精度。
+- `flux-fp32`：状态、RK 阶段组合、增量、时间和统计保持 FP64，只有通量链（分裂通量 → 界面重构 →
+  面差分 → 黏性通量 → 散度）降到 FP32，右端项 `du` 明确舍到 FP32。
+- `state-fp32-compensated`：通量链 FP32，状态本身也存 FP32，另带一份 FP32 的补偿项（表示值 =
+  状态 + 补偿项）。RK3 三个阶段改写成增量形式（`q1 = q + dt·du1`、`q2 = q + ¼·dt·(du1 + du2)`、
+  `q3 = q + dt·((du1 + du2)/6 + (2/3)·du3)`），增量在 FP64 里累加后一次舍入回 FP32：常状态
+  （右端项恒为 0）逐位保持，小于半个 ulp 的增量跨步攒在补偿项里、不被吞掉。右端项只读 FP32 的
+  状态。压力、温度、内能恢复、统计累加、度量和几何留 FP64。检查点多写每块一个补偿数组
+  `_comp{块号}`（内区），`_meta` 里记 `precision_plan` 和 `state_representation`（版本 1）；续算按
+  记下来的表示恢复，策略和检查点不一致时提示，不静默改精度。这个策略要求 x64 开着，不能和
+  `precision: fp32` 一起用（增量要在 FP64 里累加）。
+- 续算的表示策略（三个计划通用）：检查点存内区原始量。`fp64` 和 `flux-fp32` 的状态是 FP64，原始量
+  往返不逐位可逆（实测内能相对差约 1.8e-16、温度约 2.4e-16），所以续算的起点和连续跑不逐位相同；
+  `state-fp32-compensated` 在已验的同策略续算用例里（M10 中途续算、单块 Sod 续算），状态和补偿项与
+  连续跑逐位相同；检查点存的是原始量，读回时重建 FP32 守恒状态，这不是通用保证。检查点记的
+  `precision_plan`、`state_representation`（状态和版本）和这次运行不一样时，启动会提示；检查点里的
+  补偿项在不用它的计划下会被丢掉，也提示。读回来的补偿项按块号配对：键名必须是 `_comp0`、
+  `_comp1`…… 连续无缺号（`_comp00` 这种写法算重复的块号），每个数组是 FP32 且全部有限；不合
+  这些的报 `cannot restart from the checkpoint`，不把别的块号的数组静默配给这一块。这几条只在
+  这次运行要用补偿项时查；不用它的计划续算时只提示丢掉，不因为补偿项不合格而拒绝启动。
 
 优先级：程序默认值 → JSON → 显式命令行。显式与否由“参数是否出现在命令行”判断，
 不靠与默认值比较。需要显式关闭 JSON 里的布尔项时用 `--no-viscous`。
@@ -554,7 +577,9 @@ uv pip install --python D:/Desktop/ocfd2jax/.venv/Scripts/python.exe --no-deps -
 
 精度是按算例设的全局开关。`run` 算完或抛错以后，库把它还成你调用前的设置；`steps` 每交出
 一步以前也先还回去，下一次 `next` 再重新设上。所以取到一步之后，你自己的 JAX 运算用的还是
-你自己的精度，交错推进两种精度的算例也不串。
+你自己的精度，交错推进两种精度的算例也不串。混合精度的两个开关（`numerics.precision_plan`
+设的通量链 FP32、状态 FP32）同样是全局的，也一起还回去（2026-12-11 修：以前只还 x64，调用者
+自己的代码会带着上一个算例的策略跑）。
 
 **一个完整的例子。** 在工作区根目录下运行：
 
@@ -1110,7 +1135,12 @@ SIDS 字面是"全部外推"，与此不同；零梯度出流用 `outflow` 加 `
 消费该开关；内置 plate 与其他算例给出时会在配置解析阶段报错。
 `BCWallViscous*` 和其他 `BCInflow*` 类型不在执行子集内，拓扑校验点名拒绝。CGNS 不解析 `BCDataSet`。
 配 CGNS 网格的 `external_flow`，入口、远场原始量和壁温由 JSON 的 `boundary` 提供；
-其他算例的默认来流按各自配置确定。真实平板网格的一步三阶段 RHS 与末态已与
+其他算例的默认来流按各自配置确定。远场那一侧（平板网格是 j+）是否开原码的单侧差分带
+（`DIF_BOUND`）由 `boundary.farfield_band` 决定：缺省 `false`，`external_flow_faces` 把远场的
+`dif_band` 关掉，与 2026-12-09 之前的行为逐位相同（此时顶部几排的中心模板会读到清零的远场
+鬼层）；写 `true` 时保留 `mesh_cgns` 给的 `dif_band`，远场侧按单侧模板重构。两种情况下远场鬼层
+都清零（`halo_mode(FARFIELD)` 是 `HALO_ZERO`）。实测开带后 M10 粗网格的最低温度不再钉在顶部
+远场，网格尺度二阶差分稳定。真实平板网格的一步三阶段 RHS 与末态已与
 原码对拍签收，范围与待验项见 `docs/archive/experiment/step49_progress_2026-11-19.md`。
 读取器自己拒绝 `CellCenter`、`Rind>0`、`PointList`、`Periodic_t`、一般的 `GridConnectivity_t`
 和二维 zone。

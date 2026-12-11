@@ -115,10 +115,17 @@ def configure_compile_cache(args) -> None:
 def configure_runtime(args) -> None:
     """在创建任何 JAX 数组之前设置精度和编译缓存——两件事都必须在建数组以前定下来。
 
-    混合精度（``numerics.precision_plan``）也在这里定：通量链是否降到 FP32。
+    混合精度（``numerics.precision_plan``）也在这里定：通量链是否降到 FP32、状态是否也存 FP32。
     """
     configure_precision(args)
-    config.set_flux_fp32(getattr(args, "precision_plan", "fp64") == "flux-fp32")
+    plan = getattr(args, "precision_plan", "fp64")
+    config.set_flux_fp32(plan in ("flux-fp32", "state-fp32-compensated"))
+    config.set_state_fp32(plan == "state-fp32-compensated")
+    if config.state_fp32() and not jax.config.jax_enable_x64:
+        # 增量要在 FP64 里累加；x64 关着时 jnp.float64 就是 float32，补偿不起作用
+        raise SetupError("numerics.precision_plan=\"state-fp32-compensated\" needs float64 enabled: "
+                         "the stage increments are accumulated in FP64 (do not combine it with "
+                         "--fp32 / precision=float32)")
     configure_compile_cache(args)
 
 

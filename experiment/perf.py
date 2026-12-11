@@ -1646,9 +1646,11 @@ def _add_case_arguments(parser):
                         help="输出的根目录（缺省 <仓库上一级>/archive/"
                              "opencfd_jax_step8_perf_<日期>/）")
     parser.add_argument("--label", default="run", help="这次测量的名字（缺省 run）")
-    parser.add_argument("--precision-plan", choices=("fp64", "flux-fp32"), default="fp64",
+    parser.add_argument("--precision-plan",
+                        choices=("fp64", "flux-fp32", "state-fp32-compensated"), default="fp64",
                         help="混合精度方案（V1.0 计划 Step 8 精度专项）：flux-fp32 只把通量链降到 FP32，"
-                             "状态、RK 阶段组合、增量、时间和统计保持 --precision 给的精度")
+                             "状态、RK 阶段组合、增量、时间和统计保持 --precision 给的精度；"
+                             "state-fp32-compensated 连状态也存 FP32（另带一份 FP32 补偿项）")
     add_cache_arguments(parser)
 
 

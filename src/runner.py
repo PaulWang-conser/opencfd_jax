@@ -171,6 +171,32 @@ def _single_state(case, boundary, source):
 
 # ---- 启动 ----
 
+def _compensated_single(stepper, name, digital=False):
+    """「FP32 状态 + 补偿阶段更新」的 ``step_once``：多拿一份补偿项、多交回一份新的。
+
+    整步 jit 的实参顺序是 ``stepper(cons, comp, dt)``（带数字滤波时 ``stepper(cons, comp, dt,
+    inlet)``），见 :func:`multiblock.whole_step`。
+    """
+    if digital:
+        def step_once(q, c, dt, inlet):
+            field, comp, new_inlet, cold = stepper(q[name], c[name], dt, inlet)
+            return {name: field}, {name: comp}, new_inlet, cold
+        return step_once
+
+    def step_once(q, c, dt):
+        field, comp = stepper(q[name], c[name], dt)
+        return {name: field}, {name: comp}
+    return step_once
+
+
+def _compensated_multi(kernels):
+    """多块逐段调度那一边的补偿版 ``step_once``（:func:`multiblock.solve_step` 的 lean 路径）。"""
+    def step_once(q, c, dt):
+        trace = multiblock.solve_step(kernels, q, dt, lean=True, comp=c)
+        return trace.final, trace.comp
+    return step_once
+
+
 def check_output_intervals(args):
     """显示、存盘的间隔必须是正数。内置网格的命令行在选网格以后、建算例以前查（``main.run``），
     库接口在启动时查；CGNS 网格在入口就查（:func:`multiblock.enter`）。"""
@@ -194,6 +220,9 @@ def start(case: Case, *, boundary=None, source=None) -> StartedRun:
         started = _start_single(args, _single_state(case, boundary, source))
     else:
         started = _start_multi(args, case.setup, boundary, source)
+    if config.precision_plan() != "fp64":
+        # 混合精度：启动信息里多一行策略名（缺省 fp64 不打，不动现有各行的位置）
+        print(f"precision-plan={config.precision_plan()}")
     plan = slices.plan_for(args)          # 配了 collection 才有；块号和区间对着这一次的块核
     if plan is not None:
         slices.check(plan, started.blocks, getattr(args, "config_sources", None))
@@ -268,11 +297,49 @@ def start(case: Case, *, boundary=None, source=None) -> StartedRun:
                 where=f"block {blk.name}", case=args.case)}
             started = replace(started, cons=cons)
     _report_cfl(cons, started.blocks, started.params, args.dt)
+    comp = None
+    if config.state_fp32():
+        # 「FP32 状态 + 补偿阶段更新」（V1.0 计划 Step 8 精度专项）：状态按表示存成 FP32，
+        # 补偿项从检查点读回来（没有、或这次不是续算，就从零起）。
+        cons = {name: (q.astype(np.float32) if isinstance(q, np.ndarray)
+                       else jnp.asarray(q, dtype=jnp.float32))
+                for name, q in cons.items()}
+        comp = {name: jnp.zeros_like(q) for name, q in cons.items()}
+        if getattr(args, "restart", None):
+            try:
+                arrays = io.load_comp(args.restart)
+            except io.CheckpointError as exc:
+                raise SetupError(f"cannot restart from the checkpoint: {exc}") from exc
+            if arrays is None:
+                print("note: the restart checkpoint holds no compensation term; it starts at zero")
+            elif len(arrays) != len(started.blocks):
+                raise SetupError(
+                    "cannot restart from the checkpoint: it holds the compensation terms of "
+                    f"{len(arrays)} block(s) but this run has {len(started.blocks)}")
+            else:
+                for block, array in zip(started.blocks, arrays):
+                    inner = (5, block.grid.nk, block.grid.nj, block.grid.ni)
+                    if tuple(array.shape) != inner:
+                        raise SetupError(
+                            "cannot restart from the checkpoint: the compensation term of block "
+                            f"{block.name} has shape {tuple(array.shape)}, this run's interior "
+                            f"is {inner}")
+                    comp[block.name] = comp[block.name].at[block.grid.inner()].set(
+                        jnp.asarray(array, dtype=jnp.float32))
+        started = replace(started, comp=comp)
+    elif getattr(args, "restart", None):
+        # 别的策略续算：检查点里若带着补偿项（state-fp32-compensated 写的），这一路用不上，
+        # 明说它被丢掉，免得把续算当成和连续跑一样。只看键名、不读数组：这一路不用它，
+        # 补偿项不合格也不该拦住这次续算（sol 第 42 轮复审）
+        if io.has_comp(args.restart):
+            print("note: the restart checkpoint holds a compensation term; this run does not "
+                  "use it, it is dropped")
     compile_started = time.time()
-    _warm_up(started.step_once, cons, args.dt, args, t, started.where, inlet=started.inlet)
+    _warm_up(started.step_once, cons, args.dt, args, t, started.where, inlet=started.inlet,
+             comp=comp)
     # 所有编译都在预热那一步完成（见 _warm_up）：它花的时间就是编译耗时，打出来（jisen 2026-12-04 定）
     print(f"compile-time={time.time() - compile_started:.2f}s")
-    return replace(started, cons=cons, t=t, step=step,
+    return replace(started, cons=cons, t=t, step=step, comp=comp,
                    total_steps=step + io.steps_to_end(t, args.end_time, args.dt))
 
 
@@ -306,17 +373,25 @@ def _device_line() -> str:
     return f"device={jax.devices()[0].device_kind}"
 
 
-def _warm_up(step_once, cons, dt, args, t, where, inlet=None):
+def _warm_up(step_once, cons, dt, args, t, where, inlet=None, comp=None):
     """进循环以前先用起点状态空走一步、结果丢掉：所有编译都在这一步完成，编译出的错和第一步
     跑出来的错分得开。起点各拷一份再交出去：单块的整步 jit 会把输入的缓冲捐掉。两边都在续算、
     报 CFL 以后从实际起点预热（jisen 2026-12-02 定）。数字滤波的运行把入口的状态原样传给
     step_once（整步的 jit 不捐它，推进返回新的一份，原来那份不动），返回的新状态丢掉：预热
-    不能推进真实的状态。"""
+    不能推进真实的状态。``comp`` 是「FP32 状态 + 补偿阶段更新」的补偿项，同样各拷一份。"""
     try:
-        if inlet is None:
-            step_once({name: jnp.array(q) for name, q in cons.items()}, dt)
+        fresh = {name: jnp.array(q) for name, q in cons.items()}
+        if comp is None:
+            if inlet is None:
+                step_once(fresh, dt)
+            else:
+                step_once(fresh, dt, inlet)
         else:
-            step_once({name: jnp.array(q) for name, q in cons.items()}, dt, inlet)
+            fresh_comp = {name: jnp.array(c) for name, c in comp.items()}
+            if inlet is None:
+                step_once(fresh, fresh_comp, dt)
+            else:
+                step_once(fresh, fresh_comp, dt, inlet)
     except Exception as exc:
         raise RuntimeExecutionError(
             "runtime error (RHS warm-up): "
@@ -374,7 +449,9 @@ def _start_single(args, state) -> StartedRun:
         # 起点拷一份自己的：推进时整步的 jit 会把起点的缓冲捐出去，算例里存的那一份不能动它
         # （库接口拿同一个算例反复算，每次都要用它）
         cons={"b0": jnp.array(state.cons0)}, t=0.0, step=0, total_steps=0, prefix=prefix,
-        step_once=lambda q, dt: {"b0": stepper(q["b0"], dt)}, diagnose_template="",
+        step_once=(_compensated_single(stepper, "b0") if config.state_fp32()
+                   else lambda q, dt: {"b0": stepper(q["b0"], dt)}),
+        diagnose_template="",
         checkpoint_mesh=mesh, checkpoint_listing=listing, checkpoint_ni=grid.ni,
         effective_viscous=effective_viscous, where=f"grid={grid.ni}x{grid.nj}x{grid.nk}")
 
@@ -452,7 +529,10 @@ def _start_multi(args, setup, boundary, source=None) -> StartedRun:
         stepper = multiblock.whole_step(kernels)
         # 起点拷一份自己的：推进时整步的 jit 会把起点的缓冲捐出去，装配里存的那一份不能动它
         cons0 = {block.name: jnp.array(block.cons0)}
-        if block.execution.digital is None:
+        if config.state_fp32():
+            step_once = _compensated_single(stepper, block.name,
+                                            digital=block.execution.digital is not None)
+        elif block.execution.digital is None:
             step_once = lambda q, dt: {block.name: stepper(q[block.name], dt)}  # noqa: E731
         else:
             # 数字滤波：整步的 jit 多拿一个入口的状态，返回 (场, 新状态, 各行的最小温度)
@@ -461,7 +541,8 @@ def _start_multi(args, setup, boundary, source=None) -> StartedRun:
                 return {block.name: field}, new_inlet, cold
     else:
         cons0 = {block.name: block.cons0 for block in built.blocks}
-        step_once = lambda q, dt: multiblock.solve_step(kernels, q, dt, lean=True).final  # noqa: E731
+        step_once = (_compensated_multi(kernels) if config.state_fp32()
+                     else lambda q, dt: multiblock.solve_step(kernels, q, dt, lean=True).final)  # noqa: E731
     return StartedRun(
         args=args, blocks=built.blocks, params=params,
         cons=cons0, t=0.0, step=0, total_steps=0,

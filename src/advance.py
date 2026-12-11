@@ -55,6 +55,7 @@ class StartedRun:
     statistics: object = None          # 采样计划和累加器（src/statistics.py 的 Running）；没配 statistics 是 None
     digital: object = None             # 数字滤波入口的 Inlet；没开是 None（V1.0 计划 Step 7）
     inlet: object = None               # 入口在 tₙ 的 State；由 start 填（initial_state 或 restore）
+    comp: dict = None                  # 「FP32 状态 + 补偿阶段更新」的补偿项 {块名: 数组}；别的策略是 None
 
 
 def temperature_violation(count, first_flat, nj, nk):
@@ -82,6 +83,7 @@ def run(started: StartedRun, converted_sink=None):
     args, blocks, params = started.args, started.blocks, started.params
     cons, t, step = started.cons, started.t, started.step
     inlet = started.inlet              # 数字滤波入口在 tₙ 的状态；没开是 None
+    comp = started.comp                # 「FP32 状态 + 补偿阶段更新」的补偿项；别的策略是 None
     t0 = time.time()
     # 上一条显示行的时间和步号：两条显示行之间平均每步走多久。步号从起步的算起，续算时不是 0
     shown_at, shown_step = t0, step
@@ -90,12 +92,18 @@ def run(started: StartedRun, converted_sink=None):
         previous = t
         cold = None
         try:
-            if inlet is None:
-                cons = started.step_once(cons, dt)
+            if comp is None:
+                if inlet is None:
+                    cons = started.step_once(cons, dt)
+                else:
+                    # 数字滤波：状态跟着步走（V1.0 计划 Step 7）；cold 是 (非法点的个数, 第一个的
+                    # 展平位置)，由 temperature_violation 解出阶段和行
+                    cons, inlet, cold = started.step_once(cons, dt, inlet)
+            elif inlet is None:
+                # 补偿项跟着步走：step_once 多拿一份补偿项、多交回一份新的
+                cons, comp = started.step_once(cons, comp, dt)
             else:
-                # 数字滤波：状态跟着步走（V1.0 计划 Step 7）；cold 是 (非法点的个数, 第一个的
-                # 展平位置)，由 temperature_violation 解出阶段和行
-                cons, inlet, cold = started.step_once(cons, dt, inlet)
+                cons, comp, inlet, cold = started.step_once(cons, comp, dt, inlet)
         except Exception as exc:
             raise RuntimeExecutionError(
                 "runtime error (time stepping): "
@@ -156,6 +164,12 @@ def run(started: StartedRun, converted_sink=None):
             path = f"{args.out_dir}/{io.checkpoint_name(started.prefix, step)}"
             try:
                 extra, info = statistics.to_checkpoint(acc) if acc is not None else (None, None)
+                if comp is not None:
+                    # 补偿项跟着检查点走（V1.0 计划 Step 8 精度专项）：每块一个内区数组，
+                    # 表示和版本记在 _meta 的 state_representation 里
+                    extra = {**(extra or {}),
+                             **{f"_comp{index}": np.asarray(comp[block.name][block.grid.inner()])
+                                for index, block in enumerate(blocks)}}
                 meta = io.checkpoint_meta(
                     args, params, t, step, dt, viscous=started.effective_viscous,
                     mesh=started.checkpoint_mesh, ni=started.checkpoint_ni)

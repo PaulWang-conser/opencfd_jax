@@ -30,12 +30,17 @@ def _precision_for(args):
     精度是全局开关（``config.enable_x64`` / ``disable_x64``）。命令行一次进程只跑一个运行，
     用不着恢复；库里可以先后算多个算例，不恢复的话，上一个算例的精度会漏进调用者的代码。
     异常也要恢复：``run``/``load`` 半途抛错不能把调用者留在算例的精度里。
+    混合精度的两个开关（``config.set_flux_fp32`` / ``set_state_fp32``，由
+    ``init.configure_runtime`` 按 ``numerics.precision_plan`` 设）同样是全局的，一起还回去。
     """
     before = config.precision_name()
+    before_plan = (config.flux_fp32(), config.state_fp32())
 
     def restore():
         if config.precision_name() != before:
             (config.enable_x64 if before == "float64" else config.disable_x64)()
+        config.set_flux_fp32(before_plan[0])
+        config.set_state_fp32(before_plan[1])
 
     try:
         init.configure_runtime(args)      # 在恢复保护范围以内：初始化抛错也要把精度还回去
@@ -131,10 +136,13 @@ def steps(case, boundary=None, *, source=None):
     报 ``RuntimeExecutionError``（消息里有实得和期望的形状）。
 
     精度按算例设，但只在推进和换算时占着：每次 ``next`` 进来先记下调用者**当时**的全局
-    精度、设成算例的，交出以前还原成刚记下的那个。调用者在两次取步之间改自己的精度，
-    改动会被保留（不被生成器带回去）；生成器关闭或抛错时也还原到最近一次进入时的设置。
+    精度、设成算例的，交出以前还原成刚记下的那个。混合精度的两个开关
+    （``numerics.precision_plan``）同样记下、同样还回去。调用者在两次取步之间改自己的精度，
+    改动会被保留（不被生成器带回去）；取步中途抛错时还原到当次进入时的设置；交出以后调用者
+    再改的设置，关闭生成器时也不动（交出那一刻已经还清了）。
     """
     stream = before = None
+    before_plan = None               # 调用者当次进入时的混合精度开关，和 before 一起还回去
     saved = None                     # 存盘步接住的主机数组：推进循环已经换算好的那一份
 
     def _keep(converted):
@@ -146,12 +154,16 @@ def steps(case, boundary=None, *, source=None):
         saved = converted
 
     def _restore():
-        if before is not None and config.precision_name() != before:
-            (config.enable_x64 if before == "float64" else config.disable_x64)()
+        if before is not None:
+            if config.precision_name() != before:
+                (config.enable_x64 if before == "float64" else config.disable_x64)()
+            config.set_flux_fp32(before_plan[0])
+            config.set_state_fp32(before_plan[1])
 
     try:
         while True:
             before = config.precision_name()      # 调用者当次进入时的精度
+            before_plan = (config.flux_fp32(), config.state_fp32())
             init.configure_runtime(case.args)
             if stream is None:                    # 第一次进来：建算例、准备推进
                 started = runner.start(case, boundary=boundary, source=source)
@@ -167,6 +179,8 @@ def steps(case, boundary=None, *, source=None):
             else:                               # 不存盘的步：照旧换算，只取回一次
                 field = primitive(cons)
             _restore()
+            # 这一步已经还清了：交出以后调用者再改自己的设置，关闭时不要拿旧快照盖掉它
+            before = before_plan = None
             yield step, t, field
     finally:
         _restore()

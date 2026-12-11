@@ -267,7 +267,7 @@ def wall_jet(q, info):
   <li>读没有限制：<code>q</code> 是整块的数组，窗口外的值也读得到。注意接口旁边的鬼胞是上一轮交换写进来的，不是本阶段刚换的。</li>
 </ul>
 <div class="ok"><b>验收过</b>上面两条（远场的入射激波、壁面的射流）在五块的多块网格上，同一个函数交给五块和交给拼出来的整块，从同一份检查点起步各走两步，每一步的末态在四层里（全域、接口邻域、物理边界带、其余）都在阈值内；比的是原始变量 ρ、u、v、w、T，容差的算法和多块验收的同一套。无粘、粘性 CD8 各验了一遍。故意写错的两种写法（远场那条只在一块上生效、壁面那条拿本块下标当整块下标）都被对照抓到。见 <code>experiment/test_multiblock_real.py</code>。</div>
-<p>精度是按算例设的全局开关。库在交出结果以前、抛错以后都会把它还成你自己的设置，所以交错推进两种精度的算例也不串。</p>
+<p>精度是按算例设的全局开关。库在交出结果以前、抛错以后都会把它还成你自己的设置，所以交错推进两种精度的算例也不串。混合精度的两个开关（<code>numerics.precision_plan</code> 设的通量链 FP32、状态 FP32）同样是全局的，也一起还回去（2026-12-11 修：以前只还 x64，调用者自己的代码会带着上一个算例的策略跑）。</p>
 
 <h3>源项：往右端项里加一项</h3>
 <p>边界函数改的是状态，源项函数改的是右端项：它返回五个守恒量每单位时间的增量，每个子步在无粘、粘性项算完以后逐点加上去。单块专用，只能用关键字传；<code>boundary=</code> 和 <code>source=</code> 可以同时给。</p>
@@ -344,9 +344,9 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 <tr><th style="width:13%">组</th><th>字段</th></tr>
 <tr><td><code>case</code></td><td><code>name</code>，配 CGNS 网格时写 <code>external_flow</code>；内置平板另用 <code>inflow_profile</code>、<code>p_grad</code>、<code>forcing_work</code>、<code>plate_x0</code>、<code>plate_x1</code>、<code>plate_h</code></td></tr>
 <tr><td><code>mesh</code></td><td><code>format</code>（builtin 或 cgns，只给 file 时自动推断）、<code>file</code></td></tr>
-<tr><td><code>boundary</code></td><td><code>aoa</code>、<code>aoss</code>、<code>wall_temperature</code>、<code>outlet_ghost</code>、<code>inflow</code>。<code>inflow_profile</code>：网格有入口面时必给</td></tr>
+<tr><td><code>boundary</code></td><td><code>aoa</code>、<code>aoss</code>、<code>wall_temperature</code>、<code>outlet_ghost</code>、<code>farfield_band</code>、<code>inflow</code>。<code>inflow_profile</code>：网格有入口面时必给</td></tr>
 <tr><td><code>physics</code></td><td><code>Re</code>、<code>Ama</code>、<code>ref_t</code>、<code>pr</code>、<code>tw</code></td></tr>
-<tr><td><code>numerics</code></td><td><code>scheme</code>、<code>vis_order</code>、<code>viscous</code>、<code>flux_scale</code>（CGNS 网格必给，内置网格不能给）；<code>compile_cache</code>（持久化编译缓存，缺省 <code>false</code>）、<code>compile_cache_dir</code>（缓存目录，缺省 <code>&lt;output.dir&gt;/jax-cache</code>）</td></tr>
+<tr><td><code>numerics</code></td><td><code>scheme</code>、<code>vis_order</code>、<code>viscous</code>、<code>flux_scale</code>（CGNS 网格必给，内置网格不能给）；<code>precision_plan</code>（混合精度策略，缺省 <code>fp64</code>，见下）；<code>compile_cache</code>（持久化编译缓存，缺省 <code>false</code>）、<code>compile_cache_dir</code>（缓存目录，缺省 <code>&lt;output.dir&gt;/jax-cache</code>）</td></tr>
 <tr><td><code>time</code></td><td><code>dt</code>（必给）、<code>end_time</code>、<code>restart</code>、<code>resetmean</code></td></tr>
 <tr><td><code>output</code></td><td><code>dir</code>、<code>kstep_show</code>、<code>kstep_save</code>、<code>rolling_plt</code></td></tr>
 <tr><td><code>collection</code></td><td><code>N_coll</code>、<code>time_coll</code>、<code>stridecoll</code>、<code>slices</code></td></tr>
@@ -354,6 +354,8 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 <tr><td><code>digitalfilter</code></td><td><code>target</code>、<code>seed</code>（<code>inflow</code> 写 <code>digital_filter</code> 时必给）；<code>temperature</code>、<code>u0</code>、<code>period</code>、<code>initial</code>（可选，缺省 0、1、不给和 0）；<code>inflow</code> 写 <code>profile</code>（或者不写）时这一组不生效，留着不报错（见第 13 节）</td></tr>
 </table>
 <p>顶层另有两个单值字段：<code>precision</code>（<code>fp64</code> 缺省，或 <code>fp32</code>）和 <code>specificboundary</code>（特殊边界脚本名，第 6 节）。</p>
+<p><b>混合精度</b>（<code>numerics.precision_plan</code>，V1.0 计划 Step 8 精度专项）。<code>fp64</code>（缺省）整条链都用当前精度。<code>flux-fp32</code>：状态、RK 阶段组合、增量、时间和统计保持 FP64，只有通量链（分裂通量 → 界面重构 → 面差分 → 黏性通量 → 散度）降到 FP32，右端项 <code>du</code> 明确舍到 FP32。<code>state-fp32-compensated</code>：通量链 FP32，状态本身也存 FP32，另带一份 FP32 的补偿项（表示值 = 状态 + 补偿项）；RK3 三个阶段改写成增量形式（<code>q1 = q + dt·du1</code>、<code>q2 = q + ¼·dt·(du1 + du2)</code>、<code>q3 = q + dt·((du1 + du2)/6 + (2/3)·du3)</code>），增量在 FP64 里累加后一次舍入回 FP32：常状态（右端项恒为 0）逐位保持，小于半个 ulp 的增量跨步攒在补偿项里、不被吞掉；右端项只读 FP32 的状态。压力、温度、内能恢复、统计累加、度量和几何留 FP64。检查点多写每块一个补偿数组 <code>_comp{块号}</code>（内区），<code>_meta</code> 里记 <code>precision_plan</code> 和 <code>state_representation</code>（版本 1）；续算按记下来的表示恢复，策略和检查点不一致时提示，不静默改精度。这个策略要求 x64 开着，不能和 <code>precision: fp32</code> 一起用（增量要在 FP64 里累加）。</p>
+<p><b>续算的表示策略</b>（三个计划通用）：检查点存内区原始量。<code>fp64</code> 和 <code>flux-fp32</code> 的状态是 FP64，原始量往返不逐位可逆（实测内能相对差约 1.8e-16、温度约 2.4e-16），所以续算的起点和连续跑不逐位相同；<code>state-fp32-compensated</code> 在已验的同策略续算用例里（M10 中途续算、单块 Sod 续算），状态和补偿项与连续跑逐位相同；检查点存的是原始量，读回时重建 FP32 守恒状态，这不是通用保证。检查点记的 <code>precision_plan</code>、<code>state_representation</code>（状态和版本）和这次运行不一样时，启动会提示；检查点里的补偿项在不用它的计划下会被丢掉，也提示。读回来的补偿项按块号配对：键名必须是 <code>_comp0</code>、<code>_comp1</code>…… 连续无缺号（<code>_comp00</code> 这种写法算重复的块号），每个数组是 FP32 且全部有限；不合这些的报 <code>cannot restart from the checkpoint</code>，不把别的块号的数组静默配给这一块。这几条只在这次运行要用补偿项时查；不用它的计划续算时只提示丢掉，不因为补偿项不合格而拒绝启动。</p>
 <p><b>编译缓存。</b>每次启动都要重新追踪、编译一遍求解函数（单块 14～17 秒，多块 18～25 秒，和网格大小基本无关）。<code>numerics.compile_cache</code> 写 <code>true</code> 就把编好的可执行体存进 <code>numerics.compile_cache_dir</code>（缺省 <code>&lt;output.dir&gt;/jax-cache</code>），同一台机器、同一套配置第二次起直接读回来：单块的编译时间从 13 秒降到 0.7 秒，完整的启动 ystr 2.9～3.0 秒、x2 7.4～7.5 秒、t3 11.5～11.9 秒。数值不变——缓存键是降低后的程序加编译选项和设备环境，度量、入口剖面这些运行时传的参数不在键里。<b>这是进程级设置</b>：JAX 在第一次编译时建缓存对象，之后再改配置字段不生效，所以程序只在第一次编译以前按 <code>input.json</code> 设一次，同一个进程里后面再来的配置不切换、只打一行诊断；没给这个键就什么都不做，明确写 <code>false</code> 也不会去关已经开着的缓存。环境变量 <code>JAX_ENABLE_COMPILATION_CACHE</code> 或 <code>JAX_COMPILATION_CACHE_DIR</code> 是进程启动值，设过就听它们的。目录建不出来或写不进去就不开并打一行提示，运行照常。换了显卡型号、驱动、JAX/XLA 版本、精度、格式、边界函数或网格形状，缓存键就变了（不会算错，只是没省下）；编译时间不到 1 秒的小模块不进缓存，多块里那些分段 jit 有不少属于这种。</p>
 
 <h3>写字典和写 JSON 的两处不同</h3>
@@ -380,6 +382,7 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 <tr><td><code>aoa</code>、<code>aoss</code></td><td>自由来流的方向，单位度，缺省 0。</td></tr>
 <tr><td><code>wall_temperature</code></td><td>壁温，无量纲，网格有壁面时必给。</td></tr>
 <tr><td><code>outlet_ghost</code></td><td><code>keep</code>（原码的做法，缺省）或 <code>copy</code>（零梯度），见第 13 节。</td></tr>
+<tr><td><code>farfield_band</code></td><td>布尔，缺省 <code>false</code>，只有 CGNS 网格能给。<code>true</code> 时远场那一侧保留网格文件给的单侧差分带（<code>DIF_BOUND</code>）；缺省把它关掉，与 2026-12-09 之前的行为逐位相同。远场鬼层两种情况下都清零。</td></tr>
 </table>
 </section>
 

@@ -53,7 +53,8 @@ from .mesh import (COORD_KEYS, METRIC_KEYS, compute_metrics_from_coords,
                    pad_coords)
 from .mesh_cgns import (CgnsError, CgnsZone, bc_kind, check_extent, face_axes,
                         face_boundary, side_of_face)
-from .solver import inviscid_rhs, rk3_q1, rk3_q2, rk3_q3, scales_from_sizes
+from .solver import (inviscid_rhs, rk3_q1, rk3_q1_delta, rk3_q2, rk3_q2_delta, rk3_q3,
+                     rk3_q3_delta, scales_from_sizes)
 from .viscous import viscous_divergence, viscous_fluxes
 
 CUT, SELF = "cut", "self"             # 接口的类别：块间的普通切口、块内自连接（周期）
@@ -1198,7 +1199,8 @@ def build_blocks(topology, args, whole=None) -> BlockSet:
                 faces.append(face_boundary(side, PERIODIC, "in-block periodic"))
         faces = external_flow_faces(
             tuple(faces), args.boundary_wall_temperature,
-            getattr(args, "boundary_outlet_ghost", None) or "keep")
+            getattr(args, "boundary_outlet_ghost", None) or "keep",
+            bool(getattr(args, "boundary_farfield_band", False)))
         inlet = rows.get(zone.name)
         execution = boundary.build_block_execution(
             grid, faces, inflow=None if inlet is None else inlet.reshape(5, 1, grid.nj),
@@ -1496,6 +1498,9 @@ class StepTrace:
     ``inlet`` 是数字滤波入口在整步终点（tₙ+dt）的新状态；``cold`` 是 χ 不为 0 时中点和终点两份
     入口面上温度非法的标记归约成的 ``(非法点的个数, 第一个非法点在 (2, nj, nk) 里展平的位置)``
     （推进循环拿去停算），否则是 ``None``；没开数字滤波两个都是 ``None``。
+
+    ``comp`` 是「FP32 状态 + 补偿阶段更新」（:func:`config.state_fp32`）整步后的补偿项
+    {块名: 数组}，下一步的起点要带着它；别的策略下是 ``None``。
     """
 
     final: dict
@@ -1508,6 +1513,7 @@ class StepTrace:
     flux: tuple = ()
     inlet: Any = None
     cold: Any = None
+    comp: Any = None
 
 
 class BlockKernels:
@@ -1584,6 +1590,8 @@ class BlockKernels:
         # 已经编过时就传进来
         self.prepare, self.rhs = plain.prepare, plain.rhs
         self.q1, self.q2, self.q3, self.swap = plain.q1, plain.q2, plain.q3, plain.swap
+        # 「FP32 状态 + 补偿阶段更新」的三个阶段组合（config.state_fp32 打开时才有，否则是 None）
+        self.q1d, self.q2d, self.q3d = plain.q1d, plain.q2d, plain.q3d
         # 普通切口层的同步（挂了回调时才有）：各块准备好以后、交换以前走一步
         self.sync = plain.sync if built.sync_tables else None
         # 粘性关闭时不编这两个函数，求解函数与无粘时相同
@@ -1728,6 +1736,11 @@ def _plain_kernels(built: BlockSet, flux_scale, scheme="WENO7"):
                for block in built.blocks]
     rhs = [rhs_of(block) for block in built.blocks]
     q1, q2, q3 = jax.jit(rk3_q1), jax.jit(rk3_q2), jax.jit(rk3_q3)
+    # 「FP32 状态 + 补偿阶段更新」（config.state_fp32）：三个阶段改走增量形式，别的策略不编这三个
+    if config.state_fp32():
+        q1d, q2d, q3d = (jax.jit(rk3_q1_delta), jax.jit(rk3_q2_delta), jax.jit(rk3_q3_delta))
+    else:
+        q1d = q2d = q3d = None
     where = {block.name: n for n, block in enumerate(built.blocks)}
 
     def mover(plan):
@@ -1752,6 +1765,7 @@ def _plain_kernels(built: BlockSet, flux_scale, scheme="WENO7"):
     sync_plan = [(where[dst], where[src], d_idx, s_idx)
                  for src, dst, s_idx, d_idx in built.sync_tables]
     return SimpleNamespace(prepare=prepare, rhs=rhs, q1=q1, q2=q2, q3=q3,
+                           q1d=q1d, q2d=q2d, q3d=q3d,
                            swap=mover(swap_plan), sync=mover(sync_plan))
 
 
@@ -1775,7 +1789,7 @@ def compile_blocks(built: BlockSet, flux_scale, vis_order=None,
 
 
 def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
-               audit=False, inlet=None, lean=False) -> StepTrace:
+               audit=False, inlet=None, lean=False, comp=None) -> StepTrace:
     """推进一个整步（R30），返回这一步各个阶段的量。
 
     每个阶段按固定顺序：各块从自己的原始阶段态出发完成物理准备；全块都准备好后，
@@ -1805,6 +1819,11 @@ def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
     直接输出“无粘 + 黏性”的合计（``kernels.divergence_sum``），黏性分项不落地。数值与
     ``lean=False`` 逐位相同，接口交换和切口同步的读序不变。``audit=True`` 的调用照旧
     什么都留，两者不能同时给。
+
+    ``comp`` 是「FP32 状态 + 补偿阶段更新」（:func:`config.state_fp32`）的补偿项 {块名: 数组}：
+    这个策略下状态按 FP32 存，整步的起点是 ``cons + comp``，三个阶段改走增量形式
+    （:func:`solver.rk3_q1_delta` 等），交回的 ``StepTrace.comp`` 是整步后的新补偿项。
+    别的策略下它必须是 ``None``（缺省），路径与以前完全一样。
     """
     if lean and audit:
         # 守卫放在最前面：早于数字滤波入口状态的推进和任何块调度（sol 第 33 轮）
@@ -1862,6 +1881,19 @@ def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
         return audit_collinear(tables, dict(zip(names, ready)), dict(zip(names, state)))
 
     raw = [cons[name] for name in names]
+    compensated = config.state_fp32()
+    if compensated and kernels.q1d is None:
+        # 块集里的求解函数是按当时的策略编的：策略后打开的话增量形式的三个函数没编
+        raise SetupError("solve_step: numerics.precision_plan is state-fp32-compensated but these "
+                         "kernels were compiled without the compensated stage functions; build "
+                         "the kernels after init.configure_runtime set the plan")
+    carry, kept = None, None
+    if compensated:
+        # 状态按表示存成 FP32（调用方给别的精度也照存）；补偿项缺省从零起
+        raw = [jnp.asarray(q, dtype=jnp.float32) for q in raw]
+        carry = [jnp.zeros_like(q) if comp is None else jnp.asarray(comp[name], jnp.float32)
+                 for name, q in zip(names, raw)]
+        kept = []                    # 增量形式要用到前两个阶段的右端项：三个都留到整步末尾
     force, viscous, fluxes, prepared, audits = [], [], [], [], []
     stage, first, second = raw, None, None
     for index in range(3):
@@ -1894,35 +1926,49 @@ def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
             force.append(dict(zip(names, du)))
             prepared.append(dict(zip(names, state)))
             audits.append(get_audit(ready, state))
+        if compensated:
+            kept.append(du)           # 增量形式：这一阶段的右端项留到整步末尾（引用在 kept 里）
         if index == 0:
-            first = [kernels.q1(raw[n], dt, du[n]) for n in range(count)]
+            first = ([kernels.q1d(raw[n], carry[n], dt, du[n]) for n in range(count)]
+                     if compensated else [kernels.q1(raw[n], dt, du[n]) for n in range(count)])
             stage = first
             if lean:
                 del du                # 第一阶段的右端项：q1 读完就没有读者了
         elif index == 1:
-            second = [kernels.q2(raw[n], dt, first[n], du[n]) for n in range(count)]
+            second = ([kernels.q2d(raw[n], carry[n], dt, kept[0][n], du[n]) for n in range(count)]
+                      if compensated else [kernels.q2(raw[n], dt, first[n], du[n]) for n in range(count)])
             stage = second
             if lean:
                 del du, first         # q2 读完：第一阶段的右端项和阶段态都没有读者了
-    if lean:
-        last, stage = du, None       # 放掉第二阶段态在 stage 上的最后一份引用
+    comp_final = None
+    if compensated:
+        third, comp_out = [], []
+        for n in range(count):
+            q3, c3 = kernels.q3d(raw[n], carry[n], dt, kept[0][n], kept[1][n], kept[2][n])
+            third.append(q3)
+            comp_out.append(c3)
+        comp_final = dict(zip(names, comp_out))
+        del kept, carry, comp_out
     else:
-        last = [force[2][name] for name in names]
-    third = [kernels.q3(raw[n], dt, second[n], last[n]) for n in range(count)]
-    if lean:
-        del du, last, second, raw    # q3 读完：整步起点、两个阶段态和第三阶段的右端项都放手
+        if lean:
+            last, stage = du, None   # 放掉第二阶段态在 stage 上的最后一份引用
+        else:
+            last = [force[2][name] for name in names]
+        third = [kernels.q3(raw[n], dt, second[n], last[n]) for n in range(count)]
+        if lean:
+            del du, last, second, raw    # q3 读完：整步起点、两个阶段态和第三阶段的右端项都放手
     ready, state = get_ready(third, inlet_end.history) if inlet is not None else get_ready(third)
     if lean:
         del third, ready
         return StepTrace(final=dict(zip(names, state)), du=(), prepared=(), q1={}, q2={},
-                         audits=(), inlet=inlet_end, cold=cold)
+                         audits=(), inlet=inlet_end, cold=cold, comp=comp_final)
     prepared.append(dict(zip(names, state)))
     audits.append(get_audit(ready, state))
     return StepTrace(final=dict(zip(names, state)), du=tuple(force),
                      prepared=tuple(prepared), q1=dict(zip(names, first)),
                      q2=dict(zip(names, second)), audits=tuple(audits),
                      viscous=tuple(viscous), flux=tuple(fluxes),
-                     inlet=inlet_end, cold=cold)
+                     inlet=inlet_end, cold=cold, comp=comp_final)
 
 
 def whole_step(kernels: BlockKernels):
@@ -1934,8 +1980,24 @@ def whole_step(kernels: BlockKernels):
     数字滤波的块集（``kernels.digital`` 不是 ``None``）编出来的函数是 ``step(cons, dt, inlet) ->
     (场, 新入口状态, 各行的最小温度)``：cons 仍然捐出，入口的状态是数据类的不可变值，推进返回
     新的一份，不捐。
+
+    「FP32 状态 + 补偿阶段更新」（:func:`config.state_fp32`）多一个实参、也多交回一项：
+    ``step(cons, comp, dt) -> (场, 新补偿项)``（带数字滤波时 ``step(cons, comp, dt, inlet) ->
+    (场, 新补偿项, 新入口状态, 各行的最小温度)``），状态和补偿项都捐出去。
     """
     name = kernels.names[0]
+    if config.state_fp32():
+        if kernels.digital is not None:
+            return jax.jit(
+                lambda cons, comp, dt, inlet: (
+                    lambda trace: (trace.final[name], trace.comp[name],
+                                   trace.inlet, trace.cold))(
+                    solve_step(kernels, {name: cons}, dt, inlet=inlet, comp={name: comp})),
+                donate_argnums=(0, 1))
+        return jax.jit(
+            lambda cons, comp, dt: (lambda trace: (trace.final[name], trace.comp[name]))(
+                solve_step(kernels, {name: cons}, dt, comp={name: comp})),
+            donate_argnums=(0, 1))
     if kernels.digital is not None:
         return jax.jit(
             lambda cons, dt, inlet: (lambda trace: (trace.final[name], trace.inlet, trace.cold))(
@@ -1946,12 +2008,15 @@ def whole_step(kernels: BlockKernels):
 
 
 def solve(kernels: BlockKernels, dt, steps: int, initial=None, order=None,
-          audit=False, inlet=None) -> list:
+          audit=False, inlet=None, comp=None) -> list:
     """串行推进 ``steps`` 个整步，返回每一步的量。``initial`` 缺省是各块的默认初场。
 
     ``inlet`` 是数字滤波入口在 t₀ 的状态（V1.0 计划 Step 7，比如 ``started.inlet``）：
     ``kernels.digital`` 不是 ``None`` 时必须给，每一步把上一步交回的 ``trace.inlet`` 接下去；
-    没开数字滤波时必须是 ``None``，路径与以前完全一样。"""
+    没开数字滤波时必须是 ``None``，路径与以前完全一样。
+
+    ``comp`` 是「FP32 状态 + 补偿阶段更新」的起始补偿项 {块名: 数组}（缺省从零起）；这个策略下
+    每一步把上一步交回的 ``trace.comp`` 接下去，别的策略下它一直是 ``None``。"""
     if kernels.digital is not None and inlet is None:
         raise SetupError("a digital-filter inlet must be carried through the steps: pass the "
                          "inlet state (for example started.inlet) to solve()")
@@ -1959,10 +2024,11 @@ def solve(kernels: BlockKernels, dt, steps: int, initial=None, order=None,
         block.name: block.cons0 for block in kernels.blocks}
     traces = []
     for _ in range(steps):
-        trace = solve_step(kernels, cons, dt, order=order, audit=audit, inlet=inlet)
+        trace = solve_step(kernels, cons, dt, order=order, audit=audit, inlet=inlet, comp=comp)
         traces.append(trace)
         cons = trace.final
         inlet = trace.inlet
+        comp = trace.comp
     return traces
 
 

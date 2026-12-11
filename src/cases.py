@@ -112,15 +112,19 @@ def inlet_profile(args, inlet_sides, nj, params):
         raise _profile_error(args, str(exc)) from exc
 
 
-def external_flow_faces(faces, wall_temperature, outlet_ghost="keep"):
-    """external_flow（CGNS 外部网格）的面改写：壁面等温并带壁温，远场关带。
+def external_flow_faces(faces, wall_temperature, outlet_ghost="keep", farfield_band=False):
+    """external_flow（CGNS 外部网格）的面改写：壁面等温并带壁温，远场缺省关带。
 
     ``outlet_ghost="copy"`` 时出口的状态鬼层改成零梯度延拓；缺省保持原值
     （原码口径）。只改状态鬼层，黏性通量 Ev 的出口鬼层仍清零。
+
+    ``farfield_band=True`` 时不再把远场的 ``dif_band`` 关掉，保留网格文件给的
+    单侧差分带（CGNS 的远场缺省是开的）。缺省 False 与改动前逐位相同：远场鬼层
+    清零的前提是「该侧开单侧带」，关带时顶部几排的中心模板会读到 0 鬼层。
     """
     return tuple(replace(f, thermal="isothermal", params={"Tw": wall_temperature})
                  if f.kind == WALL else
-                 replace(f, dif_band=False) if f.kind == FARFIELD else
+                 replace(f, dif_band=False) if (f.kind == FARFIELD and not farfield_band) else
                  replace(f, params={"halo": "copy"})
                  if (f.kind in (OUTFLOW, NONREFLECTING)
                      and outlet_ghost == "copy") else f

@@ -9,7 +9,10 @@
     p     候选多项式在 FP32 里算
     mix   加权求和与除法在 FP32 里算
     fd    面求和、差分和 /h 在 FP32 里算
-    base  局部中心化：先减一个公共基值再重构，差分直接对偏差做（基值在差分里解析地消掉）
+    base  全域中心化：先减全域均值再重构（基值在差分里解析地消掉）
+    local 逐面中心化：每个面先减本模板的中心值 s3（减法在 FP64 里做），后面各段都在
+          O(h) 的偏差上算；权重对常数平移不变，面通量 = s3 + 偏差的重构值
+    du32  右端项算完再舍到 FP32（生产口径里右端项最后那一步）
 
 另外三行整体对照：fp64（生产公式）、fp64-stable（FP64 下用稳定权重公式）、fp32（各段全 FP32 +
 稳定权重，等价于现在的 FP32 档）。**全部开关关掉时本文件的重构与 ``schemes._weno7_face_P``
@@ -60,9 +63,16 @@ def weno7_face_segmented(g, eps, *, in32=False, w32=False, p32=False, mix32=Fals
     """
     if in32:
         g = g.astype(F32).astype(F64)
-    if base is not None:
-        g = g - base                                   # 局部中心化：先减公共基值
+    if base is not None and not isinstance(base, str):
+        g = g - base                                   # 全域中心化：先减公共基值
     s0, s1, s2, s3, s4, s5, s6 = schemes._slice8(g, -3)[:7]
+    ref = None
+    if base == "local":
+        # 逐面中心化：每个面先减掉本模板的中心值 s3。减法在 FP64 里做（偏差量级 O(h)），
+        # 后面各段都在偏差上算；S_k 对常数平移不变（权重不受影响），q_k 的常数部分
+        # （系数和 = 12）正好还原成 ref，所以面通量 = ref + 偏差的重构值。
+        ref = s3
+        s0, s1, s2, s3, s4, s5, s6 = (s - ref for s in (s0, s1, s2, s3, s4, s5, s6))
 
     # ---- 权重段：S_k、b_k、a_k、Σa ----
     wd = F32 if w32 else F64
@@ -111,7 +121,8 @@ def weno7_face_segmented(g, eps, *, in32=False, w32=False, p32=False, mix32=Fals
     a0m, a1m, a2m, a3m, amm = (x.astype(md) for x in (a0, a1, a2, a3, am))
     q0m, q1m, q2m, q3m = (x.astype(md) for x in (q0, q1, q2, q3))
     p = q0m * a0m + q1m * a1m + q2m * a2m + q3m * a3m
-    return (p / (12.0 * amm)).astype(F64)
+    out = (p / (12.0 * amm)).astype(F64)
+    return out if ref is None else ref + out
 
 
 def du_from_faces(face, h, *, fd32=False):
@@ -137,6 +148,12 @@ VARIANTS = [
     ("fp32+base",       dict(in32=True, w32=True, p32=True, mix32=True, fd32=True, stable=True,
                              base="mean")),
     ("fp64+base",       dict(base="mean")),
+    # 逐面中心化（base="local"）：输入不降到 FP32，中心化在 FP64 里做，偏差量级 O(h)；
+    # du32 是生产口径里「右端项最后舍到 FP32」那一步。
+    ("fp32+local",      dict(w32=True, p32=True, mix32=True, stable=True, base="local")),
+    ("fp32+local+du32", dict(w32=True, p32=True, mix32=True, stable=True, base="local",
+                             du32=True)),
+    ("fp64+local",      dict(base="local")),
 ]
 
 
@@ -163,14 +180,17 @@ def run_variant(name, options, sizes, mean, amp, eps):
     options = dict(options)
     base_mode = options.pop("base", None)
     fd32 = options.pop("fd32", False)               # 面差分那一段归 du_from_faces
+    du32 = options.pop("du32", False)               # 右端项最后舍到 FP32（生产口径）
     out, out_face = {}, {}
     for n in sizes:
         h = 2.0 * math.pi / n
         x, g = field(n, mean, amp)
         ghosts = periodic(g)
-        base = jnp.mean(g) if base_mode == "mean" else None
+        base = jnp.mean(g) if base_mode == "mean" else base_mode
         face = weno7_face_segmented(ghosts, eps, base=base, **options)
         du = du_from_faces(face, h, fd32=fd32)
+        if du32:
+            du = du.astype(F32).astype(F64)
         exact = -amp * jnp.cos(x)
         out[n] = float(jnp.sqrt(jnp.mean((du - exact) ** 2)))
         ref = reference_face(n, mean, amp, eps, base_mode)
@@ -235,7 +255,8 @@ def main(argv=None) -> int:
         print(f"{name:<16}" + "".join(f"{face_errors[name][n]:>12.3e}" for n in sizes))
     print()
     print("说明：fp64 是生产公式；fp32 各段全在 FP32 里（等价于现在的 FP32 档）；in/w/p/mix/fd 每次只降一段；")
-    print("      base 是先减全域均值再重构、差分直接对偏差做（基值在差分里解析地消掉）。")
+    print("      base 是先减全域均值再重构（基值在差分里解析地消掉）；local 是逐面减本模板中心值 s3，")
+    print("      各段都在 O(h) 的偏差上算；du32 是右端项算完再舍到 FP32（生产口径）。")
     print("      面通量不是面点值（见 run_variant 的说明），所以比的是相对 FP64 通量的偏差。")
     return 0
 

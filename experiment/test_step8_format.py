@@ -113,10 +113,14 @@ def test_meta_lists_the_new_settings_and_keeps_the_old_ones(tmp_path):
         key: value for key, value in off_meta.items() if key != "viscous"}
     assert on_meta["vis_order"] == args.vis_order and on_meta["precision"] == config.precision_name()
     assert on_meta["mesh"] == {"format": "cgns", "file": str(step7.SOURCE)}
-    # 原有的项不变；V1.0 计划 Step 3.5 起一块的 CGNS 运行按多块的写法存，不再记 N
+    # 原有的项不变；V1.0 计划 Step 3.5 起一块的 CGNS 运行按多块的写法存，不再记 N；
+    # Step 8 精度专项起另记精度策略和状态的表示版本（precision_plan、state_representation）
     params = step7.reference().case["params"]
     assert set(on_meta) == {"t", "step", "dt", "case", "scheme", "gamma", "Re", "Ama",
-                            "Ref_T", "Pr", "viscous", "vis_order", "precision", "mesh"}
+                            "Ref_T", "Pr", "viscous", "vis_order", "precision",
+                            "precision_plan", "state_representation", "mesh"}
+    assert on_meta["precision_plan"] == "fp64"
+    assert on_meta["state_representation"] == {"version": 1, "state": "fp64"}
     assert on_meta["step"] == 1 and on_meta["t"] == pytest.approx(DT)
     assert on_meta["dt"] == pytest.approx(DT) and on_meta["case"] == "external_flow"
     assert on_meta["scheme"] == "WENO7"

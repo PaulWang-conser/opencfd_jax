@@ -28,6 +28,7 @@ jisen 2026-11-27 定的：在自己的 Python 里 ``import oj``，读 ``input.js
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import jax.numpy as jnp
 import numpy as np
@@ -374,8 +375,8 @@ def test_the_caller_keeps_his_own_precision_between_steps(tmp_path):
 
 def test_a_step_generator_respects_precision_changes_in_the_gap(tmp_path):
     """第 4 轮复审必须改 1：调用者在两次取步之间**主动改**自己的精度，改动被保留——
-    第二步交出后他停在改后的精度上；暂停后关闭、推进抛错，也还原到最近一次进入时的
-    设置。"""
+    第二步交出后他停在改后的精度上。第 43 轮：交出那一刻已经还清，关闭生成器时不再拿
+    上一次进入时的快照去盖调用者后来改的设置。"""
     two = {"time.end_time": 2 * DT}
     case = _load(tmp_path, _config(tmp_path / "chg", **two), "chg")
     stream = oj.steps(case)
@@ -388,9 +389,8 @@ def test_a_step_generator_respects_precision_changes_in_the_gap(tmp_path):
         assert np.asarray(field["iblk0"]).dtype == np.float64  # 交出的流场仍是算例精度算的
     finally:
         config.enable_x64()                          # 测试自己收尾
-    stream.close()                                   # 生成器关闭：还原到最近一次进入时的设置
-    assert config.precision_name() == "float32"      # 当时调用者是 FP32，就保留 FP32
-    config.enable_x64()                              # 测试自己收尾
+    stream.close()                                   # 交出那一刻已经还清：关闭不动调用者的设置
+    assert config.precision_name() == "float64"      # 调用者自己改回的 FP64 保留
 
 
 def test_an_advance_error_gives_the_current_precision_back(tmp_path, monkeypatch):
@@ -434,6 +434,144 @@ def test_a_failing_case_gives_the_precision_back(tmp_path):
     with pytest.raises(RuntimeExecutionError):
         oj.run(_fp32(tmp_path, "out"), boundary=lambda q, info: q[0, 0, 0, 0, 0, 0])
     assert config.precision_name() == "float64"
+
+
+# ---- 5b. 混合精度的两个开关也要还回去（sol 第 42 轮）----
+
+def test_the_precision_context_gives_the_plan_back():
+    """``_precision_for`` 退出时除了 x64，混合精度的两个开关也要还回去；调用者自己开着的
+    开关原样还回去；里面抛错也还。"""
+    assert (config.flux_fp32(), config.state_fp32()) == (False, False)
+    with library._precision_for(SimpleNamespace(precision_plan="state-fp32-compensated")):
+        assert (config.flux_fp32(), config.state_fp32()) == (True, True)
+    assert (config.flux_fp32(), config.state_fp32(), config.precision_plan()) == (
+        False, False, "fp64")
+    config.set_flux_fp32(True)                       # 调用者自己开着通量链 FP32
+    try:
+        with library._precision_for(SimpleNamespace(precision_plan="fp64")):
+            assert config.flux_fp32() is False
+        assert (config.flux_fp32(), config.state_fp32()) == (True, False)
+        with pytest.raises(RuntimeError):
+            with library._precision_for(SimpleNamespace(precision_plan="state-fp32-compensated")):
+                raise RuntimeError("boom")
+        assert (config.flux_fp32(), config.state_fp32()) == (True, False)
+    finally:
+        config.set_flux_fp32(False)
+
+
+def test_the_precision_plan_of_one_case_does_not_leak(tmp_path):
+    """先跑带混合精度的算例，再跑不带策略的算例：全局开关还是 fp64。"""
+    plain = _load(tmp_path, _config(tmp_path / "plain"), "plain")
+    cfg = _config(tmp_path / "plan")
+    cfg["numerics"]["precision_plan"] = "state-fp32-compensated"
+    plan = _load(tmp_path, cfg, "plan")
+    assert (config.flux_fp32(), config.state_fp32()) == (False, False)   # load 不留开关
+    _one(oj.run(plan))
+    assert (config.flux_fp32(), config.state_fp32(), config.precision_plan()) == (
+        False, False, "fp64")
+    assert np.asarray(_one(oj.run(plain))).dtype == np.float64
+
+
+def test_the_caller_keeps_his_own_plan_between_steps(tmp_path):
+    """``steps`` 交出结果的间隙里，两个开关是调用者的；交错取步、提前关闭都不串。"""
+    two = {"time.end_time": 2 * DT}
+    plain = _load(tmp_path, _config(tmp_path / "a", **two), "a")
+    cfg = _config(tmp_path / "b", **two)
+    cfg["numerics"]["precision_plan"] = "state-fp32-compensated"
+    plan = _load(tmp_path, cfg, "b")
+    first, second = oj.steps(plain), oj.steps(plan)
+    assert (config.flux_fp32(), config.state_fp32()) == (False, False)
+    next(first), next(second)
+    assert (config.flux_fp32(), config.state_fp32()) == (False, False)
+    next(first), next(second)
+    assert (config.flux_fp32(), config.state_fp32()) == (False, False)
+    second.close()                                  # 提前关闭：还原
+    assert (config.flux_fp32(), config.state_fp32()) == (False, False)
+    first.close()
+
+
+def test_a_step_generator_respects_plan_changes_in_the_gap(tmp_path):
+    """调用者在两次取步之间自己打开通量链 FP32：交出后停在他改后的设置上；关闭时还原到
+    最近一次进入时的设置（和 x64 一样）。"""
+    two = {"time.end_time": 2 * DT}
+    case = _load(tmp_path, _config(tmp_path / "chg", **two), "chg")
+    stream = oj.steps(case)
+    next(stream)
+    assert config.precision_plan() == "fp64"
+    config.set_flux_fp32(True)
+    try:
+        next(stream)
+        assert (config.flux_fp32(), config.state_fp32()) == (True, False)
+        stream.close()                               # 当时调用者开着通量链 FP32，就保留它
+        assert (config.flux_fp32(), config.state_fp32()) == (True, False)
+    finally:
+        config.set_flux_fp32(False)
+
+
+def test_a_failing_case_gives_the_plan_back(tmp_path):
+    """带混合精度的算例在 run 里抛错，调用者不留在那个策略上。"""
+    assert config.precision_plan() == "fp64"        # 前置：调用者以 fp64 进入
+    cfg = _config(tmp_path / "bad")
+    cfg["numerics"]["precision_plan"] = "state-fp32-compensated"
+    cfg["specificboundary"] = "absent.py"
+    bad = _load(tmp_path, cfg, "bad")                # load 时不查脚本
+    with pytest.raises(SetupError, match="script does not exist"):
+        oj.run(bad)
+    assert (config.flux_fp32(), config.state_fp32(), config.precision_plan()) == (
+        False, False, "fp64")
+
+
+def test_an_advance_error_gives_the_plan_back(tmp_path, monkeypatch):
+    """推进中途抛错：混合精度的两个开关也还原到当次进入时的设置（和 x64 那条一样）。"""
+    two = {"time.end_time": 2 * DT, "output.kstep_save": 1}
+    cfg = _config(tmp_path / "adv", **two)
+    cfg["numerics"]["precision_plan"] = "state-fp32-compensated"
+    case = _load(tmp_path, cfg, "adv")
+    real, calls = io.save_checkpoint, {"n": 0}
+
+    def flaky(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise OSError("第二次存盘失败")
+        return real(*args, **kwargs)
+    monkeypatch.setattr(io, "save_checkpoint", flaky)
+
+    stream = oj.steps(case)
+    next(stream)                                     # 第一步：存盘放行，交出后是调用者的设置
+    assert (config.flux_fp32(), config.state_fp32()) == (False, False)
+    with pytest.raises(RuntimeExecutionError, match="第二次存盘失败"):
+        next(stream)                                 # 第二步：存盘抛错
+    assert (config.flux_fp32(), config.state_fp32(), config.precision_plan()) == (
+        False, False, "fp64")
+
+
+def test_a_step_generator_that_never_started_changes_nothing(tmp_path):
+    """生成器建了没取过步就关闭：什么都不改，调用者自己开着的开关也不动。"""
+    case = _load(tmp_path, _config(tmp_path / "idle"), "idle")
+    stream = oj.steps(case)
+    config.set_flux_fp32(True)
+    try:
+        stream.close()
+        assert (config.flux_fp32(), config.state_fp32()) == (True, False)
+    finally:
+        config.set_flux_fp32(False)
+
+
+def test_closing_after_the_caller_changed_his_settings_keeps_them(tmp_path):
+    """取一步、调用者在交出以后改自己的设置、直接关闭（中间没有第二次 ``next``）：关闭时
+    不动他的设置（交出那一刻已经还清了，不该拿旧快照再盖一次）。"""
+    case = _load(tmp_path, _config(tmp_path / "close"), "close")
+    stream = oj.steps(case)
+    next(stream)
+    config.set_flux_fp32(True)
+    config.disable_x64()
+    try:
+        stream.close()
+        assert (config.flux_fp32(), config.state_fp32()) == (True, False)
+        assert config.precision_name() == "float32"
+    finally:
+        config.set_flux_fp32(False)
+        config.enable_x64()
 
 
 def test_a_single_zone_mesh_needs_the_reference_scale(tmp_path):
