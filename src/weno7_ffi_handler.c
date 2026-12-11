@@ -5,13 +5,19 @@
  * 不做同步、不分配显存、不碰 Python。
  *
  * 签名：XLA_FFI_Error* handler(XLA_FFI_CallFrame*)
- *   输入 2 个（正、负分裂通量 g，各 (rows, nx+2*LAP) 行主序），输出 2 个（各自的面通量）。
- *   属性：rows(int) nx(int) eps(double)
+ *   输入 2 个（正、负分裂通量 g，各 (rows, nx+2*LAP) 行主序），输出 2 个（各自的面通量，
+ *   各 (rows, nx+1)）。属性：rows(int) nx(int) eps(double)。
+ *
+ * launch 以前逐项核对：两入两出的 dtype 和元素数、三个属性都在且类型对、eps 有限且为正、
+ * 核里的 int 索引放得下。哪一项不对就返回 FFI 错误，不启动核。
  *
  * 注册时 XLA 会带着 metadata 扩展调一次 handler，要 handler 自己报 API 版本和 traits；
  * 不报的话版本是 0.0，注册直接被拒（报错还是 nanobind 翻译不了的那种）。
  */
 #include <dlfcn.h>
+#include <limits.h>
+#include <math.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -20,9 +26,12 @@
 
 #include "xla/ffi/api/c_api.h"
 
-/* 和核里的 FPT、启动的 block 尺寸必须一致，由 Python 侧编译时用 -D 传进来。 */
+/* 和核里的 FPT、LAP、启动的 block 尺寸必须一致，由 Python 侧编译时用 -D 传进来。 */
 #ifndef WENO7_FFI_FPT
 #define WENO7_FFI_FPT 4
+#endif
+#ifndef WENO7_FFI_LAP
+#define WENO7_FFI_LAP 4
 #endif
 #ifndef WENO7_FFI_BLOCK
 #define WENO7_FFI_BLOCK 128
@@ -32,6 +41,7 @@ typedef int CUresult;
 typedef void *CUmodule;
 typedef void *CUfunction;
 typedef void *CUstream;
+typedef void *CUcontext;
 
 static void *g_lib = NULL;
 static CUresult (*p_cuModuleLoadData)(CUmodule *, const void *) = NULL;
@@ -39,7 +49,10 @@ static CUresult (*p_cuModuleGetFunction)(CUfunction *, CUmodule, const char *) =
 static CUresult (*p_cuLaunchKernel)(CUfunction, unsigned, unsigned, unsigned,
                                     unsigned, unsigned, unsigned, unsigned,
                                     CUstream, void **, void **) = NULL;
+static CUresult (*p_cuCtxGetCurrent)(CUcontext *) = NULL;
 static CUfunction g_func = NULL;
+static CUcontext g_ctx = NULL;                 /* 载入 g_func 时的 context */
+static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static char g_cubin[4096] = {0};
 static char g_function[256] = {0};
 
@@ -75,27 +88,66 @@ int weno7_ffi_set_kernel(const char *cubin_path, const char *function_name) {
     if (!cubin_path || !function_name) return -1;
     if (strlen(cubin_path) >= sizeof g_cubin) return -2;
     if (strlen(function_name) >= sizeof g_function) return -3;
+    pthread_mutex_lock(&g_mu);
     snprintf(g_cubin, sizeof g_cubin, "%s", cubin_path);
     snprintf(g_function, sizeof g_function, "%s", function_name);
     g_func = NULL;                      /* 换核了，下次调用重新载入 */
+    g_ctx = NULL;
+    pthread_mutex_unlock(&g_mu);
     return 0;
 }
 
-static int ensure_loaded(void) {
-    if (g_func) return 0;
-    if (!g_cubin[0] || !g_function[0]) return -1;
+/* 载入 cubin 并取函数；已经为当前 context 载入过就直接返回 0。
+ * 整个过程持锁：两个线程同时冷启动也只载入一次。返回非 0 时 why 里写失败的那一步。 */
+static int ensure_loaded(char *why, size_t why_len) {
+    pthread_mutex_lock(&g_mu);
+    int rc = 0;
     if (!g_lib) {
         g_lib = dlopen("libcuda.so.1", RTLD_NOW | RTLD_GLOBAL);
-        if (!g_lib) return -2;
+        if (!g_lib) {
+            snprintf(why, why_len, "weno7_ffi: dlopen libcuda.so.1 失败");
+            pthread_mutex_unlock(&g_mu);
+            return -12;
+        }
         p_cuModuleLoadData = (CUresult (*)(CUmodule *, const void *))dlsym(g_lib, "cuModuleLoadData");
         p_cuModuleGetFunction = (CUresult (*)(CUfunction *, CUmodule, const char *))dlsym(g_lib, "cuModuleGetFunction");
         p_cuLaunchKernel = (CUresult (*)(CUfunction, unsigned, unsigned, unsigned,
                                         unsigned, unsigned, unsigned, unsigned,
                                         CUstream, void **, void **))dlsym(g_lib, "cuLaunchKernel");
-        if (!p_cuModuleLoadData || !p_cuModuleGetFunction || !p_cuLaunchKernel) return -3;
+        p_cuCtxGetCurrent = (CUresult (*)(CUcontext *))dlsym(g_lib, "cuCtxGetCurrent");
+        if (!p_cuModuleLoadData || !p_cuModuleGetFunction || !p_cuLaunchKernel || !p_cuCtxGetCurrent) {
+            snprintf(why, why_len, "weno7_ffi: libcuda.so.1 里缺符号");
+            pthread_mutex_unlock(&g_mu);
+            return -13;
+        }
+    }
+    CUcontext ctx = NULL;
+    rc = p_cuCtxGetCurrent(&ctx);
+    if (rc || !ctx) {
+        snprintf(why, why_len, "weno7_ffi: 当前线程没有 CUDA context（rc=%d）", rc);
+        pthread_mutex_unlock(&g_mu);
+        return -18;
+    }
+    if (g_func && g_ctx == ctx) {
+        pthread_mutex_unlock(&g_mu);
+        return 0;
+    }
+    if (g_func && g_ctx != ctx) {
+        snprintf(why, why_len, "weno7_ffi: 换了一个 CUDA context（第一刀只支持一个）");
+        pthread_mutex_unlock(&g_mu);
+        return -10;
+    }
+    if (!g_cubin[0] || !g_function[0]) {
+        snprintf(why, why_len, "weno7_ffi: 还没配核（先调 weno7_ffi_set_kernel）");
+        pthread_mutex_unlock(&g_mu);
+        return -11;
     }
     FILE *f = fopen(g_cubin, "rb");
-    if (!f) return -4;
+    if (!f) {
+        snprintf(why, why_len, "weno7_ffi: 打不开 cubin %s", g_cubin);
+        pthread_mutex_unlock(&g_mu);
+        return -14;
+    }
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
     fseek(f, 0, SEEK_SET);
@@ -103,15 +155,28 @@ static int ensure_loaded(void) {
     if (!buf || fread(buf, 1, (size_t)n, f) != (size_t)n) {
         fclose(f);
         free(buf);
-        return -5;
+        snprintf(why, why_len, "weno7_ffi: 读 cubin %s 失败", g_cubin);
+        pthread_mutex_unlock(&g_mu);
+        return -15;
     }
     fclose(f);
     CUmodule mod = NULL;
-    int rc = p_cuModuleLoadData(&mod, buf);
+    rc = p_cuModuleLoadData(&mod, buf);
     free(buf);
-    if (rc) return -6;
+    if (rc) {
+        snprintf(why, why_len, "weno7_ffi: cuModuleLoadData 失败（rc=%d）", rc);
+        pthread_mutex_unlock(&g_mu);
+        return -16;
+    }
     rc = p_cuModuleGetFunction(&g_func, mod, g_function);
-    if (rc) return -7;
+    if (rc) {
+        snprintf(why, why_len, "weno7_ffi: cuModuleGetFunction(%s) 失败（rc=%d）", g_function, rc);
+        g_func = NULL;
+        pthread_mutex_unlock(&g_mu);
+        return -17;
+    }
+    g_ctx = ctx;
+    pthread_mutex_unlock(&g_mu);
     return 0;
 }
 
@@ -120,24 +185,36 @@ static int attr_is(const XLA_FFI_ByteSpan *name, const char *want) {
     return name->len == n && memcmp(name->ptr, want, n) == 0;
 }
 
-static int64_t scalar_int(const void *attr) {
+/* 整数属性：类型不是 32/64 位有符号或无符号就返回 0（调用方报错，不当 0 用）。 */
+static int scalar_int(const void *attr, int64_t *out) {
     const XLA_FFI_Scalar *s = (const XLA_FFI_Scalar *)attr;
     switch (s->dtype) {
-        case XLA_FFI_DataType_S32: return *(const int32_t *)s->value;
-        case XLA_FFI_DataType_S64: return *(const int64_t *)s->value;
-        case XLA_FFI_DataType_U32: return *(const uint32_t *)s->value;
-        case XLA_FFI_DataType_U64: return (int64_t)*(const uint64_t *)s->value;
-        default: return -1;
+        case XLA_FFI_DataType_S32: *out = *(const int32_t *)s->value; return 1;
+        case XLA_FFI_DataType_S64: *out = *(const int64_t *)s->value; return 1;
+        case XLA_FFI_DataType_U32: *out = *(const uint32_t *)s->value; return 1;
+        case XLA_FFI_DataType_U64: *out = (int64_t)*(const uint64_t *)s->value; return 1;
+        default: return 0;
     }
 }
 
-static double scalar_double(const void *attr) {
+/* 浮点属性：只认 F64 和 F32。 */
+static int scalar_double(const void *attr, double *out) {
     const XLA_FFI_Scalar *s = (const XLA_FFI_Scalar *)attr;
     switch (s->dtype) {
-        case XLA_FFI_DataType_F64: return *(const double *)s->value;
-        case XLA_FFI_DataType_F32: return (double)*(const float *)s->value;
-        default: return 0.0;
+        case XLA_FFI_DataType_F64: *out = *(const double *)s->value; return 1;
+        case XLA_FFI_DataType_F32: *out = (double)*(const float *)s->value; return 1;
+        default: return 0;
     }
+}
+
+static int64_t elem_count(const XLA_FFI_Buffer *b) {
+    int64_t n = 1;
+    for (int64_t i = 0; i < b->rank && b->dims; ++i) n *= b->dims[i];
+    return n;
+}
+
+static int is_f64(const XLA_FFI_Buffer *b) {
+    return b->dtype == XLA_FFI_DataType_F64;
 }
 
 XLA_FFI_Error *weno7_ffi_handler(XLA_FFI_CallFrame *frame) {
@@ -150,16 +227,39 @@ XLA_FFI_Error *weno7_ffi_handler(XLA_FFI_CallFrame *frame) {
     const XLA_FFI_Buffer *op = (const XLA_FFI_Buffer *)frame->rets.rets[0];
     const XLA_FFI_Buffer *om = (const XLA_FFI_Buffer *)frame->rets.rets[1];
 
-    int64_t rows = -1, nx = -1;
+    int64_t rows = 0, nx = 0;
     double eps = 0.0;
+    int got_rows = 0, got_nx = 0, got_eps = 0, bad = 0;
     for (int64_t i = 0; i < frame->attrs.size; ++i) {
         const XLA_FFI_ByteSpan *name = frame->attrs.names[i];
         const void *attr = frame->attrs.attrs[i];
-        if (attr_is(name, "rows")) rows = scalar_int(attr);
-        else if (attr_is(name, "nx")) nx = scalar_int(attr);
-        else if (attr_is(name, "eps")) eps = scalar_double(attr);
+        if (attr_is(name, "rows")) { got_rows = 1; bad |= !scalar_int(attr, &rows); }
+        else if (attr_is(name, "nx")) { got_nx = 1; bad |= !scalar_int(attr, &nx); }
+        else if (attr_is(name, "eps")) { got_eps = 1; bad |= !scalar_double(attr, &eps); }
     }
-    if (rows < 1 || nx < 1) return err(frame, "weno7_ffi: 缺 rows / nx 属性");
+    if (!got_rows || !got_nx || !got_eps)
+        return err(frame, "weno7_ffi: 缺 rows / nx / eps 属性");
+    if (bad)
+        return err(frame, "weno7_ffi: rows / nx 要整数、eps 要浮点");
+    if (rows < 1 || nx < 1)
+        return err(frame, "weno7_ffi: rows 和 nx 必须为正");
+    if (!isfinite(eps) || !(eps > 0.0))
+        return err(frame, "weno7_ffi: eps 必须有限且为正");
+
+    long faces = (long)nx + 1;
+    long groups = (faces + WENO7_FFI_FPT - 1) / WENO7_FFI_FPT;   /* 每个线程算 FPT 个面 */
+    long total = (long)rows * groups;
+    if (nx + 2 * WENO7_FFI_LAP > INT_MAX || total > INT_MAX)
+        return err(frame, "weno7_ffi: rows × nx 超出核里 int 索引的范围");
+
+    int64_t in_elems = (int64_t)rows * (nx + 2 * WENO7_FFI_LAP);
+    int64_t out_elems = (int64_t)rows * (nx + 1);
+    if (!is_f64(gp) || !is_f64(gm) || !is_f64(op) || !is_f64(om))
+        return err(frame, "weno7_ffi: 输入输出都必须是 float64");
+    if (elem_count(gp) != in_elems || elem_count(gm) != in_elems)
+        return err(frame, "weno7_ffi: 输入的元素数和 rows × (nx + 2*LAP) 对不上");
+    if (elem_count(op) != out_elems || elem_count(om) != out_elems)
+        return err(frame, "weno7_ffi: 输出的元素数和 rows × (nx + 1) 对不上");
 
     XLA_FFI_Stream_Get_Args sargs;
     sargs.struct_size = XLA_FFI_Stream_Get_Args_STRUCT_SIZE;
@@ -169,13 +269,11 @@ XLA_FFI_Error *weno7_ffi_handler(XLA_FFI_CallFrame *frame) {
     XLA_FFI_Error *serr = frame->api->XLA_FFI_Stream_Get(&sargs);
     if (serr) return serr;
 
-    int rc = ensure_loaded();
-    if (rc) return err(frame, "weno7_ffi: 载入 cubin 失败");
+    char why[512];
+    int rc = ensure_loaded(why, sizeof why);
+    if (rc) return err(frame, why);
 
     int irows = (int)rows, inx = (int)nx;
-    long faces = (long)nx + 1;
-    long groups = (faces + WENO7_FFI_FPT - 1) / WENO7_FFI_FPT;   /* 每个线程算 FPT 个面 */
-    long total = (long)rows * groups;
     unsigned grid = (unsigned)((total + WENO7_FFI_BLOCK - 1) / WENO7_FFI_BLOCK);
     void *params[7];
     params[0] = (void *)&gp->data;
@@ -187,6 +285,9 @@ XLA_FFI_Error *weno7_ffi_handler(XLA_FFI_CallFrame *frame) {
     params[6] = &inx;
     rc = p_cuLaunchKernel(g_func, grid, 1, 1, WENO7_FFI_BLOCK, 1, 1, 0,
                           (CUstream)sargs.stream, params, NULL);
-    if (rc) return err(frame, "weno7_ffi: cuLaunchKernel 失败");
+    if (rc) {
+        snprintf(why, sizeof why, "weno7_ffi: cuLaunchKernel 失败（rc=%d）", rc);
+        return err(frame, why);
+    }
     return NULL;
 }

@@ -1,12 +1,16 @@
 """手写算子第一刀：WENO7 面重构的 typed XLA FFI FP64 核（src/weno7_ffi.py）。
 
-锁四件事：
+锁六件事：
 
 1. 面通量：手写核和 JAX 的 ``_weno7_face_P`` 及其镜像比，差在 1e-13 量级——核允许 FMA 收缩，
-   所以按阈值比，不逐位；
-2. 特殊值：NaN、Inf、次正规、极大值上，非有限的个数和 JAX FP64 一致；
-3. 右端项：边界带和非反射开关打开时，手写核接进来的 RHS 和纯 JAX 的比；
-4. 整步：同一个算例把开关打开和关上各算一次三方向无粘右端项，按阈值比。
+   所以按阈值比，不逐位；四种尾组余数（面数模 4）各测一次；
+2. 特殊值：NaN、Inf、次正规、极大值上，正负两组面通量的非有限位置和 JAX FP64 一致，有限位置
+   按阈值比；全零和次正规量级的模板不出 NaN；
+3. 错输入：``faces()`` 拒绝非 float64、形状不一致、空数组、非法 eps；绕过它直接喂 target 的
+   FP32 缓冲和元素数对不上的缓冲，handler 要报错（核按 double 读四个缓冲区，不检查会越界）；
+4. 右端项：边界带和非反射开关打开时，手写核接进来的 RHS 和纯 JAX 的比；
+5. 整步：同一个算例把开关打开和关上各算一次三方向无粘右端项、各走 5 步 RK3，按阈值比；
+6. 编译缓存：同一套块 关 → 开 → 关，得到的是两批求解函数，target 出现和消失。
 
 没有 GPU、CuPy 或 gcc 时整份跳过。
 """
@@ -22,9 +26,12 @@ config.enable_x64()
 
 import jax  # noqa: E402
 import jax.numpy as jnp  # noqa: E402
+from jax import ffi as jffi  # noqa: E402
 
-from opencfd_jax.src import schemes, weno7_ffi  # noqa: E402
+from opencfd_jax.src import multiblock, schemes, weno7_ffi  # noqa: E402
 from opencfd_jax.src.fields import OUTFLOW, PERIODIC, Grid, fill_halos_i  # noqa: E402
+from opencfd_jax.src.main import build_parser  # noqa: E402
+from opencfd_jax.src.runner import prepare_state  # noqa: E402
 from opencfd_jax.src.schemes import _WENO7_EPS, SOLVE_SCHEMES  # noqa: E402
 from opencfd_jax.src.solver import inviscid_rhs, rk3_step  # noqa: E402
 
@@ -64,7 +71,22 @@ def test_faces_match_jax():
     assert np.abs(np.asarray(Fm) - ref_m).max() <= 1e-12 * scale
 
 
+@pytest.mark.parametrize("nx", [39, 40, 41, 42])        # 面数 40~43：四种尾组余数
+def test_faces_tail_remainders(nx):
+    rows = 5
+    fp = jnp.asarray(_field(rows, nx, seed=17))
+    fm = jnp.asarray(_field(rows, nx, seed=18, mean=-0.4))
+    Fp, Fm = weno7_ffi.faces(fp, fm, _WENO7_EPS)
+    assert Fp.shape == (rows, nx + 1) and Fm.shape == (rows, nx + 1)
+    ref_p = np.asarray(schemes._weno7_face_P(fp, eps=_WENO7_EPS))
+    ref_m = np.asarray(schemes._weno7_face_M(fm, eps=_WENO7_EPS))
+    scale = max(np.abs(ref_p).max(), np.abs(ref_m).max())
+    assert np.abs(np.asarray(Fp) - ref_p).max() <= 1e-12 * scale
+    assert np.abs(np.asarray(Fm) - ref_m).max() <= 1e-12 * scale
+
+
 def test_faces_special_values():
+    """正负两组都看：非有限的位置要一模一样，有限的位置按阈值比。"""
     rows, nx = 6, 30
     g = _field(rows, nx, seed=11)
     g[0, 4 + 10] = np.nan
@@ -72,10 +94,65 @@ def test_faces_special_values():
     g[2, 4 + 10] = np.finfo(np.float64).tiny * 1e-10
     g[3, 4 + 10] = np.finfo(np.float64).max
     fp = jnp.asarray(g)
-    Fp, _ = weno7_ffi.faces(fp, fp, _WENO7_EPS)
-    got, ref = np.asarray(Fp), np.asarray(schemes._weno7_face_P(fp, eps=_WENO7_EPS))
-    for row, what in ((0, "NaN"), (1, "Inf"), (2, "次正规"), (3, "极大值")):
-        assert int(np.sum(~np.isfinite(got[row]))) == int(np.sum(~np.isfinite(ref[row]))), what
+    Fp, Fm = weno7_ffi.faces(fp, fp, _WENO7_EPS)
+    pairs = ((np.asarray(Fp), np.asarray(schemes._weno7_face_P(fp, eps=_WENO7_EPS)), "正"),
+             (np.asarray(Fm), np.asarray(schemes._weno7_face_M(fp, eps=_WENO7_EPS)), "负"))
+    for got, ref, sign in pairs:
+        assert np.array_equal(np.isfinite(got), np.isfinite(ref)), sign
+        finite = np.isfinite(ref)
+        assert np.abs(got[finite] - ref[finite]).max() <= 1e-11 * np.abs(ref[finite]).max(), sign
+
+
+def test_faces_zero_and_subnormal():
+    """全零和次正规量级的模板：不出 NaN，次正规不被冲成零。"""
+    rows, nx = 4, 30
+    zero = jnp.zeros((rows, nx + 8))
+    Fp, Fm = weno7_ffi.faces(zero, zero, _WENO7_EPS)
+    assert np.all(np.asarray(Fp) == 0.0) and np.all(np.asarray(Fm) == 0.0)
+    tiny = jnp.full((rows, nx + 8), np.finfo(np.float64).tiny * 1e-6)
+    Fp, _ = weno7_ffi.faces(tiny, tiny, _WENO7_EPS)
+    got, ref = np.asarray(Fp), np.asarray(schemes._weno7_face_P(tiny, eps=_WENO7_EPS))
+    assert np.all(np.isfinite(got))
+    assert np.abs(got - ref).max() <= 1e-11 * max(np.abs(ref).max(), 1e-320)
+    if np.any(ref != 0.0):
+        assert np.any(got != 0.0)
+
+
+def test_faces_rejects_bad_inputs():
+    fp = jnp.asarray(_field(4, 20))
+    bad_eps = (0.0, -1.0, float("nan"), float("inf"))
+    with pytest.raises(ValueError):
+        weno7_ffi.faces(fp.astype(jnp.float32), fp.astype(jnp.float32), _WENO7_EPS)
+    with pytest.raises(ValueError):
+        weno7_ffi.faces(fp, jnp.asarray(_field(3, 20)), _WENO7_EPS)
+    with pytest.raises(ValueError):
+        weno7_ffi.faces(fp[..., :8], fp[..., :8], _WENO7_EPS)
+    with pytest.raises(ValueError):
+        weno7_ffi.faces(jnp.zeros((0, 28)), jnp.zeros((0, 28)), _WENO7_EPS)
+    for eps in bad_eps:
+        with pytest.raises(ValueError):
+            weno7_ffi.faces(fp, fp, eps)
+
+
+def test_handler_rejects_bad_buffers():
+    """绕过 faces() 直接给 target 喂错的缓冲区：handler 要报错，不能按 double 读。"""
+    weno7_ffi._register()
+    rows, nx = 4, 20
+    out = jax.ShapeDtypeStruct((rows, nx + 1), jnp.float64)
+
+    def call(fp, fm, **attrs):
+        fn = jffi.ffi_call(weno7_ffi.TARGET, (out, out), custom_call_api_version=4)
+        return jax.block_until_ready(jax.jit(lambda a, b: fn(a, b, **attrs))(fp, fm))
+
+    fp32 = jnp.asarray(_field(rows, nx), dtype=jnp.float32)
+    with pytest.raises(Exception, match="weno7_ffi"):
+        call(fp32, fp32, rows=rows, nx=nx, eps=_WENO7_EPS)
+    wide = jnp.asarray(_field(rows, nx + 2))            # 元素数比 rows × (nx + 2*LAP) 多
+    with pytest.raises(Exception, match="weno7_ffi"):
+        call(wide, wide, rows=rows, nx=nx, eps=_WENO7_EPS)
+    good = jnp.asarray(_field(rows, nx))
+    with pytest.raises(Exception, match="weno7_ffi"):
+        call(good, good, rows=rows, nx=nx, eps=0.0)      # eps 不是有限正数
 
 
 @pytest.mark.parametrize("bound,nonref", [(None, (False, False)),
@@ -165,3 +242,28 @@ def test_whole_step_state():
         config.set_weno7_ffi(False)
     plain = np.asarray(plain)
     assert np.abs(np.asarray(hand) - plain).max() <= 1e-10 * np.abs(plain).max()
+
+
+def test_compile_cache_follows_switch(tmp_path):
+    """同一套块 关 → 开 → 关：得到两批求解函数，target 出现和消失（缓存键含开关）。"""
+    args = build_parser().parse_args(
+        ["--case", "sod", "--dt", "1e-4", "--ni", "16", "--nj", "8", "--nk", "4",
+         "--scheme", "WENO7", "--out-dir", str(tmp_path)])
+    state = prepare_state(args)
+    built = multiblock.build_single(state)
+    q = jnp.asarray(state.cons0)
+
+    def compiled():
+        return multiblock.compile_blocks(built, None, None, "WENO7")
+
+    try:
+        config.set_weno7_ffi(False)
+        off = compiled()
+        config.set_weno7_ffi(True)
+        on = compiled()
+    finally:
+        config.set_weno7_ffi(False)
+    again = compiled()
+    assert off is again and on is not off
+    assert weno7_ffi.TARGET not in jax.jit(off.rhs[0]).lower(q).as_text()
+    assert weno7_ffi.TARGET in jax.jit(on.rhs[0]).lower(q).as_text()

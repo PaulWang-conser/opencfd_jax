@@ -584,7 +584,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
   <div class="step"><b>4 源项函数</b><code>source(q, info)</code><small>单块，传了才加</small></div>
 </div>
 <p>边界只在"准备"这一步走一遍，RK 的三个组合函数不碰边界。步长固定，最后一步按终止时间截短。整步结束以后再做一次准备，交出来的末态就是准备过的。</p>
-<p>第 1 步里的界面重构有一个可选的手写核：<code>config.set_weno7_ffi(True)</code> 打开以后，WENO7 的面重构换成 <code>src/weno7_ffi.py</code> 里的 typed XLA FFI FP64 核（一个核同时算正、负两组面通量，每个线程 4 个相邻面，允许 FMA 收缩），分裂、边界带、非反射、作差和黏性链照旧走 JAX。缺省关；只在 FP64 档生效；需要 GPU、CuPy 和 gcc，缺一样就报错，不悄悄退回 JAX。结果和 JAX 差在 1e-13 量级，按阈值比，不逐位。</p>
+<p>第 1 步里的界面重构有一个可选的手写核：<code>config.set_weno7_ffi(True)</code> 打开以后，WENO7 的面重构换成 <code>src/weno7_ffi.py</code> 里的 typed XLA FFI FP64 核（一个核同时算正、负两组面通量，每个线程 4 个相邻面，允许 FMA 收缩），分裂、边界带、非反射、作差和黏性链照旧走 JAX。缺省关；只在 FP64 档生效；需要 GPU、CuPy 和 gcc，缺一样就报错，不悄悄退回 JAX。开关进编译缓存：同一套块改了开关会重新编一批求解函数。入参在 <code>faces()</code> 和 handler 两层都查（dtype、形状、元素数、eps、索引范围）。结果和 JAX 差在 1e-13 量级，按阈值比，不逐位。</p>
 
 <h3>边界处理的三层分工</h3>
 <table>

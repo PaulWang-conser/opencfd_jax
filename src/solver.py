@@ -19,7 +19,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from . import config
+from . import config, schemes
 from .boundary import (LAP, NONREFLECTING, NVARS, OUTFLOW, PERIODIC, WALL, fill_faces,
                        fill_halos_i, fill_halos_j, fill_halos_k, fill_wall_j,
                        zero_nonperiodic_ghosts)
@@ -123,7 +123,7 @@ def _rhs_along_axis(cons, axis, grid, gamma, epsl_sw, bcs, dxs,
                     scheme="UP7", bound=None, metric=None,
                     zero_flux_ghosts=False, zero_state_ghosts=False,
                     farfield=None, faces=None, fill_state_halos=True,
-                    flux_scale=1.0, nonref=(False, False)):
+                    flux_scale=1.0, nonref=(False, False), weno7_ffi=None):
     """单方向无粘 RHS：分裂 → 鬼胞填充 → 面通量 → 差分 → 铺回全场。
 
     scheme: "UP7"，或 SOLVE_SCHEMES 里登记的名字（NND2、WENO5、WENO7、OMP6-1/2/3）。
@@ -140,6 +140,8 @@ def _rhs_along_axis(cons, axis, grid, gamma, epsl_sw, bcs, dxs,
             定点复算：差 1.04 → 2.65e-13）。UP7 无 epsilon、只换算边界带。
     nonref: (低侧, 高侧) 是否为无反射面（原码 NON_REFLETION）。由 inviscid_rhs
             按六侧描述算好传入。
+    weno7_ffi: WENO7 的面重构是否走手写 FP64 核（``config.weno7_ffi``）；None 时在这里读
+    config。只对 scheme="WENO7" 且通量是 FP64 的那一路生效。
     """
     # 原码声速和分裂内核覆盖含鬼层区域，先准备状态，再逐点计算分裂通量。
     if fill_state_halos:
@@ -193,16 +195,22 @@ def _rhs_along_axis(cons, axis, grid, gamma, epsl_sw, bcs, dxs,
     stable = fp.dtype == jnp.float32
     # 手写算子第一刀（config.weno7_ffi）：WENO7 的面重构换成 typed FFI 的手写 FP64 核，
     # 边界带、非反射和差分照旧走 JAX。FP32 档不走（核是 FP64 的）。
-    handwritten = scheme == "WENO7" and config.weno7_ffi() and fp.dtype == jnp.float64
+    # weno7_ffi 给定时固定用它（编译缓存按它分键，见 multiblock.compile_blocks）；
+    # None 时在这里读 config——也就是 trace 的时候读，同一份 jit 闭包不会跑到一半换核。
+    if weno7_ffi is None:
+        weno7_ffi = config.weno7_ffi()
+    handwritten = scheme == "WENO7" and weno7_ffi and fp.dtype == jnp.float64
     if handwritten:
-        from . import weno7_ffi           # 要 CuPy 和 gcc，用到才导入
+        from . import weno7_ffi as _weno7_ffi   # 要 CuPy 和 gcc，用到才导入
     for var in range(NVARS):
         if scheme == "UP7":
             du_var = up7_rhs_along_last_axis(fp[var], fm[var], dxs[axis], bound=bound,
                                              band_eps=eps_kwargs.get("band_eps"),
                                              stable=stable, nonref=nonref)
         elif handwritten:
-            Fp, Fm = weno7_ffi.faces(fp[var], fm[var], eps_kwargs.get("eps", _WENO7_EPS))
+            # epsilon 和纯 JAX 一样在调用时读 schemes 的模块常量（诊断脚本会改写它）
+            Fp, Fm = _weno7_ffi.faces(fp[var], fm[var],
+                                      eps_kwargs.get("eps", schemes._WENO7_EPS))
             du_var = weno7_rhs_from_faces(Fp, Fm, fp[var], fm[var], dxs[axis], bound=bound,
                                           band_eps=eps_kwargs.get("band_eps"), nonref=nonref)
         elif scheme in SOLVE_SCHEMES:
@@ -240,7 +248,7 @@ def inviscid_rhs(cons, grid, gamma=1.4, epsl_sw=0.0, bcs=None, axes=(0,), dx=Non
                 scheme="UP7", metrics=None, dif_bound=None,
                 zero_flux_ghosts=False, zero_state_ghosts=False,
                 dif_axis_map=(0, 1, 2), farfield=None, faces=None,
-                fill_state_halos=True, flux_scale=None):
+                fill_state_halos=True, flux_scale=None, weno7_ffi=None):
     """无粘 RHS。bcs 与 axes 均按计算方向 (i,j,k) 排列；
     dx: 该方向的计算空间步长（直角算例可与物理步长一致；标量或三元组，
     与 axes 中的方向对应取用；
@@ -265,6 +273,9 @@ def inviscid_rhs(cons, grid, gamma=1.4, epsl_sw=0.0, bcs=None, axes=(0,), dx=Non
     flux_scale: 各方向 JAX/OCFD 分裂通量的单位比（标量或三元组，按 axes
     中的方向取用；None 或 1 表示不换算）。见 flux_scales_for 与
     ``_rhs_along_axis`` 的 docstring。
+    weno7_ffi: WENO7 的面重构是否走手写 FP64 核（``config.weno7_ffi``）。None 时在这里读
+    config（trace 的时候）；True/False 时固定用它——``multiblock.compile_blocks`` 按它分
+    编译缓存，同一套块换开关会重新编。
 
     1D 算例用 axes=(0,)；3D 用 (0,1,2)。返回与 cons 同 shape 的 du，
     鬼胞区为 0。
@@ -301,7 +312,8 @@ def inviscid_rhs(cons, grid, gamma=1.4, epsl_sw=0.0, bcs=None, axes=(0,), dx=Non
                                            farfield=farfield, faces=faces,
                                            fill_state_halos=fill_state_halos,
                                            flux_scale=scales[axis],
-                                           nonref=nonref_axes[axis]))
+                                           nonref=nonref_axes[axis],
+                                           weno7_ffi=weno7_ffi))
     if metrics is not None:
         # 只看内区；鬼胞区 du 恒为 0，乘任何有限 Ajac 仍是 0
         du = du * metrics["Ajac"]

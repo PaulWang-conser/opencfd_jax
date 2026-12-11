@@ -1579,13 +1579,13 @@ class BlockKernels:
     """
 
     def __init__(self, built: BlockSet, flux_scale, vis_order=None, plain=None,
-                 scheme="WENO7"):
+                 scheme="WENO7", weno7_ffi=False):
         self.blocks = built.blocks
         self.names = [block.name for block in built.blocks]
         self.tables = built.tables
         self.vis_order = vis_order
         if plain is None:
-            plain = _plain_kernels(built, flux_scale, scheme)
+            plain = _plain_kernels(built, flux_scale, scheme, weno7_ffi)
         # 与粘性阶数无关的函数用同一批：compile_blocks 在同一组参考尺度、同一种格式下
         # 已经编过时就传进来
         self.prepare, self.rhs = plain.prepare, plain.rhs
@@ -1717,8 +1717,12 @@ def divergence_sum_kernel(block, order, built=None):
         dif_axis_map=block.dif_axis_map, dtype=block.viscous_dtype))
 
 
-def _plain_kernels(built: BlockSet, flux_scale, scheme="WENO7"):
-    """与粘性无关的那部分求解函数：各块的物理准备、无粘 RHS、RK 组合和整轮的守恒量交换。"""
+def _plain_kernels(built: BlockSet, flux_scale, scheme="WENO7", weno7_ffi=False):
+    """与粘性无关的那部分求解函数：各块的物理准备、无粘 RHS、RK 组合和整轮的守恒量交换。
+
+    ``weno7_ffi`` 在这里就定下来传给 RHS：RHS 是 trace 时读的，同一批 jit 闭包不会因为之后
+    改 ``config.weno7_ffi`` 而换核（要换得重新编，见 :func:`compile_blocks` 的缓存键）。
+    """
     gamma = built.gamma
 
     def rhs_of(block):
@@ -1729,7 +1733,7 @@ def _plain_kernels(built: BlockSet, flux_scale, scheme="WENO7"):
             metrics=m, dif_bound=block.execution.band,
             zero_state_ghosts=False, dif_axis_map=block.dif_axis_map,
             farfield=block.execution.farfield, faces=block.faces,
-            fill_state_halos=False, flux_scale=flux_scale))
+            fill_state_halos=False, flux_scale=flux_scale, weno7_ffi=weno7_ffi))
         return lambda q: inner(q, m)
 
     prepare = [jax.jit(block.execution.prepare) if block.prepare else None
@@ -1770,21 +1774,26 @@ def _plain_kernels(built: BlockSet, flux_scale, scheme="WENO7"):
 
 
 def compile_blocks(built: BlockSet, flux_scale, vis_order=None,
-                   scheme="WENO7") -> BlockKernels:
-    """给一套块编求解函数；同一套块、同一组参考尺度、同一个粘性导数的阶数、同一种格式
-    只编一次。
+                   scheme="WENO7", weno7_ffi=None) -> BlockKernels:
+    """给一套块编求解函数；同一套块、同一组参考尺度、同一个粘性导数的阶数、同一种格式、
+    同一个手写核开关只编一次。
 
     ``vis_order`` 是粘性导数的阶数，CD6 是 6、CD8 是 8（表见 ``CD_ORDER``）；
     ``None`` 关闭粘性，编出来的求解函数与无粘时相同。与粘性无关的函数（物理准备、无粘
-    RHS、RK 组合、守恒量交换）在同组参考尺度、同格式下只编一次，
+    RHS、RK 组合、守恒量交换）在同组参考尺度、同格式、同开关下只编一次，
     几种粘性阶数共用同一批。
+
+    ``weno7_ffi`` 是 WENO7 面重构走不走手写 FP64 核（``config.weno7_ffi``）；None 时在这里
+    读 config。它进缓存键：同一套块改了开关再编，会得到另一批 jit 闭包，不会把旧路径接着跑。
     """
+    if weno7_ffi is None:
+        weno7_ffi = config.weno7_ffi()
     key = (None if flux_scale is None else tuple(float(value) for value in flux_scale),
-           vis_order, scheme)
+           vis_order, scheme, bool(weno7_ffi))
     if key not in built.kernels:
-        plain = next((kernels for (scale, _, sch), kernels in built.kernels.items()
-                      if scale == key[0] and sch == scheme), None)
-        built.kernels[key] = BlockKernels(built, key[0], key[1], plain, scheme)
+        plain = next((kernels for (scale, _, sch, flag), kernels in built.kernels.items()
+                      if scale == key[0] and sch == scheme and flag == key[3]), None)
+        built.kernels[key] = BlockKernels(built, key[0], key[1], plain, scheme, key[3])
     return built.kernels[key]
 
 

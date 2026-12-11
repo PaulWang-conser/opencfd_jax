@@ -1026,7 +1026,12 @@ du = -(F_right - F_left) / h
 
 - 只在 FP64 档生效；`flux-fp32`、`state-fp32-compensated` 两个混合精度档仍走 JAX。
 - 要 GPU、CuPy（用 NVRTC 编核）和 gcc（编 `src/weno7_ffi_handler.c`）。cubin 和 `.so` 缓存在
-  `~/.cache/opencfd_jax/weno7-ffi`，`OPENCFD_JAX_FFI_CACHE` 可改；缺一样就报错，不悄悄退回 JAX。
+  `~/.cache/opencfd_jax/weno7-ffi`，`OPENCFD_JAX_FFI_CACHE` 可改；缓存键算的是核源码、NVRTC 版本、
+  头文件内容和 jaxlib 版本，升级以后不会复用旧构建。缺一样就报错，不悄悄退回 JAX。
+- 开关进编译缓存（`multiblock.compile_blocks`）：同一套块改了开关会重新编一批求解函数，
+  不会接着跑旧路径。
+- 入参在两层都查：`faces()` 拒绝非 float64、两个输入形状不一致、空数组、非法 `eps`；
+  handler 在 launch 以前再核对两入两出的 dtype 和元素数、属性类型、`eps` 和索引范围。
 - 结果和 JAX 的差在 1e-13 量级（核允许 FMA 收缩），按阈值比，不逐位。
 - 关着（缺省）的时候整条链都是 JAX，逐位不变。
 

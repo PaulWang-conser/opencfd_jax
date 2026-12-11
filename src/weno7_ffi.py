@@ -22,11 +22,14 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import math
 import os
 import subprocess
+import threading
 from pathlib import Path
 
 import jax
+import jax.numpy as jnp
 from jax import ffi as jffi
 
 from .fields import LAP
@@ -114,6 +117,8 @@ extern "C" __global__ void {FUNCTION}(const double* __restrict__ gp,
 """
 
 _REGISTERED = False
+_LIB = None                 # 显式持有 CDLL：注册给 XLA 的函数指针在库里，库不能被回收
+_LOCK = threading.Lock()
 
 
 def _cache_dir() -> Path:
@@ -123,14 +128,23 @@ def _cache_dir() -> Path:
     return path
 
 
+def _nvrtc_version(cucomp, cupy) -> str:
+    """编 cubin 的 NVRTC 版本；取不到就退回 CuPy 的版本号（wheel 里带着 NVRTC）。"""
+    try:
+        return str(cucomp._get_nvrtc_version())
+    except Exception:                       # noqa: BLE001
+        return cupy.__version__
+
+
 def _cubin_path() -> Path:
-    """NVRTC 编出当前 GPU 架构的 cubin；同一份源码和选项只编一次。"""
+    """NVRTC 编出当前 GPU 架构的 cubin；同一份源码、选项、架构和 NVRTC 版本只编一次。"""
     import cupy
     from cupy.cuda import compiler as cucomp
 
     cc = cupy.cuda.Device().compute_capability
     key = hashlib.sha256(
-        (KERNEL_SOURCE + "|".join(NVRTC_OPTIONS) + str(cc)).encode("utf-8")).hexdigest()[:16]
+        (KERNEL_SOURCE + "|".join(NVRTC_OPTIONS)
+         + f"|{cc}|{_nvrtc_version(cucomp, cupy)}").encode("utf-8")).hexdigest()[:16]
     path = _cache_dir() / f"{FUNCTION}_{cc}_{key}.cubin"
     if not path.exists():
         cubin, _ = cucomp.compile_using_nvrtc(KERNEL_SOURCE, options=NVRTC_OPTIONS, arch=cc)
@@ -141,17 +155,26 @@ def _cubin_path() -> Path:
 
 
 def _handler_path() -> Path:
-    """gcc 把 handler 编成 .so；头文件用 jaxlib 自带的那份，ABI 改动在编译期就报。"""
+    """gcc 把 handler 编成 .so；头文件用 jaxlib 自带的那份，ABI 改动在编译期就报。
+
+    缓存键里算的是头文件的内容和 jaxlib 的版本，不是头文件目录——原地升级 jaxlib 以后不会
+    复用旧的 .so。
+    """
+    import jaxlib
+
     include = jffi.include_dir()
+    header = Path(include) / "xla" / "ffi" / "api" / "c_api.h"
     key = hashlib.sha256(
-        HANDLER_SOURCE.read_bytes() + include.encode("utf-8")
-        + f"|{FPT}|{BLOCK}".encode("utf-8")).hexdigest()[:16]
+        HANDLER_SOURCE.read_bytes() + header.read_bytes()
+        + f"|{jaxlib.__version__}|{FPT}|{BLOCK}|{LAP}".encode("utf-8")).hexdigest()[:16]
     path = _cache_dir() / f"libweno7_ffi_{key}.so"
     if not path.exists():
         tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
         subprocess.run(["gcc", "-O2", "-shared", "-fPIC", f"-I{include}",
                         f"-DWENO7_FFI_FPT={FPT}", f"-DWENO7_FFI_BLOCK={BLOCK}",
-                        "-o", str(tmp), str(HANDLER_SOURCE), "-ldl"], check=True)
+                        f"-DWENO7_FFI_LAP={LAP}",
+                        "-o", str(tmp), str(HANDLER_SOURCE), "-ldl", "-lpthread", "-lm"],
+                       check=True)
         os.replace(tmp, path)
     return path
 
@@ -159,35 +182,55 @@ def _handler_path() -> Path:
 def _register() -> None:
     """注册 FFI target（只做一次）。平台写 ``"gpu"``：这个 jaxlib 只认 ``gpu``→``CUDA``，
     写 ``"cuda"`` 的 target 永远找不到。"""
-    global _REGISTERED
+    global _REGISTERED, _LIB
     if _REGISTERED:
         return
-    if jax.default_backend() != "gpu":
-        raise RuntimeError("weno7_ffi: 手写核只在 GPU 后端上用（config.set_weno7_ffi 打开了，"
-                           "但当前不是 GPU）")
-    lib = ctypes.CDLL(str(_handler_path()))
-    lib.weno7_ffi_set_kernel.restype = ctypes.c_int
-    lib.weno7_ffi_set_kernel.argtypes = (ctypes.c_char_p, ctypes.c_char_p)
-    rc = lib.weno7_ffi_set_kernel(str(_cubin_path()).encode("utf-8"), FUNCTION.encode("utf-8"))
-    if rc:
-        raise RuntimeError(f"weno7_ffi: 配核失败（rc={rc}）")
-    jffi.register_ffi_target(TARGET, jffi.pycapsule(lib.weno7_ffi_handler),
-                             platform="gpu", api_version=1)
-    _REGISTERED = True
+    with _LOCK:                              # 两个线程同时第一次 trace 时只注册一次
+        if _REGISTERED:
+            return
+        if jax.default_backend() != "gpu":
+            raise RuntimeError("weno7_ffi: 手写核只在 GPU 后端上用（config.set_weno7_ffi 打开了，"
+                               "但当前不是 GPU）")
+        lib = ctypes.CDLL(str(_handler_path()))
+        lib.weno7_ffi_set_kernel.restype = ctypes.c_int
+        lib.weno7_ffi_set_kernel.argtypes = (ctypes.c_char_p, ctypes.c_char_p)
+        rc = lib.weno7_ffi_set_kernel(str(_cubin_path()).encode("utf-8"), FUNCTION.encode("utf-8"))
+        if rc:
+            raise RuntimeError(f"weno7_ffi: 配核失败（rc={rc}）")
+        jffi.register_ffi_target(TARGET, jffi.pycapsule(lib.weno7_ffi_handler),
+                                 platform="gpu", api_version=1)
+        _LIB = lib
+        _REGISTERED = True
 
 
 def faces(fp, fm, eps):
     """正、负分裂通量的 WENO7 面重构。
 
-    ``fp``、``fm`` 的末轴是求解轴（含 2*LAP 层鬼胞），dtype 必须是 float64；返回的面通量
-    ``(Fp, Fm)`` 末轴长 ``nx+1``，其余轴和输入一样。``eps`` 是该方向通量单位下的 epsilon。
+    ``fp``、``fm`` 的末轴是求解轴（含 2*LAP 层鬼胞），两个都要是 float64、形状一样；返回的面
+    通量 ``(Fp, Fm)`` 末轴长 ``nx+1``，其余轴和输入一样。``eps`` 是该方向通量单位下的 epsilon，
+    必须是有限正数。不合这些条件直接报错——核按 double 读四个缓冲区，形状或 dtype 不对会越界。
     """
     _register()
-    lead = tuple(fp.shape[:-1])
+    if fp.dtype != jnp.float64 or fm.dtype != jnp.float64:
+        raise ValueError(f"weno7_ffi.faces: 输入要 float64，给的是 {fp.dtype} 和 {fm.dtype}")
+    if fp.shape != fm.shape:
+        raise ValueError(f"weno7_ffi.faces: 两个输入形状要一样，给的是 {fp.shape} 和 {fm.shape}")
+    if fp.ndim < 1 or fp.size < 1:
+        raise ValueError(f"weno7_ffi.faces: 输入不能是空数组（形状 {fp.shape}）")
     nx = fp.shape[-1] - 2 * LAP
+    if nx < 1:
+        raise ValueError(f"weno7_ffi.faces: 末轴至少要有 {2 * LAP + 1} 个点，"
+                         f"给的是 {fp.shape[-1]}")
     rows = 1
-    for dim in lead:
+    for dim in fp.shape[:-1]:
         rows *= int(dim)
+    eps = float(eps)
+    if not (math.isfinite(eps) and eps > 0.0):
+        raise ValueError(f"weno7_ffi.faces: eps 要有限正数，给的是 {eps!r}")
+    groups = (nx + 1 + FPT - 1) // FPT
+    if nx + 2 * LAP > 2 ** 31 - 1 or rows * groups > 2 ** 31 - 1:
+        raise ValueError(f"weno7_ffi.faces: rows={rows}、nx={nx} 超出核里 int 索引的范围")
+    lead = tuple(fp.shape[:-1])
     out = jax.ShapeDtypeStruct(lead + (nx + 1,), fp.dtype)
     call = jffi.ffi_call(TARGET, (out, out), custom_call_api_version=4)
-    return call(fp, fm, rows=rows, nx=nx, eps=float(eps))
+    return call(fp, fm, rows=rows, nx=nx, eps=eps)
