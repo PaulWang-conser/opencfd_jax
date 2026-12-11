@@ -60,6 +60,8 @@ GROUPS = {
                           "conservation flux_template_boundaries forcing io_mesh "
                           "nz_grid periodic_axes plate_boundaries ref_t scheme_family scheme_names "
                           "sod taylor_green up7 viscous wall_poiseuille weno_eps_scale "
+                          # 手写算子第一刀：WENO7 面重构的 typed FFI FP64 核
+                          "weno7_ffi "
                           # Step 8 精度专项的壁面诊断（壁压、壁面摩擦系数）
                           "step8_wall_diagnostics")
               # tests/ 下的都一起跑；里面读仓库外 channel_case_iiA 数据的用例，数据不在就跳过

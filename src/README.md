@@ -1017,6 +1017,19 @@ du = -(F_right - F_left) / h
 
 曲线网格还会按照 `mesh.py` 提供的 `Ajac` 做相应缩放。
 
+### 5.2.1 WENO7 面重构的手写核（typed XLA FFI）
+
+`config.set_weno7_ffi(True)` 打开以后，WENO7 的面重构换成 `src/weno7_ffi.py` 里的手写 FP64 核：
+一个核同时算正、负两组面通量（两组的模板是同一段数据的正序和逆序，8 个值共用），每个线程算
+4 个相邻面，允许 FMA 收缩。分裂、边界带、非反射、差分和黏性链照旧走 JAX。开关是 trace 时读的，
+同一份 jit 闭包不会跑到一半换核。
+
+- 只在 FP64 档生效；`flux-fp32`、`state-fp32-compensated` 两个混合精度档仍走 JAX。
+- 要 GPU、CuPy（用 NVRTC 编核）和 gcc（编 `src/weno7_ffi_handler.c`）。cubin 和 `.so` 缓存在
+  `~/.cache/opencfd_jax/weno7-ffi`，`OPENCFD_JAX_FFI_CACHE` 可改；缺一样就报错，不悄悄退回 JAX。
+- 结果和 JAX 的差在 1e-13 量级（核允许 FMA 收缩），按阈值比，不逐位。
+- 关着（缺省）的时候整条链都是 JAX，逐位不变。
+
 ### 5.3 物理边界附近的处理
 
 

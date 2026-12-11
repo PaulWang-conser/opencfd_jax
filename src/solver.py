@@ -25,7 +25,7 @@ from .boundary import (LAP, NONREFLECTING, NVARS, OUTFLOW, PERIODIC, WALL, fill_
                        zero_nonperiodic_ghosts)
 from .fields import array_axis
 from .schemes import (_BAND_EP, _WENO5_EPS, _WENO7_EPS, SOLVE_SCHEMES,
-                    steger_warming, up7_rhs_along_last_axis)
+                    steger_warming, up7_rhs_along_last_axis, weno7_rhs_from_faces)
 from .viscous import dif_bound_for_axis
 
 
@@ -191,11 +191,20 @@ def _rhs_along_axis(cons, axis, grid, gamma, epsl_sw, bcs, dxs,
         elif scheme.startswith("OMP6"):
             eps_kwargs["thr"] = 1.0e-10 / s2
     stable = fp.dtype == jnp.float32
+    # 手写算子第一刀（config.weno7_ffi）：WENO7 的面重构换成 typed FFI 的手写 FP64 核，
+    # 边界带、非反射和差分照旧走 JAX。FP32 档不走（核是 FP64 的）。
+    handwritten = scheme == "WENO7" and config.weno7_ffi() and fp.dtype == jnp.float64
+    if handwritten:
+        from . import weno7_ffi           # 要 CuPy 和 gcc，用到才导入
     for var in range(NVARS):
         if scheme == "UP7":
             du_var = up7_rhs_along_last_axis(fp[var], fm[var], dxs[axis], bound=bound,
                                              band_eps=eps_kwargs.get("band_eps"),
                                              stable=stable, nonref=nonref)
+        elif handwritten:
+            Fp, Fm = weno7_ffi.faces(fp[var], fm[var], eps_kwargs.get("eps", _WENO7_EPS))
+            du_var = weno7_rhs_from_faces(Fp, Fm, fp[var], fm[var], dxs[axis], bound=bound,
+                                          band_eps=eps_kwargs.get("band_eps"), nonref=nonref)
         elif scheme in SOLVE_SCHEMES:
             du_var = SOLVE_SCHEMES[scheme](fp[var], fm[var], dxs[axis], bound=bound,
                                            stable=stable, nonref=nonref, **eps_kwargs)

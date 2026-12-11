@@ -65,3 +65,20 @@ def precision_plan():
     if _STATE_FP32:
         return "state-fp32-compensated"
     return "flux-fp32" if _FLUX_FP32 else "fp64"
+
+
+# 手写算子第一刀（V1.0 计划 Step 8）：WENO7 面重构是否走 typed XLA FFI 的手写 FP64 核
+# （src/weno7_ffi.py）。缺省关——关着的时候整条链都是 JAX，结果逐位不变。打开以后需要 GPU、
+# CuPy 和 gcc；跑不了就报错，不悄悄退回 JAX。
+_WENO7_FFI = False
+
+
+def set_weno7_ffi(flag):
+    """WENO7 面重构是否走手写 FP64 核。"""
+    global _WENO7_FFI
+    _WENO7_FFI = bool(flag)
+
+
+def weno7_ffi():
+    """当前 WENO7 面重构是否走手写核。"""
+    return _WENO7_FFI

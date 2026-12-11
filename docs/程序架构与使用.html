@@ -584,6 +584,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
   <div class="step"><b>4 源项函数</b><code>source(q, info)</code><small>单块，传了才加</small></div>
 </div>
 <p>边界只在"准备"这一步走一遍，RK 的三个组合函数不碰边界。步长固定，最后一步按终止时间截短。整步结束以后再做一次准备，交出来的末态就是准备过的。</p>
+<p>第 1 步里的界面重构有一个可选的手写核：<code>config.set_weno7_ffi(True)</code> 打开以后，WENO7 的面重构换成 <code>src/weno7_ffi.py</code> 里的 typed XLA FFI FP64 核（一个核同时算正、负两组面通量，每个线程 4 个相邻面，允许 FMA 收缩），分裂、边界带、非反射、作差和黏性链照旧走 JAX。缺省关；只在 FP64 档生效；需要 GPU、CuPy 和 gcc，缺一样就报错，不悄悄退回 JAX。结果和 JAX 差在 1e-13 量级，按阈值比，不逐位。</p>
 
 <h3>边界处理的三层分工</h3>
 <table>
@@ -672,8 +673,9 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <h3>数值</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>schemes.py</code></td><td>617</td><td>Steger–Warming 通量分裂；七种界面重构格式；边界带上的单侧与降阶通量公式。格式登记在 <code>SOLVE_SCHEMES</code>。WENO7 的负通量在壁面、远场附近用 M 型模板，这一处不跟原码（原码调错了宏，见 <code>docs/boundary_scheme_notes.md</code> 末尾）。</td></tr>
-<tr><td><code>solver.py</code></td><td>340</td><td>无粘右端项 <code>inviscid_rhs</code>；SSP-RK3 组合；对流 CFL 数。</td></tr>
+<tr><td><code>schemes.py</code></td><td>637</td><td>Steger–Warming 通量分裂；七种界面重构格式；边界带上的单侧与降阶通量公式。格式登记在 <code>SOLVE_SCHEMES</code>。WENO7 的负通量在壁面、远场附近用 M 型模板，这一处不跟原码（原码调错了宏，见 <code>docs/boundary_scheme_notes.md</code> 末尾）。</td></tr>
+<tr><td><code>solver.py</code></td><td>399</td><td>无粘右端项 <code>inviscid_rhs</code>；SSP-RK3 组合；对流 CFL 数。</td></tr>
+<tr><td><code>weno7_ffi.py</code>、<code>weno7_ffi_handler.c</code></td><td>190、192</td><td>手写算子第一刀：WENO7 面重构的 typed XLA FFI FP64 核，开关 <code>config.set_weno7_ffi</code>（缺省关，只在 FP64 档生效）。核源码在 <code>weno7_ffi.py</code> 里，CuPy 调 NVRTC 编成 cubin；<code>weno7_ffi_handler.c</code> 是 native C 的 handler，gcc 编成 <code>.so</code>，按 XLA 给的 stream 用 Driver API 启动核。cubin 和 <code>.so</code> 缓存在 <code>~/.cache/opencfd_jax/weno7-ffi</code>。结果和 JAX 差在 1e-13 量级（允许 FMA 收缩），按阈值比。</td></tr>
 <tr><td><code>viscous.py</code></td><td>378</td><td>CD6 / CD8 导数、粘性应力和能量通量、通量散度；粘性通量 <code>Ev</code> 的鬼胞规则。</td></tr>
 <tr><td><code>boundary.py</code></td><td>994</td><td>统一边界层：鬼胞填充、壁面镜像、<code>Ev</code> 规则；边界执行器 <code>BoundaryExecution</code>；给边界函数的 <code>MeshInfo</code>。</td></tr>
 </table>
