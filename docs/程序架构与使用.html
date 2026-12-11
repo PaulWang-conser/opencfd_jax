@@ -694,7 +694,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <tr><td><code>statistics.py</code></td><td>130</td><td>时间平均：采样计划、各块的累加器、<code>_FILEm.npz</code>、检查点里的累加状态。</td></tr>
 <tr><td><code>digitalfilter.py</code></td><td>870</td><td>数字滤波湍流入口的生成器：读目标文件、卷积核、Cholesky 矩阵、推进一次、检查点里的入口状态。</td></tr>
 <tr><td><code>slices.py</code></td><td>130</td><td>切片保存：读 <code>collection</code> 的取片计划、块号和区间对着块核、每片写一个 npz。</td></tr>
-<tr><td><code>tecplot.py</code></td><td>228</td><td>Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 <code>outputest/snapshot_to_plt.py</code> 共用的编码器。</td></tr>
+<tr><td><code>tecplot.py</code></td><td>228</td><td>Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 <code>outputest/snapshot_to_plt.py</code> 共用的编码器；字符串按 UTF-8 的字节逐个写成 INT32（Tecplot 读字符串时每个 INT32 就是一个字节，按码点写的话低字节为 0 的字符会把字符串提前截断、头段错位）。</td></tr>
 <tr><td><code>infile.py</code></td><td>94</td><td>读原码的 in 文件，内置算例和测试用。</td></tr>
 </table>
 </section>
@@ -806,8 +806,10 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <p>配置里 <code>output.rolling_plt: true</code>，命令行 <code>--rolling-plt</code>，缺省关着。开了以后每个保存步存完 npz，
 同一个目录里多一张 Tecplot 能读的 <code>&lt;前缀&gt;-field.plt</code>，每次替换上一张，磁盘上始终只有最新的一张。
 一块一个 zone，zone 的名字是块名；变量依次是 x、y、z、ρ、u、v、w、T，加派生的 p = ρT/(γ·Ma∞²) 和
-Ma = Ma∞·|V|/√T；一律 float32。zone 的时间是这一步的无量纲求解时间，辅助数据里记着步号。块名目前
-只验过 ASCII 的：中文名 Tecplot 能打开，导出成 ASCII 时会变成 <code>???</code>。</p>
+Ma = Ma∞·|V|/√T；一律 float32。zone 的时间是这一步的无量纲求解时间，辅助数据里记着步号。标题、zone 名和
+辅助数据的名字与值都是字符串，按 UTF-8 的字节逐个写成 INT32：Tecplot 读字符串时每个 INT32 就是一个字节，按码点
+写的话低字节为 0 的字符（比如「开」）会被当成字符串提前结束，后面的头段整段错位。块名目前只验过 ASCII 的，
+中文名在 Tecplot 里的显示要另行确认。</p>
 <p>先写临时文件、写完才替换。写失败（比如磁盘满了）就停算，报运行期错误；这一步的 npz 已经写好、留着，
 旧的 plt 原样不动。只有 CGNS 网格能写：四个内置算例没有坐标数组，开了报配置错误。</p>
 <p>要把存下来的检查点转成 plt，用 <code>outputest/snapshot_to_plt.py</code>，它和滚动输出用的是同一份

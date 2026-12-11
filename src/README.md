@@ -1460,7 +1460,7 @@ python -m opencfd_jax.src.main --case plate `
 | `infile.py`        | 原码 in 文件键值解析（内部库；无正式入口）              |
 | `ana.py`           | 平均总能量、NaN 检查和诊断行                  |
 | `io.py`            | NPZ 检查点读写、续算的起点（`restore_run`：读检查点、核对网格、换内区）、原始量与守恒量的换算、检查点里的时间平均状态（`load_mean`、`has_mean`） |
-| `tecplot.py`       | Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 `outputest/snapshot_to_plt.py` 共用的编码器 |
+| `tecplot.py`       | Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 `outputest/snapshot_to_plt.py` 共用的编码器；字符串按 UTF-8 的字节逐个写成 INT32（Tecplot 读字符串时每个 INT32 就是一个字节，按码点写的话低字节为 0 的字符会把字符串提前截断、头段错位） |
 | `slices.py`        | 切片保存：读 `collection` 的取片计划、块号和区间对着块核、每片写一个 npz |
 | `statistics.py`    | 时间平均：采样计划、各块的累加器、`_FILEm.npz`、检查点里的累加状态 |
 | `digitalfilter.py` | 数字滤波湍流入口的生成器：读目标文件、卷积核、Cholesky 矩阵、推进一次、检查点里的入口状态 |

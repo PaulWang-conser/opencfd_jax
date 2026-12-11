@@ -204,3 +204,19 @@ def test_the_encoder_round_trips_every_zone(tmp_path, precision, dtype):
         assert zone["solution_time"] == 0.25 and zone["aux"] == [("step", "7")]
         assert zone["data"].dtype == dtype
         np.testing.assert_array_equal(zone["data"], want["data"].astype(dtype))
+
+
+def test_the_encoder_writes_non_ascii_strings_as_utf8_bytes(tmp_path):
+    """非 ASCII 的标题、zone 名和辅助数据写出去读得回来。字符串按 UTF-8 的字节逐个写成 INT32，
+    里面不留提前的 0 结尾：按码点写的话「开」(U+5F00) 的低字节是 0，Tecplot 会把它当成字符串
+    提前结束，后面的头段整段错位（报 invalid header in binary datafile）。"""
+    zone = {"name": "块-1", "i": 2, "j": 2, "k": 2, "solution_time": 0.0,
+            "aux": [("source", "平板 1000 步，开（手写核）")],
+            "data": np.arange(10 * 8, dtype=np.float64)}
+    path = tmp_path / "t.plt"
+    tecplot.write_plt("标题：平板", list(tecplot.VARIABLES), [zone], path)
+    plt = tecplot.read_plt(path)
+    assert plt["title"] == "标题：平板" and plt["variables"] == list(tecplot.VARIABLES)
+    [got] = plt["zones"]
+    assert got["name"] == "块-1" and got["aux"] == [("source", "平板 1000 步，开（手写核）")]
+    assert plt["trailing"] == 0

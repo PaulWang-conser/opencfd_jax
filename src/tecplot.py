@@ -12,7 +12,7 @@
             | FLOAT32 357.0 (EOHMARKER)
     DATA  : 每个 zone: FLOAT32 299.0 + INT32*NV 数据类型 + passive 标志 + sharing 标志
             + 共享 connectivity(-1) + FLOAT64*2*NV min/max + 数据（BLOCK，i 最快）
-字符串是「逐字符 INT32 + 0 结尾」，不写长度计数字段；ORDERED zone 不写 NumElements。
+字符串是「UTF-8 的字节逐个 INT32 + 0 结尾」，不写长度计数字段；ORDERED zone 不写 NumElements。
 """
 
 from __future__ import annotations
@@ -46,7 +46,13 @@ def _w_f64(buf, v):
 
 
 def _w_str(buf, s):
-    buf.extend(np.array([ord(c) for c in str(s)] + [0], dtype="<i4").tobytes())
+    """字符串按 UTF-8 的字节逐个写成 INT32，0 结尾。
+
+    Tecplot 读字符串时把每个 INT32 截成一个字节；按码点写（``ord(c)``）的话非 ASCII 字符的低字节
+    可能是 0（「开」U+5F00 就是），会被当成提前的字符串结尾，后面的头段整段错位。
+    """
+    buf.extend(np.frombuffer(str(s).encode("utf-8"), dtype=np.uint8).astype("<i4").tobytes())
+    _w_i32(buf, 0)
 
 
 def write_plt(title, variables, zones, path, precision="float64"):
@@ -154,8 +160,14 @@ class _Reader:
         while True:
             c = self.i32()
             if c == 0:
-                return "".join(out)
-            out.append(chr(c))
+                break
+            out.append(c)
+        if all(0 <= c < 256 for c in out):
+            try:
+                return bytes(out).decode("utf-8")
+            except UnicodeDecodeError:
+                pass
+        return "".join(chr(c) for c in out)      # 旧文件：按码点写的
 
     def peek(self):
         return struct.unpack_from("<f", self.d, self.p)[0]
