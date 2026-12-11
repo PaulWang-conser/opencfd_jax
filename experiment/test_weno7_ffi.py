@@ -85,6 +85,43 @@ def test_faces_tail_remainders(nx):
     assert np.abs(np.asarray(Fm) - ref_m).max() <= 1e-12 * scale
 
 
+@pytest.mark.parametrize("nx", [39, 40, 41, 42])        # 面数 40~43：四种尾组余数
+def test_constant_row_bitwise(nx):
+    """常数行（模板值全相同）上，同一行里各面的面值逐位相同：正、负两组都查。
+
+    核里每线程算 4 个面（展开 4 份），编译器自己收缩时各份舍入不同，同一行里会差 1 ulp；这一条
+    守住"相同模板的面值逐位一致"，对称算例的展向对称性靠它。
+    """
+    rows = 3
+    fp = jnp.full((rows, nx + 8), 0.7)
+    fm = jnp.full((rows, nx + 8), -0.3)
+    Fp, Fm = weno7_ffi.faces(fp, fm, _WENO7_EPS)
+    for label, faces in (("正", np.asarray(Fp)), ("负", np.asarray(Fm))):
+        assert np.all(faces == faces[..., :1]), f"{label}：同一行里有面值不一样"
+
+
+def test_large_mean_small_gradient():
+    """大均值、小梯度的模板（epsilon 按真实 flux_scale 换算）：正负面值和面差分都和 JAX 对。
+
+    核里的乘加结合顺序和 JAX 不同（lin4 从右累加、18·(s1−s2) 拆成两项、分母两两相加），这类模板上
+    消去误差会变，所以单独盯一下。
+    """
+    eps = _WENO7_EPS / 1521.0 ** 2                   # M5 那张网格 i 向的参考尺度
+    rows, nx = 6, 40
+    rng = np.random.default_rng(5)
+    x = np.arange(nx + 8, dtype=np.float64)
+    line = 1.0e4 + 1.0e-3 * np.sin(0.3 * x) + 1.0e-6 * rng.standard_normal(x.size)
+    fp = jnp.asarray(np.broadcast_to(line, (rows, nx + 8)))
+    fm = jnp.asarray(np.broadcast_to(-line, (rows, nx + 8)))
+    Fp, Fm = weno7_ffi.faces(fp, fm, eps)
+    for label, got, ref in (("正", np.asarray(Fp), np.asarray(schemes._weno7_face_P(fp, eps=eps))),
+                            ("负", np.asarray(Fm), np.asarray(schemes._weno7_face_M(fm, eps=eps)))):
+        scale = float(np.abs(ref).max())
+        assert np.abs(got - ref).max() <= 1e-11 * scale, f"{label}面值"
+        dg, dr = np.diff(got, axis=-1), np.diff(ref, axis=-1)
+        assert np.abs(dg - dr).max() <= 1e-10 * scale, f"{label}面差分"
+
+
 def test_faces_special_values():
     """正负两组都看：非有限的位置要一模一样，有限的位置按阈值比。"""
     rows, nx = 6, 30

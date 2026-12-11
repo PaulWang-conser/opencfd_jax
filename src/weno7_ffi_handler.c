@@ -50,6 +50,7 @@ static CUresult (*p_cuLaunchKernel)(CUfunction, unsigned, unsigned, unsigned,
                                     unsigned, unsigned, unsigned, unsigned,
                                     CUstream, void **, void **) = NULL;
 static CUresult (*p_cuCtxGetCurrent)(CUcontext *) = NULL;
+static CUresult (*p_cuModuleUnload)(CUmodule) = NULL;
 static CUfunction g_func = NULL;
 static CUcontext g_ctx = NULL;                 /* 载入 g_func 时的 context */
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -83,16 +84,20 @@ static int fill_metadata(XLA_FFI_CallFrame *frame) {
 }
 
 /* Python 侧在注册 target 之前调一次：告诉 handler 核在哪个 cubin 里、叫什么名字。
- * 返回 0 表示成功。cubin 第一次用到时才真正载入（那时已经在 XLA 的线程上，context 是对的）。 */
+ * 配置只定一次：同一份配置再调放行（重试），换核拒绝——launch 那一侧只读 g_func，
+ * 配置定死以后两边不会再抢。返回 0 表示成功。 */
 int weno7_ffi_set_kernel(const char *cubin_path, const char *function_name) {
     if (!cubin_path || !function_name) return -1;
     if (strlen(cubin_path) >= sizeof g_cubin) return -2;
     if (strlen(function_name) >= sizeof g_function) return -3;
     pthread_mutex_lock(&g_mu);
+    if (g_cubin[0]) {
+        int same = strcmp(g_cubin, cubin_path) == 0 && strcmp(g_function, function_name) == 0;
+        pthread_mutex_unlock(&g_mu);
+        return same ? 0 : -20;
+    }
     snprintf(g_cubin, sizeof g_cubin, "%s", cubin_path);
     snprintf(g_function, sizeof g_function, "%s", function_name);
-    g_func = NULL;                      /* 换核了，下次调用重新载入 */
-    g_ctx = NULL;
     pthread_mutex_unlock(&g_mu);
     return 0;
 }
@@ -120,7 +125,9 @@ static int ensure_loaded(char *why, size_t why_len) {
             (CUresult (*)(CUfunction, unsigned, unsigned, unsigned, unsigned, unsigned,
                           unsigned, unsigned, CUstream, void **, void **))dlsym(lib, "cuLaunchKernel");
         CUresult (*getctx)(CUcontext *) = (CUresult (*)(CUcontext *))dlsym(lib, "cuCtxGetCurrent");
-        if (!load || !getfn || !launch || !getctx) {
+        CUresult (*unload)(CUmodule) = (CUresult (*)(CUmodule))dlsym(lib, "cuModuleUnload");
+        if (!load || !getfn || !launch || !getctx || !unload) {
+            dlclose(lib);                      /* 缺符号就放掉，免得重试时越攒越多 */
             snprintf(why, why_len, "weno7_ffi: libcuda.so.1 里缺符号");
             pthread_mutex_unlock(&g_mu);
             return -13;
@@ -129,6 +136,7 @@ static int ensure_loaded(char *why, size_t why_len) {
         p_cuModuleGetFunction = getfn;
         p_cuLaunchKernel = launch;
         p_cuCtxGetCurrent = getctx;
+        p_cuModuleUnload = unload;
         g_lib = lib;
     }
     CUcontext ctx = NULL;
@@ -186,6 +194,7 @@ static int ensure_loaded(char *why, size_t why_len) {
     }
     rc = p_cuModuleGetFunction(&g_func, mod, g_function);
     if (rc) {
+        p_cuModuleUnload(mod);              /* 取不到函数就把模块卸掉，免得重试时越攒越多 */
         snprintf(why, why_len, "weno7_ffi: cuModuleGetFunction(%s) 失败（rc=%d）", g_function, rc);
         g_func = NULL;
         pthread_mutex_unlock(&g_mu);
@@ -230,9 +239,9 @@ static int shape_is(const XLA_FFI_Buffer *b, int64_t rows, int64_t last) {
     if (b->dims[b->rank - 1] != last) return 0;
     int64_t lead = 1;
     for (int64_t i = 0; i < b->rank - 1; ++i) {
-        if (b->dims[i] < 1) return 0;
-        lead *= b->dims[i];
-        if (lead > rows) return 0;              /* 提前停，免得乘积溢出 */
+        int64_t dim = b->dims[i];
+        if (dim < 1 || dim > rows / lead) return 0;   /* 先用除法限界，免得乘积溢出 */
+        lead *= dim;
     }
     return lead == rows;
 }
@@ -246,6 +255,12 @@ XLA_FFI_Error *weno7_ffi_handler(XLA_FFI_CallFrame *frame) {
     if (frame->stage != XLA_FFI_ExecutionStage_EXECUTE) return NULL;
     if (frame->args.size != 2 || frame->rets.size != 2)
         return err(frame, "weno7_ffi: 期望 2 个输入 2 个输出");
+    /* 先核类别再解读指针：参数和返回值都必须是缓冲区 */
+    if (frame->args.types[0] != XLA_FFI_ArgType_BUFFER
+        || frame->args.types[1] != XLA_FFI_ArgType_BUFFER
+        || frame->rets.types[0] != XLA_FFI_RetType_BUFFER
+        || frame->rets.types[1] != XLA_FFI_RetType_BUFFER)
+        return err(frame, "weno7_ffi: 参数和返回值都必须是缓冲区");
     const XLA_FFI_Buffer *gp = (const XLA_FFI_Buffer *)frame->args.args[0];
     const XLA_FFI_Buffer *gm = (const XLA_FFI_Buffer *)frame->args.args[1];
     const XLA_FFI_Buffer *op = (const XLA_FFI_Buffer *)frame->rets.rets[0];
