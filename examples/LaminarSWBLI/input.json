@@ -1,0 +1,36 @@
+{
+  "case": {
+    "name": "external_flow"
+  },
+  "mesh": {
+    "format": "cgns",
+    "file": "LaminarSWTBLI.cgns"
+  },
+  "boundary": {
+    "aoa": 0.0,
+    "aoss": 0.0,
+    "wall_temperature": 1.8286,
+    "inflow_profile": "inlet.dat"
+  },
+  "physics": {
+    "Re": 100000.0,
+    "Ama": 2.15,
+    "ref_t": 288.15,
+    "pr": 0.72
+  },
+  "numerics": {
+    "scheme": "WENO7",
+    "viscous": true,
+    "vis_order": "CD8"
+  },
+  "time": {
+    "dt": 5e-05,
+    "end_time": 12.5,
+    "restart": "output/LaminarSWTBLI-istep-00080000.npz"
+  },
+  "output": {
+    "dir": "output",
+    "kstep_show": 500,
+    "kstep_save": 5000
+  }
+}

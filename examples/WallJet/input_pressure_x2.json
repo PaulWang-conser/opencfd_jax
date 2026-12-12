@@ -1,0 +1,41 @@
+{
+  "case": {
+    "name": "external_flow"
+  },
+  "mesh": {
+    "format": "cgns",
+    "file": "mesh/x2.cgns"
+  },
+  "boundary": {
+    "aoa": 0.0,
+    "aoss": 0.0,
+    "wall_temperature": 1.717,
+    "inflow_profile": "../../Grid/testcgnstest-inlet-const.dat",
+    "outlet_ghost": "copy"
+  },
+  "physics": {
+    "Re": 100000.0,
+    "Ama": 2.0,
+    "ref_t": 288.15,
+    "pr": 0.72
+  },
+  "numerics": {
+    "scheme": "WENO7",
+    "viscous": true,
+    "vis_order": "CD8",
+    "flux_scale": [
+      1521.0,
+      3861.0,
+      3861.0
+    ]
+  },
+  "time": {
+    "dt": 0.0005,
+    "end_time": 0.1
+  },
+  "output": {
+    "dir": "output_pressure_x2",
+    "kstep_show": 20,
+    "kstep_save": 100
+  }
+}

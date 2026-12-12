@@ -37,7 +37,7 @@
         数据本体（BLOCK：变量优先，i 变化最快）
 
 用法：
-    python tec_to_plt.py outputest/case_iiA_Istep00054000.tec
+    python tec_to_plt.py in.tec
     python tec_to_plt.py in.tec -o out.plt --precision float64
     python tec_to_plt.py --info out.plt
 """

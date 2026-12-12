@@ -26,3 +26,46 @@ def disable_x64():
 def precision_name():
     """返回当前 JAX 浮点精度名称，供启动日志显示。"""
     return "float64" if jax.config.jax_enable_x64 else "float32"
+
+
+# 混合精度（V1.0 计划 Step 8 精度专项）：状态、RK 阶段组合、增量、时间和统计保持当前精度，
+# 只有通量链（分裂通量 → 界面重构 → 面差分 → 黏性通量 → 散度）降到 FP32。
+_FLUX_FP32 = False
+
+# 第二个候选（sol 第 39 轮顺序里的 ②「FP32 状态、补偿阶段更新」）：状态本身也存 FP32，
+# RK 阶段组合改成增量形式并带一份补偿。状态是 (q, c) 两个 FP32 数组，表示值 q + c，
+# 右端项只读 q。打开它时通量链也必须是 FP32（:func:`init.configure_runtime` 两个一起设）。
+#
+# 这两个开关本身在 import 时是关着的：每次运行由 :func:`init.configure_runtime` 按
+# ``numerics.precision_plan`` 设（缺省 ``runtime_config.DEFAULT_PRECISION_PLAN``，2026-12-11 起是
+# state-fp32-compensated）。直接调内核的测试和量具看到的就是这里的模块级值。
+_STATE_FP32 = False
+
+
+def set_flux_fp32(flag):
+    """通量链是否降到 FP32（状态和 RK 组合不动）。"""
+    global _FLUX_FP32
+    _FLUX_FP32 = bool(flag)
+
+
+def flux_fp32():
+    """当前通量链是否走 FP32。"""
+    return _FLUX_FP32
+
+
+def set_state_fp32(flag):
+    """状态是否以 FP32 存储和推进（带一份 FP32 的补偿项，见 :func:`solver.rk3_q3_delta`）。"""
+    global _STATE_FP32
+    _STATE_FP32 = bool(flag)
+
+
+def state_fp32():
+    """当前状态是否走「FP32 + 补偿」。"""
+    return _STATE_FP32
+
+
+def precision_plan():
+    """当前生效的精度策略名（启动信息和检查点用）。"""
+    if _STATE_FP32:
+        return "state-fp32-compensated"
+    return "flux-fp32" if _FLUX_FP32 else "fp64"
