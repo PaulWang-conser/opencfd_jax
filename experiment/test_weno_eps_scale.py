@@ -202,28 +202,6 @@ def test_weno5_main_template_homogeneity():
     _assert_scaled_equal(du_scaled, du_plain, s)
 
 
-def test_omp6_threshold_rescaled_by_flux_scale():
-    """OMP6 的极值判据阈值按 s² 换算：开/关换算在近阈值场上结果不同且有限。"""
-    grid = Grid(12, 13, 14)
-    rng = np.random.default_rng(5)
-    cons = np.zeros(grid.shape)
-    sl = grid.inner()
-    rho = 1.0 + 0.1 * rng.random((grid.nk, grid.nj, grid.ni))
-    u = 0.01 * rng.random((grid.nk, grid.nj, grid.ni))
-    e = 2.5 + 0.1 * rng.random((grid.nk, grid.nj, grid.ni))
-    cons[sl] = np.stack([rho, rho * u, 0 * u, 0 * u, rho * e])
-    cons = jnp.asarray(cons)
-    scale = (grid.ni - 1) * (grid.nj - 1)
-    # 关带：带也随 flux_scale 换算 band_eps，开着会让"thr 失效"的断言
-    # 被带差异掩盖（Astra 复审）——本测试只隔离极值判据阈值
-    kw = dict(gamma=1.4, epsl_sw=0.0, bcs=("outflow",) * 3, dxs=(1.0, 1.0, 1.0),
-              scheme="OMP6-2", bound=None)
-    with_scale = np.asarray(_rhs_along_axis(cons, 2, grid, flux_scale=scale, **kw))
-    no_scale = np.asarray(_rhs_along_axis(cons, 2, grid, **kw))
-    assert np.isfinite(with_scale).all() and np.isfinite(no_scale).all()
-    assert not np.array_equal(with_scale, no_scale), "OMP6 thr 换算未生效"
-
-
 def test_up7_band_eps_rescaled_by_flux_scale():
     """UP7 无主模板 epsilon，但其边界带 band_eps 随 s² 换算（开/关换算不同）。"""
     grid = Grid(12, 13, 14)
@@ -244,37 +222,6 @@ def test_up7_band_eps_rescaled_by_flux_scale():
     # 带内行应有差异，带外行（k>=4，含 k=5 边界点）逐位相同
     assert not np.array_equal(with_scale[:, :4], no_scale[:, :4])
     np.testing.assert_array_equal(with_scale[:, 4:], no_scale[:, 4:])
-
-
-def test_omp6_thr_value_reaches_face():
-    """flux_scale 路径给 OMP6 的阈值必须是 1e-10/s²（错的指数也能让
-    "有差异"断言通过——直接捕获 face 收到的值，Astra 复审）。"""
-    grid = Grid(12, 13, 14)
-    rng = np.random.default_rng(11)
-    cons = np.zeros(grid.shape)
-    sl = grid.inner()
-    rho = 1.0 + 0.1 * rng.random((grid.nk, grid.nj, grid.ni))
-    u = 0.01 * rng.random((grid.nk, grid.nj, grid.ni))
-    cons[sl] = np.stack([rho, rho * u, 0 * u, 0 * u, rho * 2.5])
-    cons = jnp.asarray(cons)
-    scale = (grid.ni - 1) * (grid.nj - 1)
-    kw = dict(gamma=1.4, epsl_sw=0.0, bcs=("outflow",) * 3, dxs=(1.0, 1.0, 1.0),
-              scheme="OMP6-2", bound=None)
-    received = {}
-    orig = schemes._omp6_face_P
-
-    def spy(g, flag, thr=None):
-        received["thr"] = thr
-        return orig(g, flag, thr)
-
-    schemes._omp6_face_P = spy
-    try:
-        _rhs_along_axis(cons, 2, grid, flux_scale=scale, **kw)
-    finally:
-        schemes._omp6_face_P = orig
-    assert received.get("thr") is not None
-    np.testing.assert_allclose(received["thr"], 1.0e-10 / (scale * scale),
-                               rtol=1e-15)
 
 
 def test_fp32_weno5_and_band_finite_and_consistent():

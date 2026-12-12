@@ -1,9 +1,9 @@
 """Step 8 精度专项的试验三：各差分格式在 FP64 / FP32 下的精度底（不动生产路径）。
 
 试验一（``step8_weno_precision_matrix.py``）把 WENO7 拆成五段逐段降精度，结论是"哪一段降都
-一样，du 的误差底 ≈ 通量偏差 / h"。这里把它推广到 jisen 要求覆盖的其余格式（OMP 系列不做）：
+一样，du 的误差底 ≈ 通量偏差 / h"。这里把它推广到 jisen 要求覆盖的其余格式：
 
-    无粘：UP7、NND2、WENO5、WENO7（``src/runtime_config.py`` 的 ``SCHEMES`` 里去掉 OMP6 系列）
+    无粘：UP7、NND2、WENO5、WENO7（``src/runtime_config.py`` 的 ``SCHEMES``）
     黏性：CD6、CD8（``src/viscous.py`` 的 ``cd_along_axis``）
 
 做法：周期域上取 ``g(x) = mean + amp·sin(x)``，正/负分裂通量取 ``0.6g`` 和 ``0.4g``（两边都非零，
@@ -39,7 +39,7 @@ from opencfd_jax.src.fields import LAP                            # noqa: E402
 F32 = jnp.float32
 F64 = jnp.float64
 
-INVISCID = ("UP7", "NND2", "WENO5", "WENO7")                      # OMP6 系列按 jisen 2026-12-09 不做
+INVISCID = ("UP7", "NND2", "WENO5", "WENO7")
 VISCOUS = ("CD6", "CD8")
 
 

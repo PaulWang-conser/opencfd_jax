@@ -10,7 +10,8 @@
 
 累加状态跟着检查点走：开了统计的运行写检查点时多写每个块一个和（``_mean0``、``_mean1``…）和 ``_meta`` 里的
 ``statistics`` 一节。续算默认读回来接着累加，从任何一张检查点续算都接得上；检查点里没有这一项就从零开始；
-``time.resetmean`` 为 ``true`` 时不读旧的（:func:`restore`）。
+``time.resetmean`` 为 ``true`` 时不读旧的（:func:`restore`）。启用统计的续算里，这一节和全套数组必须成对
+出现，累加和是有限的 float32 或 float64，首末样本的时间落在 0 和检查点自己的时间之间（sol 第 53 轮）。
 
 和在显卡上累加、不出显卡，精度跟着算例：FP64 的算例用 float64，FP32 的算例直接用 float32，不转 float64
 （jisen 2026-12-04 定：累加尽可能快，不占计算的时间；“直接用fp32累加”）。
@@ -107,25 +108,60 @@ def to_checkpoint(acc: Accumulator) -> tuple[dict | None, dict | None]:
 
 def restore(path, blocks, acc: Accumulator, sources=None) -> Accumulator:
     """续算时从检查点读回累加状态。没有这一项（没开统计的运行写的、Step 6 以前写的）就用给的新累加器，
-    从零开始。"""
+    从零开始。
+
+    启用统计的续算不许悄悄丢历史、也不许读错时钟（sol 第 53 轮）：``_meta`` 里的 ``statistics`` 一节
+    和全套 ``_meanN`` 数组必须成对出现（显式写 ``null`` 也算有这一节，写入口从不写 null），累加和是有限的
+    float32 或 float64，首末样本的时间落在 ``0`` 和检查点自己的时间 ``t`` 之间。给了 ``time.resetmean`` 的
+    续算不走这里，坏的一律允许丢弃。
+    """
     from . import runtime_config
-    loaded = io.load_mean(path)
-    if loaded is None:
-        return acc
-    sums, _ = loaded
-    if len(sums) != len(blocks):
+
+    def refuse(what):
         raise runtime_config.ConfigError(runtime_config.blame(
-            sources, "statistics_stride",
-            f"the restart checkpoint holds the time averages of {len(sums)} block(s) but this run "
-            f"has {len(blocks)}; start the averages anew with time.resetmean"))
+            sources, "statistics_stride", f"{what}; start the averages anew with time.resetmean"))
+
+    def is_number(value):
+        return (isinstance(value, (int, float)) and not isinstance(value, bool)
+                and np.isfinite(value))
+
+    try:
+        meta = io.load_meta(path)
+        loaded = io.load_mean(path)
+    except io.CheckpointError as exc:
+        refuse(f"the restart checkpoint's time averages cannot be read ({exc})")
+    if loaded is None:
+        if "statistics" in meta:
+            # 一节在（哪怕显式写 null，写入口从不写 null）、数组不在：接着平均会把历史悄悄丢掉，当坏文件拒
+            refuse("the restart checkpoint records time averages in _meta but holds none of the "
+                   "_meanN arrays")
+        return acc
+    sums, info = loaded
+    if len(sums) != len(blocks):
+        refuse(f"the restart checkpoint holds the time averages of {len(sums)} block(s) but this "
+               f"run has {len(blocks)}")
+    # 样本数是正整数、首末时间是有限数、累加和全部有限：缺一项或坏了都不能悄悄接着平均（2026-12-12 起）
+    if (not isinstance(info, dict)
+            or not (isinstance(info.get("samples"), int) and not isinstance(info["samples"], bool)
+                    and info["samples"] > 0)
+            or not is_number(info.get("first_t")) or not is_number(info.get("last_t"))):
+        refuse("the restart checkpoint's time-average section is missing or damaged (samples, "
+               "first_t, last_t)")
+    # 首末样本的时间必须落在 0 和检查点自己的时间之间：倒挂、负的、超出检查点时间的都不能接着平均
+    clock = meta.get("t")
+    if not is_number(clock):
+        refuse("the restart checkpoint records no finite time t; its time averages cannot be "
+               "checked against it")
+    if not (0 <= info["first_t"] <= info["last_t"] <= clock):
+        refuse(f"the restart checkpoint's time averages span {info['first_t']!r} to "
+               f"{info['last_t']!r}, which is not within 0 and the checkpoint's time {clock!r}")
     for index, total in enumerate(sums):
         grid = blocks[index].grid
         if total.shape != (5, grid.nk, grid.nj, grid.ni):
-            raise runtime_config.ConfigError(runtime_config.blame(
-                sources, "statistics_stride",
-                f"the time average of block {index} in the restart checkpoint has shape "
-                f"{total.shape}, but this block's interior is {(5, grid.nk, grid.nj, grid.ni)}; "
-                "start the averages anew with time.resetmean"))
+            refuse(f"the time average of block {index} in the restart checkpoint has shape "
+                   f"{total.shape}, but this block's interior is {(5, grid.nk, grid.nj, grid.ni)}")
+        if not np.isfinite(total).all():
+            refuse(f"the time average of block {index} in the restart checkpoint holds non-finite "
+                   "values")
     return Accumulator(sums={index: np.asarray(total) for index, total in enumerate(sums)},
-                      samples=loaded[1]["samples"], first_t=loaded[1]["first_t"],
-                      last_t=loaded[1]["last_t"])
+                      samples=info["samples"], first_t=info["first_t"], last_t=info["last_t"])

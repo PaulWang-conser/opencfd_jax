@@ -7,8 +7,11 @@
      内置算例各一条；
   3. 带特殊边界脚本：不依赖历史的脚本，续算在阈值内一致；把历史留在鬼胞里的脚本能续完，
      结果超出阈值，启动信息里有一句提示；
-  4. 启动时只核对网格：算例名、zone 的名字、顶点数对不上，各报一行配置错误；这一步之前
-     写的检查点只核对了算例名和 N，其余提示没核对；
+  4. 启动时核对网格和物性：算例名、zone 的名字、顶点数、网格格式、网格身份（坐标和 1to1
+     连接的指纹，2026-12-12 起）、物性（gamma、Re、Ama、Ref_T、Pr）对不上，各报一行配置错误；
+     旧检查点没记的项（zone 名、另外两维、网格身份、物性）提示没核对；没记格式版本的提示按
+     旧规则读；格式版本 1 的 CGNS 检查点不记网格身份是坏文件；旧式 cons_0..4 的检查点用它自己
+     记的 gamma/Ama 解码（跨物性迁移时和新式布局一致），没记才用这一次的物性并提示；
   5. 多块的检查点给单块运行、检查点坏了、场放不进这一次的内区，都报一行初始化错误；
   6. JSON 的 ``time.restart`` 相对路径按 JSON 所在目录解析；文件不存在在配置阶段报错；
   7. 多块续算（U4）：粘性 CD8 的 t3、box27 和关闭粘性的 x2，续算那一步的各阶段量与不中断的
@@ -23,8 +26,10 @@
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -34,8 +39,9 @@ from opencfd_jax.src import config
 
 config.enable_x64()
 
-from opencfd_jax.src import init, io, main, mesh_cgns, multiblock, runner, runtime_config  # noqa: E402
-from opencfd_jax.src.errors import SetupError  # noqa: E402
+from opencfd_jax.src import (ana, init, io, main, mesh_cgns, multiblock, runner,  # noqa: E402
+                             runtime_config, statistics)
+from opencfd_jax.src.errors import RuntimeExecutionError, SetupError  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 for path in (REPO, REPO / "experiment"):
@@ -90,6 +96,12 @@ def _restarting(args, **changes):
     return argparse.Namespace(**{**vars(args), **changes})
 
 
+def _legacy(meta):
+    """去掉格式版本和网格身份：格式版本 1 以前的写法（单块可以没有块清单）按旧文件存。"""
+    return {key: value for key, value in meta.items()
+            if key not in ("format_version", "mesh_identity")}
+
+
 def _single_restart(args, state):
     """内置网格的续算起点：走共享的恢复函数 ``io.restore_run``——读盘、核对网格、以 cons0 为底换内区。
     返回 (起点, t, step, 启动时要提示的事)。"""
@@ -106,18 +118,19 @@ def _cgns_restart(args, state, checkpoint):
     restarted = _restarting(args, restart=str(checkpoint))
     cons, t, step, messages = io.restore_run(
         restarted, state.built.blocks, state.case["params"], single=False,
-        mesh={"format": "cgns", "file": args.mesh})
+        mesh={"format": "cgns", "file": args.mesh}, identity=_identity())
     return cons[state.name], t, step, messages
 
 
 def _save(path, cons, args, state, step, t):
-    """按新格式写一张单块检查点：``cons`` 是含鬼胞的整场。"""
+    """按正式入口的写法存一张内置网格的检查点（格式版本 1，带一块的块清单）：``cons`` 是含鬼胞的整场。"""
     grid, params = state.desc.grid, state.case["params"]
     io.save_checkpoint(
         str(path), {"b0": io.primitive_field(cons, grid, params)},
         io.checkpoint_meta(args, params, t, step, DT,
                            viscous=bool(args.viscous or state.case.get("needs_viscous", False)),
-                           mesh=io.mesh_meta(grid), ni=grid.ni))
+                           mesh=io.mesh_meta(grid), ni=grid.ni),
+        blocks={"blocks": [{"name": "b0", "size": [grid.ni, grid.nj, grid.nk]}]})
 
 
 def _old_save(path, cons, args, state, step, t, shape=None, **meta):
@@ -347,14 +360,18 @@ def test_restarting_at_the_end_time_takes_no_step(tmp_path, capsys):
 
 def _old_single_checkpoint(path, zone, name=None):
     """按入口合并以后的单块写法存一张检查点（V1.0 计划 Step 3.5 以前，一块的 CGNS 运行写的那种）：
-    ``_meta`` 里记着 zone 和尺寸；``name`` 给出时另带块清单，清单里的块名记它。场是参考网格的初场。"""
+    ``_meta`` 里记着 zone 和尺寸；``name`` 给出时另带块清单，清单里的块名记它。场是参考网格的初场。
+    ``name`` 不给时没有块清单：格式版本 1 一定有块清单，所以这种写法按旧文件存。"""
     state, args = step7.reference(), step7.viscous_args(step7.SOURCE)
     grid, params = state.desc.grid, state.case["params"]
     size = [grid.ni, grid.nj, grid.nk]
+    meta = io.checkpoint_meta(
+        args, params, DT, 1, DT, viscous=False,
+        mesh={"format": "cgns", "file": args.mesh, "zone": zone, "size": size},
+        identity=_identity())
     io.save_checkpoint(
         str(path), {"b0": io.primitive_field(state.cons0, grid, params)},
-        io.checkpoint_meta(args, params, DT, 1, DT, viscous=False,
-                           mesh={"format": "cgns", "file": args.mesh, "zone": zone, "size": size}),
+        meta if name is not None else _legacy(meta),
         blocks=None if name is None else {"blocks": [{"name": name, "size": size}]})
 
 
@@ -386,6 +403,121 @@ def test_restart_rejects_a_checkpoint_of_another_mesh(tmp_path, how, words):
     assert not list(out.iterdir())
 
 
+@needs_source
+def test_restart_rejects_a_checkpoint_written_for_other_coordinates(tmp_path, capsys):
+    """名字和顶点数相同、坐标不同的网格：以前拦不住，2026-12-12 起靠网格身份（坐标和 1to1 连接的
+    指纹）拦住，报配置错误，没有输出文件；给了 time.restart_allow_mismatch 才放行，并提示对不上的项。"""
+    from Grid.make_cgns_fixture import ZoneSpec, build_multizone
+
+    first, again = tmp_path / "first", tmp_path / "again"
+    first.mkdir()
+    again.mkdir()
+    base = step7.viscous_args(step7.SOURCE)
+    main.run(argparse.Namespace(**{**vars(base), "out_dir": str(first), "kstep_save": 1,
+                                   "end_time": DT, "kstep_show": 1}))
+    checkpoint = first / io.checkpoint_name(base.out_prefix, 1)
+    assert io.load_checkpoint(str(checkpoint))[0]["mesh_identity"] == io.mesh_identity(
+        mesh_cgns.read_cgns_zones(support.SOURCE))
+    [zone] = mesh_cgns.read_cgns_zones(support.SOURCE)
+    coords = dict(zone.coords)
+    coords["Ayy"] = np.array(zone.coords["Ayy"], copy=True)
+    coords["Ayy"][0, -1, 0] *= 1.001               # 最外面一行挪一点：名字和顶点数不变
+    other = tmp_path / "moved.cgns"
+    build_multizone(other, [ZoneSpec(zone.name, coords, tuple(
+        (bc.name, bc.bc_type, tuple(tuple(v + 1 for v in end) for end in bc.point_range))
+        for bc in zone.bcs))])
+    moved = dict(out_dir=str(again), kstep_save=1, end_time=2 * DT, kstep_show=1,
+                 mesh=str(other), restart=str(checkpoint))
+    with pytest.raises(runtime_config.ConfigError, match="coordinates or connections differ"):
+        main.run(argparse.Namespace(**{**vars(base), **moved}))
+    assert not list(again.iterdir())
+    main.run(argparse.Namespace(**{**vars(base), **moved, "restart_allow_mismatch": True}))
+    assert "restart_allow_mismatch" in capsys.readouterr().out
+    assert (again / io.checkpoint_name(base.out_prefix, 2)).exists()
+
+
+@needs_source
+def test_restart_accepts_the_same_mesh_at_another_path(tmp_path):
+    """同一个网格换个路径（文件拷到别处）：身份按内容算，照常能续。"""
+    copy = tmp_path / "copy.cgns"
+    shutil.copyfile(support.SOURCE, copy)
+    first, again = tmp_path / "first", tmp_path / "again"
+    first.mkdir()
+    again.mkdir()
+    base = step7.viscous_args(step7.SOURCE)
+    main.run(argparse.Namespace(**{**vars(base), "out_dir": str(first), "kstep_save": 1,
+                                   "end_time": DT, "kstep_show": 1}))
+    main.run(argparse.Namespace(**{**vars(step7.viscous_args(copy)), "out_dir": str(again),
+                                   "kstep_save": 1, "end_time": 2 * DT, "kstep_show": 1,
+                                   "restart": str(first / io.checkpoint_name(base.out_prefix, 1))}))
+    assert [p.name for p in again.iterdir()] == [io.checkpoint_name("copy", 2)]
+
+
+@needs_source
+def test_restart_from_a_checkpoint_without_a_mesh_identity_says_it_was_not_checked(tmp_path, capsys):
+    """检查点没记网格身份：格式版本 1 以前写的旧文件提示坐标和连接没核对、并且是按旧规则读的，照常续；
+    格式版本 1 的 CGNS 检查点不记身份是坏文件：写入口拦住，绕过写入口造出来的读不回来。"""
+    state, args = step7.reference(), step7.viscous_args(step7.SOURCE)
+    written = tmp_path / "c.npz"
+    support.single_checkpoint(written, args, state, state.cons0, 1, DT, DT, viscous=True)
+    fields, meta = _fields_of(written)
+    old = tmp_path / "old.npz"
+    io.save_checkpoint(str(old), fields, _legacy(meta))
+    zones = mesh_cgns.read_cgns_zones(support.SOURCE)
+    cons, t, step, messages = io.restore_run(
+        _restarting(args, restart=str(old)), state.built.blocks,
+        state.case["params"], single=False, mesh={"format": "cgns", "file": args.mesh},
+        identity=io.mesh_identity(zones))
+    assert (t, step) == (DT, 1)
+    assert len(messages) == 2, messages
+    assert "mesh coordinates and connections" in messages[0]
+    assert "legacy rules" in messages[1]
+    out = tmp_path / "out"
+    out.mkdir()
+    main.run(_restarting(args, out_dir=str(out), restart=str(old),
+                         end_time=2 * DT, kstep_save=1, kstep_show=1))
+    printed = capsys.readouterr().out
+    assert "mesh coordinates and connections" in printed and "legacy rules" in printed
+    assert (out / io.checkpoint_name(args.out_prefix, 2)).exists()
+    # 格式版本 1 的 CGNS 检查点必须记着身份：写入口拦住
+    bare = dict(meta, mesh_identity=None)
+    with pytest.raises(ValueError, match="needs its mesh identity"):
+        io.save_checkpoint(str(tmp_path / "bare.npz"), fields, bare)
+    # 绕过写入口造出来的文件读不回来
+    forged = dict(fields, _meta=np.frombuffer(json.dumps(bare).encode("utf-8"), dtype=np.uint8))
+    np.savez(str(tmp_path / "forged.npz"), **forged)
+    with pytest.raises(io.CheckpointError, match="mesh_identity"):
+        io.load_checkpoint(str(tmp_path / "forged.npz"))
+
+
+@pytest.mark.parametrize("name, value", [("Re", 2000.0), ("Ama", 0.2), ("Pr", 0.9),
+                                         ("Ref_T", 300.0), ("gamma", 1.3)])
+def test_restart_rejects_a_checkpoint_with_other_physical_properties(tmp_path, capsys, name, value):
+    """物性和这一次不一样（gamma、Re、Ama、Ref_T、Pr）：配置错误，没有输出文件；给了
+    time.restart_allow_mismatch 才放行，并提示对不上的项。"""
+    args = _builtin("sod", tmp_path)
+    state = init.prepare(args)
+    _save(tmp_path / "c.npz", state.cons0, args, state, 1, args.dt)
+    other = _rewritten(tmp_path / "c.npz", **{name: value})
+    out = tmp_path / "out"
+    out.mkdir()
+    with pytest.raises(runtime_config.ConfigError, match=f"{name} differs"):
+        main.run(_restarting(args, out_dir=str(out), restart=str(other)))
+    assert not list(out.iterdir())
+    main.run(_restarting(args, out_dir=str(out), restart=str(other), restart_allow_mismatch=True,
+                         end_time=2 * args.dt, kstep_save=1, kstep_show=1))
+    printed = capsys.readouterr().out
+    assert "restart_allow_mismatch" in printed and f"{name} differs" in printed
+    assert (out / io.checkpoint_name("sod", 2)).exists()
+
+
+def test_restart_allow_mismatch_only_applies_to_a_restart():
+    """没给检查点却给了放行开关：配置错误（和 time.resetmean 一样）。"""
+    with pytest.raises(runtime_config.ConfigError, match="restart_allow_mismatch"):
+        runtime_config.resolve_args({"restart_allow_mismatch": True}, None,
+                                    main.build_parser().parse_args([]))
+
+
 def test_mesh_mismatch_is_one_line_from_the_command_line(tmp_path):
     args = _builtin("sod", tmp_path)
     state = init.prepare(args)
@@ -405,7 +537,7 @@ def test_mesh_mismatch_is_one_line_from_the_command_line(tmp_path):
 
 def test_restart_from_a_checkpoint_written_before_this_step(tmp_path, capsys):
     """这一步之前写的检查点（cons_0..4，_meta 只记了算例名和 N）能续，在阈值内一致；
-    启动信息里提示 zone 的名字和另外两维的尺寸没有核对。"""
+    启动信息里提示 zone 的名字和另外两维的尺寸没有核对，并说明这是按旧规则读的。"""
     args = _builtin("sod", tmp_path, "--end-time", "2e-4", "--kstep-save", "5")
     state = init.prepare(args)
     one = support.formal_step(state, state.cons0, args.dt)
@@ -414,11 +546,49 @@ def test_restart_from_a_checkpoint_written_before_this_step(tmp_path, capsys):
     plain = support.formal_step(state, one, args.dt)
     start, t, step, messages = _single_restart(_restarting(args, restart=str(old)), state)
     assert (t, step) == (args.dt, 1)
-    assert len(messages) == 1 and "not checked" in messages[0]
+    assert len(messages) == 2 and "not checked" in messages[0]
+    assert "legacy rules" in messages[1]
     again = support.formal_step(state, start, args.dt)
     _compare_interior(plain, again, state.desc.grid, "旧检查点")
     main.run(_restarting(args, restart=str(old)))
-    assert "not checked" in capsys.readouterr().out
+    printed = capsys.readouterr().out
+    assert "not checked" in printed and "legacy rules" in printed
+
+
+def test_an_older_checkpoint_is_converted_with_its_own_properties(tmp_path):
+    """旧式 cons_0..4 的检查点跨物性迁移（给了 time.restart_allow_mismatch）：用它自己记的 gamma 和
+    Ama 解出原始变量，再按这一次的物性重建，和新式 b0 的检查点迁移出来的起点逐位相同（2026-12-12）。
+    没记 gamma/Ama 的旧文件才用这一次的物性解，并提示一句：那样能量留在文件里，温度跟着变。"""
+    old_args = _builtin("sod", tmp_path)
+    state = init.prepare(old_args)
+    grid, old_params = state.desc.grid, state.case["params"]
+    _save(tmp_path / "new.npz", state.cons0, old_args, state, 1, DT)
+    _old_save(tmp_path / "old.npz", state.cons0, old_args, state, 1, DT)
+    interior = np.asarray(state.cons0)[grid.inner()]
+    io.save_npz(str(tmp_path / "bare.npz"), {f"cons_{i}": interior[i] for i in range(5)},
+                {"t": DT, "step": 1, "dt": DT, "case": old_args.case, "N": grid.ni})
+    new_args = _builtin("sod", tmp_path / "new", "--Ama", "0.2")
+    new_state = init.prepare(new_args)
+    new_params = new_state.case["params"]
+
+    def start(path):
+        return _single_restart(
+            _restarting(new_args, restart=str(path), restart_allow_mismatch=True), new_state)
+
+    fresh, t, step, messages = start(tmp_path / "new.npz")
+    older, _, _, older_messages = start(tmp_path / "old.npz")
+    bare, _, _, bare_messages = start(tmp_path / "bare.npz")
+    assert (t, step) == (DT, 1)
+    inner = grid.inner()
+    want = np.asarray(io.conservative_of(io.primitive_field(state.cons0, grid, old_params), new_params))
+    support.same_bits(np.asarray(fresh)[inner], want)
+    support.same_bits(np.asarray(older)[inner], want)          # 两种布局迁移出来的初态一样
+    assert not any("gamma/Ama" in message for message in older_messages)
+    # 没记 gamma/Ama 的才用这一次的物性解：提示一句，能量留在文件里
+    assert any("records no gamma/Ama" in message and "this run's physical properties" in message
+               for message in bare_messages)
+    np.testing.assert_allclose(np.asarray(bare)[4][inner[1:]], interior[4], rtol=0, atol=1e-12)
+    assert not np.allclose(np.asarray(older)[4][inner[1:]], interior[4])
 
 
 def test_default_is_not_to_restart():
@@ -433,7 +603,7 @@ def test_restart_rejects_a_multiblock_checkpoint(tmp_path):
     grid, params = state.desc.grid, state.case["params"]
     field = io.primitive_field(state.cons0, grid, params)
     meta = io.checkpoint_meta(args, params, args.dt, 1, args.dt, viscous=False,
-                              mesh={"format": "builtin", "file": ""})
+                              mesh=io.mesh_meta(grid))
     multi = tmp_path / "multi.npz"
     io.save_checkpoint(str(multi), {"b0": field, "b1": field}, meta,
                        blocks={"blocks": [{"name": "a", "size": [16, 8, 4]},
@@ -534,26 +704,26 @@ FLOW = np.array([1.0, 1.0, 0.0, 0.0, 1.0])       # 均匀来流的原始变量�
 FLOW_ARGS = argparse.Namespace(case="external_flow", scheme="WENO7", vis_order="CD8")
 
 
-def _multi_checkpoint(path, built, final, params, step, t, viscous=True):
+def _multi_checkpoint(path, built, final, params, step, t, viscous=True, preset="x2"):
     """按新格式写一张多块检查点：``final`` 是 {块名: 含鬼胞的整场}；块清单只记名字和尺寸。"""
     io.save_checkpoint(
         str(path),
         {f"b{index}": io.primitive_field(final[block.name], block.grid, params)
          for index, block in enumerate(built.blocks)},
         io.checkpoint_meta(FLOW_ARGS, params, t, step, DT, viscous=viscous,
-                           mesh={"format": "cgns", "file": ""}),
+                           mesh={"format": "cgns", "file": ""}, identity=_identity(preset)),
         blocks={"blocks": [{"name": block.name,
                             "size": [block.grid.ni, block.grid.nj, block.grid.nk]}
                            for block in built.blocks]})
 
 
-def _crafted(path, listing, params):
+def _crafted(path, listing, params, preset="x2"):
     """手搭一张多块检查点：块清单按 ``listing`` 写，数组是均匀来流。"""
     fields = {f"b{index}": np.broadcast_to(
         FLOW[:, None, None, None], (5, size[2], size[1], size[0]))
         for index, entry in enumerate(listing["blocks"]) for size in [entry["size"]]}
     meta = io.checkpoint_meta(FLOW_ARGS, params, DT, 1, DT, viscous=False,
-                              mesh={"format": "cgns", "file": ""})
+                              mesh={"format": "cgns", "file": ""}, identity=_identity(preset))
     io.save_checkpoint(str(path), fields, meta, blocks=listing)
 
 
@@ -585,9 +755,10 @@ def _multiblock_second_step(name, viscous, tmp_path):
         built, preset.scale, multiblock.CD_ORDER["CD8"] if viscous else None)
     one = multiblock.solve_step(kernels, preset.initial, DT)
     plain = multiblock.solve_step(kernels, one.final, DT)
-    _multi_checkpoint(tmp_path / "c.npz", built, one.final, params, 1, DT, viscous)
+    _multi_checkpoint(tmp_path / "c.npz", built, one.final, params, 1, DT, viscous, preset=name)
     args = support.run_args(name, restart=str(tmp_path / "c.npz"))
-    start, t, step, messages = io.restore_run(args, built.blocks, params, single=False)
+    start, t, step, messages = io.restore_run(args, built.blocks, params, single=False,
+                                              identity=_identity(name))
     assert (t, step, messages) == (DT, 1, [])
     return built, plain, multiblock.solve_step(kernels, start, DT)
 
@@ -634,8 +805,9 @@ def test_multiblock_restart_through_the_entry_matches_an_uninterrupted_run(tmp_p
 @pytest.mark.parametrize("how, words", [("count", "block names"), ("name", "block names"), ("size", "block sizes")],
                          ids=["块数不同", "某块的 zone 名不同", "某块的形状不同"])
 def test_multiblock_restart_rejects_a_checkpoint_of_another_mesh(tmp_path, how, words):
-    """拦住的是块数、名字、尺寸的改变；坐标不同而结构相同的网格拦不住（方案 Assumptions
-    第 2 条）。报配置错误，消息里点出对不上的项。"""
+    """拦住的是块数、名字、尺寸的改变（坐标不同而结构相同的网格由网格身份拦，见
+    ``test_restart_rejects_a_checkpoint_written_for_other_coordinates``）。报配置错误，消息里
+    点出对不上的项。"""
     args = support.run_args("x2", out_dir=str(tmp_path), end_time=DT, kstep_save=1, kstep_show=1)
     built = support.blocks("x2")
     listing = {"blocks": [{"name": block.name,
@@ -680,7 +852,12 @@ def test_multiblock_restart_rejects_a_single_block_checkpoint(tmp_path):
                                step7.reference().case["params"])
     io.save_checkpoint(str(single), {"b0": field},
                        io.checkpoint_meta(FLOW_ARGS, step7.reference().case["params"], DT, 1, DT,
-                                          viscous=False, mesh={"format": "cgns", "file": ""}))
+                                          viscous=False, mesh={"format": "cgns", "file": ""},
+                                          identity=_identity("x2")),
+                       blocks={"blocks": [{"name": built.blocks[0].name,
+                                           "size": [built.blocks[0].grid.ni,
+                                                    built.blocks[0].grid.nj,
+                                                    built.blocks[0].grid.nk]}]})
     with pytest.raises(SetupError, match="single-block checkpoint"):
         main.run(_restarting(args, restart=str(single)))
 
@@ -735,6 +912,12 @@ def test_restart_refuses_to_overwrite_its_own_checkpoint(tmp_path):
 MESH_OF_SOURCE = {"format": "cgns", "file": str(support.SOURCE)}
 
 
+def _identity(preset=None):
+    """网格的身份（格式版本 1 的 CGNS 检查点必须记）：预设网格按预设取，否则是参考平板。"""
+    return io.mesh_identity(mesh_cgns.read_cgns_zones(
+        support.SOURCE if preset is None else support.mesh_path(preset)))
+
+
 def _one_block_run():
     """参考网格只有一个 zone：按多块的装配装出来，只有一块（blk-1）。场在内区加一个密度鼓包，
     续出来的内区要和它换算的守恒量逐位相同。"""
@@ -750,17 +933,20 @@ def _one_block_run():
 
 def _one_block_files(tmp_path, args, block, params, field):
     """同一份场的四种单块检查点：新式（清单记名字和尺寸，``_meta`` 只有格式和文件）、入口合并
-    以后写的（清单加 ``_meta`` 里的 zone 和尺寸）、更早的（没有清单）、最早的（``cons_0..4``）。"""
+    以后写的（清单加 ``_meta`` 里的 zone 和尺寸）、更早的（没有清单）、最早的（``cons_0..4``）。
+    没有清单的那种写法在格式版本 1 以前，按旧文件存。"""
     grid, size = block.grid, [block.grid.ni, block.grid.nj, block.grid.nk]
     listing = {"blocks": [{"name": block.name, "size": size}]}
     files = {}
     io.save_checkpoint(str(tmp_path / "new.npz"), {"b0": field},
-                       io.checkpoint_meta(args, params, 3 * DT, 3, DT, viscous=False, mesh=MESH_OF_SOURCE),
+                       io.checkpoint_meta(args, params, 3 * DT, 3, DT, viscous=False, mesh=MESH_OF_SOURCE,
+                                          identity=_identity()),
                        blocks=listing)
     old_meta = io.checkpoint_meta(args, params, 3 * DT, 3, DT, viscous=False,
-                                  mesh=dict(MESH_OF_SOURCE, zone=block.name, size=size), ni=grid.ni)
+                                  mesh=dict(MESH_OF_SOURCE, zone=block.name, size=size), ni=grid.ni,
+                                  identity=_identity())
     io.save_checkpoint(str(tmp_path / "listed.npz"), {"b0": field}, old_meta, blocks=listing)
-    io.save_checkpoint(str(tmp_path / "bare.npz"), {"b0": field}, old_meta)
+    io.save_checkpoint(str(tmp_path / "bare.npz"), {"b0": field}, _legacy(old_meta))
     inner = io.conservative_of(field, params)
     io.save_npz(str(tmp_path / "legacy.npz"), {f"cons_{i}": inner[i] for i in range(5)},
                 {"t": 3 * DT, "step": 3, "dt": DT, "case": args.case, "N": grid.ni})
@@ -769,21 +955,21 @@ def _one_block_files(tmp_path, args, block, params, field):
 
 def _restore_one_block(args, blocks, params, path):
     return io.restore_run(_restarting(args, restart=str(path)), blocks, params, single=False,
-                          mesh=MESH_OF_SOURCE)
+                          mesh=MESH_OF_SOURCE, identity=_identity())
 
 
 @needs_source
 @pytest.mark.parametrize("style", ["new", "listed", "bare", "legacy"])
 def test_a_one_block_multiblock_run_restarts_from_every_single_block_checkpoint(tmp_path, style):
     """一块的 CGNS 运行走多块的装配，单块检查点的四种写法都能续：恢复出的内区逐位相同，时间和
-    步号接上；最早的和更早的那两种记的项不全，照旧提示没核对到。"""
+    步号接上；没有清单和只有 ``cons_0..4`` 的那两种是格式版本 1 以前的文件，照旧提示。"""
     args, blocks, params, field = _one_block_run()
     _one_block_files(tmp_path, args, blocks[0], params, field)
     start, t, step, messages = _restore_one_block(args, blocks, params, tmp_path / f"{style}.npz")
     assert (t, step) == (3 * DT, 3)
     support.same_bits(np.asarray(start[blocks[0].name])[blocks[0].grid.inner()],
                       io.conservative_of(field, params))
-    assert bool(messages) == (style == "legacy"), messages
+    assert bool(messages) == (style in ("bare", "legacy")), messages
 
 
 @needs_source
@@ -793,7 +979,8 @@ def test_a_one_block_multiblock_run_rejects_checkpoints_of_other_meshes(tmp_path
     block, grid = blocks[0], blocks[0].grid
     size = [grid.ni, grid.nj, grid.nk]
     _, old_meta = _one_block_files(tmp_path, args, block, params, field)
-    new_meta = io.checkpoint_meta(args, params, 3 * DT, 3, DT, viscous=False, mesh=MESH_OF_SOURCE)
+    new_meta = io.checkpoint_meta(args, params, 3 * DT, 3, DT, viscous=False, mesh=MESH_OF_SOURCE,
+                                  identity=_identity())
     save = lambda name, meta, blocks_list, fields=None: io.save_checkpoint(  # noqa: E731
         str(tmp_path / name), {"b0": field} if fields is None else fields, meta, blocks=blocks_list)
 
@@ -812,7 +999,8 @@ def test_a_one_block_multiblock_run_rejects_checkpoints_of_other_meshes(tmp_path
         save("other.npz", new_meta, {"blocks": [{"name": name, "size": listed_size}]}, arrays)
         with pytest.raises(runtime_config.ConfigError, match=words):
             _restore_one_block(args, blocks, params, tmp_path / "other.npz")
-    save("bare-other.npz", dict(old_meta, mesh=dict(old_meta["mesh"], zone="blk-other")), None)
+    save("bare-other.npz", _legacy(dict(old_meta, mesh=dict(old_meta["mesh"], zone="blk-other"))),
+         None)
     with pytest.raises(runtime_config.ConfigError, match="zone name differs"):
         _restore_one_block(args, blocks, params, tmp_path / "bare-other.npz")
 
@@ -849,12 +1037,15 @@ def test_a_cgns_run_rejects_a_checkpoint_that_records_another_format(tmp_path):
     block = blocks[0]
     size = [block.grid.ni, block.grid.nj, block.grid.nk]
     listing = {"blocks": [{"name": block.name, "size": size}]}
-    for name, mesh in (("builtin.npz", {"format": "builtin", "file": "", "size": size}),
+    # 格式版本 1 的内置网格要记 zone；这里照着清单里的块名写，让文件自己前后一致，只剩格式这一处冲突
+    for name, mesh in (("builtin.npz", {"format": "builtin", "file": "", "zone": block.name,
+                                        "size": size}),
                        ("no-format.npz", {"file": "elsewhere.cgns", "size": size})):
         path = tmp_path / name
-        io.save_checkpoint(str(path), {"b0": field},
-                           io.checkpoint_meta(args, params, 3 * DT, 3, DT, viscous=False,
-                                              mesh=mesh), blocks=listing)
+        meta = io.checkpoint_meta(args, params, 3 * DT, 3, DT, viscous=False, mesh=mesh)
+        # 没记网格格式的那种写法只在格式版本 1 以前：按旧文件存
+        io.save_checkpoint(str(path), {"b0": field}, meta if name == "builtin.npz" else _legacy(meta),
+                           blocks=listing)
         if name == "builtin.npz":
             with pytest.raises(runtime_config.ConfigError, match="mesh format differs") as info:
                 _restore_one_block(args, blocks, params, path)
@@ -868,7 +1059,8 @@ def test_a_cgns_run_rejects_a_checkpoint_that_records_another_format(tmp_path):
     two = tmp_path / "two.npz"
     _crafted(two, listing, params)
     fields, meta = _fields_of(two)
-    meta["mesh"] = {"format": "builtin", "file": ""}
+    meta["mesh"] = {"format": "builtin", "file": "", "zone": "", "size": size}
+    meta["mesh_identity"] = None
     io.save_checkpoint(str(two), {key: value for key, value in fields.items() if key != "_blocks"},
                        meta, blocks=listing)
     args = support.run_args("x2", out_dir=str(tmp_path), end_time=DT, kstep_save=1, kstep_show=1)
@@ -884,7 +1076,8 @@ def test_a_builtin_run_rejects_a_new_style_cgns_checkpoint(tmp_path):
     args = _builtin("sod", tmp_path, "--restart", str(tmp_path / "cgns.npz"))
     io.save_checkpoint(args.restart, {"b0": io.primitive_field(state.cons0, grid, params)},
                        io.checkpoint_meta(args, params, DT, 1, DT, viscous=False,
-                                          mesh={"format": "cgns", "file": "elsewhere.cgns"}),
+                                          mesh={"format": "cgns", "file": "elsewhere.cgns"},
+                                          identity=_identity()),
                        blocks={"blocks": [{"name": "b0", "size": [grid.ni, grid.nj, grid.nk]}]})
     with pytest.raises(runtime_config.ConfigError, match="mesh format differs"):
         io.restore_run(args, blocks, params, single=True, mesh=io.mesh_meta(grid))
@@ -1105,3 +1298,281 @@ def test_a_stale_mesh_file_in_json_is_reported_when_the_json_is_read(tmp_path):
                     encoding="utf-8")
     with pytest.raises(runtime_config.ConfigError, match="file pointed to by mesh.file does not exist"):
         runtime_config.load_config(str(path))
+
+
+# ---- 坏状态（2026-12-12 起）：续算、启动、存盘、统计四处都拦；守恒量那一遍在显卡上按通量分裂的口径核，
+# ---- 存盘前把将写出的 bN 按续算的口径重建后复查（sol 第 53 轮） ----
+
+@pytest.mark.parametrize("what", ["nan-T", "inf-T", "neg-T", "neg-rho", "inf-u"])
+def test_restart_rejects_a_checkpoint_with_an_invalid_state(tmp_path, what):
+    """检查点里有 NaN、Inf、负密度或负温度：初始化错误，带块名和第一个坏点。"""
+    args = _builtin("sod", tmp_path, "--end-time", "2e-4")
+    state = init.prepare(args)
+    grid, params = state.desc.grid, state.case["params"]
+    field = io.primitive_field(state.cons0, grid, params)
+    row = {"nan-T": (4, np.nan), "inf-T": (4, np.inf), "neg-T": (4, -1.0),
+           "neg-rho": (0, -1.0), "inf-u": (1, np.inf)}[what]
+    field[row[0], 1, 2, 3] = row[1]
+    path = tmp_path / "bad.npz"
+    io.save_checkpoint(str(path), {"b0": field},
+                       io.checkpoint_meta(args, params, args.dt, 1, args.dt, viscous=False,
+                                          mesh=io.mesh_meta(grid), ni=grid.ni),
+                       blocks={"blocks": [{"name": "b0", "size": [grid.ni, grid.nj, grid.nk]}]})
+    with pytest.raises(SetupError, match=r"block b0 is invalid at \(k, j, i\) = \(1, 2, 3\)"):
+        main.run(_restarting(args, restart=str(path)))
+
+
+def test_start_rejects_an_invalid_initial_state(tmp_path):
+    """初场里有一个点的密度是负的：启动时报初始化错误，不预热、不推进。"""
+    args = _builtin("sod", tmp_path)
+    state = init.prepare(args)
+    broken = replace(state, cons0=state.cons0.at[0, 5, 5, 5].set(-1.0))
+    with pytest.raises(SetupError, match=r"block b0 is invalid at \(k, j, i\) = \(1, 1, 1\)"):
+        runner.start(runner.Case(args=args, state=broken, info=None))
+
+
+def _bad_step(q, dt):
+    """把一个内点的密度改成负的，其余照旧。"""
+    return {**q, "b0": q["b0"].at[0, 5, 5, 5].set(-1.0)}
+
+
+def test_a_bad_state_is_not_written_over_a_valid_checkpoint(tmp_path):
+    """推进中状态变坏：存盘前拦住，报运行期错误，带块名和步号；输出目录里不留检查点。"""
+    out = tmp_path / "out"
+    out.mkdir()
+    args = _builtin("sod", out, "--end-time", "1e-4", "--kstep-save", "1")
+    started = runner.start(runner.prepare(args, None))
+    with pytest.raises(RuntimeExecutionError, match="step=1.*block b0 is invalid"):
+        for _ in runner.advance(replace(started, step_once=_bad_step)):
+            pass
+    assert not list(out.iterdir())
+
+
+def test_a_bad_state_is_not_accumulated_by_the_statistics(tmp_path):
+    """只采样不存盘的步：坏状态在累加前拦住，累加器里一个样本都没有。"""
+    args = _builtin("sod", tmp_path, "--end-time", "2e-4", "--kstep-save", "1000")
+    started = runner.start(runner.prepare(args, None))
+    running = statistics.Running(statistics.Plan(stride=1, start=0.0), statistics.Accumulator())
+    with pytest.raises(RuntimeExecutionError, match="statistics.*block b0 is invalid"):
+        for _ in runner.advance(replace(started, step_once=_bad_step, statistics=running)):
+            pass
+    assert running.acc.samples == 0
+
+
+# ---- 起点检查的精度和公式（Astra 第 53 轮）----
+
+def _default_plan_args(out, *extra):
+    """内置网格的小算例（16×8×4），走缺省精度策略：FP32 状态、FP32 的通量链。"""
+    return main.build_parser().parse_args(
+        ["--case", "sod", "--dt", "1e-4", "--ni", "16", "--nj", "8", "--nk", "4",
+         "--kstep-show", "1", "--kstep-save", "1", "--out-dir", str(out), *extra])
+
+
+def _state_with_interior(state, values):
+    """把内区整个换成给定的守恒量 (ρ, ρu, ρv, ρw, ρE)。"""
+    whole = np.array(state.cons0)
+    for index, value in enumerate(values):
+        whole[(index,) + state.desc.grid.inner()[1:]] = value
+    return replace(state, cons0=whole)
+
+
+@pytest.fixture
+def keep_precision():
+    """记下两个精度开关，测完还回去（全局开关，别的测试和量具都看它）。"""
+    before = (config.flux_fp32(), config.state_fp32())
+    yield
+    config.set_flux_fp32(before[0])
+    config.set_state_fp32(before[1])
+
+
+def test_start_rejects_a_state_whose_internal_energy_rounds_to_zero(tmp_path, keep_precision):
+    """FP64 下内能为正、转成 FP32 后内能归零的状态（(1, 1, 0, 0, 0.50000001)）：缺省策略（FP32 状态）
+    下启动就拦住——查的是转完精度、实际交给求解器的那一份；显式 fp64 的策略下它合法，照常启动。"""
+    args = _default_plan_args(tmp_path / "out")
+    state = init.prepare(args)
+    broken = _state_with_interior(state, (1.0, 1.0, 0.0, 0.0, 0.50000001))
+    with pytest.raises(SetupError, match=r"block b0 is invalid at \(k, j, i\) = \(0, 0, 0\)"
+                                         r".*rho\*e = 0\.0"):
+        runner.start(runner.Case(args=args, state=broken, info=None))
+    args.precision_plan = "fp64"
+    state = init.prepare(args)                    # 内置网格的精度在 prepare 里设：改了策略要重新准备
+    started = runner.start(runner.Case(
+        args=args, state=_state_with_interior(state, (1.0, 1.0, 0.0, 0.0, 0.50000001)), info=None))
+    assert started.cons["b0"].dtype == np.float64
+
+
+def test_the_check_does_not_square_the_momentum_in_the_state_precision(keep_precision):
+    """动量平方在 FP32 下溢出、实际速度是 1 的状态（ρ = ρu = ρE = 1e20）：内能密度 0.5e20 为正，是
+    合法状态。检查按通量分裂的恢复式先除密度再平方，FP32 的状态和 FP64 的一样通过（2026-12-12）。"""
+    huge = np.array([1e20, 1e20, 0.0, 0.0, 1e20], dtype=np.float32).reshape(5, 1, 1, 1)
+    assert ana.invalid_point(huge, conservative=True) is None
+    assert ana.invalid_point(huge.astype(np.float64), conservative=True) is None
+
+
+def test_the_report_prints_the_internal_energy_density(keep_precision):
+    """(ρ, ρu, ρv, ρw, ρE) = (2, 4, 0, 0, 3)：内能密度 ρe = 3 − ½·2·2² = −1。报错打印的是 ρe，
+    不是温度（旧的诊断公式漏了密度因子，打成 T = 0.5）。"""
+    config.set_flux_fp32(False)
+    text = ana.invalid_point(np.array([2.0, 4.0, 0.0, 0.0, 3.0]).reshape(5, 1, 1, 1),
+                             conservative=True)
+    assert text == "at (k, j, i) = (0, 0, 0): rho = 2.0, rho*e = -1.0"
+
+
+def test_a_state_the_flux_precision_cannot_recover_is_refused(keep_precision):
+    """FP64 下内能为正、FP32 的通量链恢复不出内能的状态（ρE = 0.5 + 1e-8）：通量链走 FP32 时拦住，
+    报错里带 FP32 下的值；通量链走 FP64 时照常通过。"""
+    field = np.array([1.0, 1.0, 0.0, 0.0, 0.5 + 1e-8]).reshape(5, 1, 1, 1)
+    config.set_flux_fp32(False)
+    assert ana.invalid_point(field, conservative=True) is None
+    config.set_flux_fp32(True)
+    text = ana.invalid_point(field, conservative=True)
+    assert text.startswith("at (k, j, i) = (0, 0, 0): rho = 1.0, rho*e = ")
+    assert "in float32: 0.0" in text and "T =" not in text
+
+
+def test_a_state_the_flux_splitting_cannot_recover_is_refused(keep_precision):
+    """通量分裂的求值顺序（``u*u + v*v + w*w``）和归约平方和只差舍入，但在这个极低内能点上足以改变
+    压力的符号（sol 第 53 轮）：检查复用通量分裂的热力学计算，这份状态在补偿档下被拦住；真交给求解器
+    的话，通量分裂给出的通量不是有限数。"""
+    import jax.numpy as jnp
+
+    from opencfd_jax.src import schemes
+    q = np.array([0.799268901348114, -0.43116745352745056, 0.202916219830513,
+                  0.28872403502464294, 0.1942036896944046], dtype=np.float32).reshape(5, 1, 1, 1)
+    config.set_flux_fp32(True)
+    config.set_state_fp32(True)
+    text = ana.invalid_point(q, conservative=True)
+    assert text is not None and "in float32" in text
+    fp, fm = schemes.steger_warming(jnp.asarray(q), 1.4)
+    assert not bool(jnp.isfinite(fp).all()) and not bool(jnp.isfinite(fm).all())
+
+
+def _rebuilt_broken_step(q, dt):
+    """把一个内点换成 FP32 下内能为正、写出去的原始量也合法，按续算的口径重建后却恢复不出内能的状态。"""
+    values = np.array([0.8061451315879822, -0.5849193930625916, -2.1639323234558105,
+                       -0.4221186637878418, 3.227036476135254], dtype=q["b0"].dtype)
+    return {**q, "b0": q["b0"].at[:, 5, 5, 5].set(values)}
+
+
+def test_a_state_that_cannot_be_rebuilt_from_the_written_values_is_not_written(tmp_path):
+    """存盘前把将写出的 ``bN`` 按续算的口径重建一遍再查：全 FP32 的运行里，写出去的原始量按同一物性
+    重建后恢复不出内能的状态，同策略的续算会在启动检查里拒它——先查后写，不留坏检查点（sol 第 53 轮）。"""
+    out = tmp_path / "out"
+    out.mkdir()
+    args = main.build_parser().parse_args(
+        ["--case", "sod", "--dt", "1e-4", "--ni", "16", "--nj", "8", "--nk", "4",
+         "--kstep-show", "1", "--kstep-save", "1", "--out-dir", str(out), "--end-time", "1e-4",
+         "--fp32"])
+    try:
+        started = runner.start(runner.prepare(args, None))
+        with pytest.raises(RuntimeExecutionError,
+                           match="rebuilt from the values this checkpoint would write"):
+            for _ in runner.advance(replace(started, step_once=_rebuilt_broken_step)):
+                pass
+    finally:
+        config.enable_x64()
+    assert not list(out.iterdir())
+
+
+def _unrecoverable_step(q, dt):
+    """把一个内点换成 FP64 下内能仍为正、FP32 的通量链恢复不出内能的状态。"""
+    return {**q, "b0": (q["b0"].at[0, 5, 5, 5].set(1.0).at[1, 5, 5, 5].set(1.0)
+                        .at[2, 5, 5, 5].set(0.0).at[3, 5, 5, 5].set(0.0)
+                        .at[4, 5, 5, 5].set(0.5 + 1e-8))}
+
+
+def test_a_state_the_flux_chain_cannot_recover_is_not_written(tmp_path, keep_precision):
+    """推进中状态变成 FP64 下内能仍为正、FP32 的通量链恢复不出内能的样子：存盘前拦住，不写检查点
+    （写出去的话，同一策略的续算会在启动检查里拒它）。通量链走 FP64 时同一个状态照常存盘。"""
+    for plan, refused in (("flux-fp32", True), ("fp64", False)):
+        out = tmp_path / plan
+        out.mkdir()
+        args = _builtin("sod", out, "--end-time", "1e-4", "--kstep-save", "1")
+        args.precision_plan = plan
+        started = runner.start(runner.prepare(args, None))
+        if refused:
+            with pytest.raises(RuntimeExecutionError, match="step=1.*block b0 is invalid.*float32"):
+                for _ in runner.advance(replace(started, step_once=_unrecoverable_step)):
+                    pass
+            assert not list(out.iterdir())
+        else:
+            for _ in runner.advance(replace(started, step_once=_unrecoverable_step)):
+                pass
+            assert [p.name for p in out.iterdir()] == [io.checkpoint_name("sod", 1)]
+
+
+def _nan_comp_step(q, c, dt):
+    """状态不动，补偿项里放一个 NaN。"""
+    return q, {**c, "b0": c["b0"].at[0, 5, 5, 5].set(np.nan)}
+
+
+def test_a_non_finite_compensation_term_is_not_written(tmp_path, keep_precision):
+    """补偿项里有非有限值：存盘前拦住，不写检查点（读回来时 io.load_comp 会拒它，写出去就是一张
+    自己续不上的检查点）。"""
+    out = tmp_path / "out"
+    out.mkdir()
+    started = runner.start(runner.prepare(
+        _default_plan_args(out, "--end-time", "1e-4", "--kstep-save", "1"), None))
+    assert started.comp is not None                     # 缺省策略：状态 FP32 + 补偿项
+    with pytest.raises(RuntimeExecutionError,
+                       match="saving checkpoint.*compensation term of block b0"):
+        for _ in runner.advance(replace(started, step_once=_nan_comp_step)):
+            pass
+    assert not list(out.iterdir())
+
+
+def test_a_migration_starts_the_compensation_term_anew_and_says_whether_averages_go_on(tmp_path, capsys):
+    """放行的迁移（物性对不上、给了 restart_allow_mismatch）：补偿余量是旧表示的舍入残差，Cv 变了就
+    清零并提示；统计默认接着平均并提示，给了 time.resetmean 才从零开始（Astra 第 53 轮建议）。"""
+    def args_for(out, **changes):
+        args = _default_plan_args(out, "--end-time", "4e-4", "--kstep-save", "2")
+        args.statistics_stride, args.statistics_start = 1, 0.0
+        return argparse.Namespace(**{**vars(args), **changes})
+
+    first = tmp_path / "first"
+    first.mkdir()
+    main.run(args_for(first))
+    checkpoint = first / io.checkpoint_name("sod", 2)
+    assert io.load_comp(str(checkpoint)) is not None
+    assert io.load_mean(str(checkpoint))[1]["samples"] == 2
+
+    moved = dict(Ama=0.2, restart=str(checkpoint), restart_allow_mismatch=True)
+    started = runner.start(runner.prepare(args_for(tmp_path / "again", **moved), None))
+    printed = capsys.readouterr().out
+    assert "accepted although it does not match" in printed
+    assert "compensation term is dropped and starts at zero" in printed
+    assert "the time averages continue from it" in printed
+    assert not np.count_nonzero(np.asarray(started.comp["b0"]))      # 补偿项从零起
+
+    again = tmp_path / "again2"
+    again.mkdir()
+    main.run(args_for(again, **moved, resetmean=True))
+    printed = capsys.readouterr().out
+    assert "compensation term is dropped and starts at zero" in printed
+    assert "the time averages continue from it" not in printed
+    assert io.load_mean(str(again / io.checkpoint_name("sod", 4)))[1]["samples"] == 2
+
+
+def test_a_migration_drops_a_damaged_compensation_term_without_reading_it(tmp_path, capsys):
+    """放行的迁移里已经决定丢弃补偿项：只按键名判断并提示，不先读数组——补偿项不合格（io.load_comp
+    会报的）不该拦住这次本可放行的迁移（sol 第 53 轮）。"""
+    def args_for(out, **changes):
+        args = _default_plan_args(out, "--end-time", "2e-4", "--kstep-save", "2")
+        return argparse.Namespace(**{**vars(args), **changes})
+
+    first = tmp_path / "first"
+    first.mkdir()
+    main.run(args_for(first))
+    source = first / io.checkpoint_name("sod", 2)
+    with np.load(source, allow_pickle=False) as data:
+        arrays = {key: data[key] for key in data.files}
+    arrays["_comp0"] = arrays["_comp0"].astype(np.float64)      # 坏补偿：读入口会拒它
+    broken = tmp_path / "broken.npz"
+    np.savez(broken, **arrays)
+    with pytest.raises(io.CheckpointError, match="this build reads float32"):
+        io.load_comp(str(broken))
+
+    moved = dict(Ama=0.2, restart=str(broken), restart_allow_mismatch=True)
+    started = runner.start(runner.prepare(args_for(tmp_path / "again", **moved), None))
+    assert "compensation term is dropped and starts at zero" in capsys.readouterr().out
+    assert not np.count_nonzero(np.asarray(started.comp["b0"]))      # 补偿项从零起

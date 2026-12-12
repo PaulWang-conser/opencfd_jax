@@ -9,7 +9,7 @@ from opencfd_jax.src import cases, init, multiblock, plate, runner
 from opencfd_jax.src.fields import Grid, INFLOW, LAP, PERIODIC, PLATE, zero_nonperiodic_ghosts
 from opencfd_jax.src.viscous import PhysParams, viscous_rhs
 from opencfd_jax.src.solver import rk3_step
-from opencfd_jax.src.schemes import _omp6_face_P, steger_warming
+from opencfd_jax.src.schemes import steger_warming
 
 
 def test_zero_ghosts_preserves_periodic_axis_and_interior():
@@ -87,14 +87,6 @@ def test_rk3_applies_boundary_to_each_intermediate_state():
     np.testing.assert_allclose(result, [0.0, 1.0])
 
 
-def test_omp6_positive_limiter_uses_upstream_curvature():
-    stencil = jnp.array([-0.1546568923, -0.2133074408, -1.6423163990,
-                         -1.8898335858, 1.3279218277, 0.9548046696,
-                         -2.6758142196, -0.7973332661])
-    result = _omp6_face_P(stencil, 3)[0]
-    np.testing.assert_allclose(result, -0.6141487426, rtol=1e-6)
-
-
 def test_split_zero_state_ghost_is_finite_and_zero():
     q = jnp.zeros((5, 1))
     positive, negative = steger_warming(q, gamma=1.4)
@@ -105,7 +97,7 @@ def test_split_zero_state_ghost_is_finite_and_zero():
 def test_plate_rhs_preserves_uniform_inlet_flux():
     args = SimpleNamespace(case="plate", ni=20, nj=32, nk=6, Re=10000.0,
                            Ama=0.0955, ref_t=1.0, pr=0.7,
-                           scheme="OMP6_CD8", vis_order="CD8", viscous=False,
+                           scheme="WENO7", vis_order="CD8", viscous=False,
                            plate_x0=0.05, plate_x1=0.25,
                            plate_h=0.12, plate_dif_bound="0 0 0 0 1 0")
     case = cases.build_case(args)

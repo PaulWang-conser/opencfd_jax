@@ -149,7 +149,8 @@ def _start(tmp_path, single, multi, sidecar, viscous):
         {f"b{index}": io.primitive_field(pieces[block.name], block.grid, params)
          for index, block in enumerate(built.blocks)},
         meta=io.checkpoint_meta(multi, params, 0.0, 0, DT, viscous,
-                                {"format": "cgns", "file": multi.mesh}),
+                                {"format": "cgns", "file": multi.mesh},
+                                identity=io.mesh_identity(topology.zones)),
         blocks=multiblock._block_list(built.blocks, note))
     return SimpleNamespace(single=single_file, multi=multi_file, built=built, note=note,
                            topology=topology, params=params)

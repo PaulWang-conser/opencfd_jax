@@ -1037,7 +1037,8 @@ def _still_fluid(tmp_path, cfg, name, rho=1.0, temp=1.0):
     io.save_checkpoint(                      # 现在的写法：一块的清单，_meta 里只有格式和文件
         path, {"b0": field},
         meta=io.checkpoint_meta(case.args, params, 0.0, 0, case.args.dt, viscous=False,
-                                mesh={"format": "cgns", "file": case.args.mesh}),
+                                mesh={"format": "cgns", "file": case.args.mesh},
+                                identity=io.mesh_identity(case.setup.topology.zones)),
         blocks={"blocks": [{"name": zone.name, "size": [grid.ni, grid.nj, grid.nk]}]})
     cfg["time"]["restart"] = str(path)
     return cfg
@@ -1063,6 +1064,52 @@ def test_a_zero_source_is_no_source_and_each_call_takes_its_own(tmp_path):
     assert _same_blocks(oj.run(case, source=minus), b)     # 同一个 case 再来一遍，各取各的值
     assert _same_blocks(oj.run(case), plain)
     assert _same_blocks(oj.run(case, source=plus), a)
+
+
+def test_a_source_leaves_the_ghost_cells_alone(tmp_path):
+    """源项只加在内区：保持原值的出口鬼层（零状态）不能被源项改成 ρ=0 而 ρE≠0——那样下一阶段的
+    通量分裂在那里除以零，出口附近整片出 NaN（2026-12-12 坏状态检查查出）。"""
+    case = _load(tmp_path, _config(tmp_path / "out", **{"time.end_time": 2 * DT}), "case")
+    field = np.asarray(_one(oj.run(case, source=_constant_source([0, 0, 0, 0, 1.0]))))
+    assert np.isfinite(field).all()
+
+
+def test_a_source_that_only_writes_ghost_cells_changes_nothing(tmp_path):
+    """源项只在鬼胞里返回非零值：三个 RK 阶段的右端项和末态与不传源项相同（源项只加在内区；
+    Astra 第 53 轮建议）。右端项按位比时把 −0.0 归一成 +0.0：挂了源项就多一次"加全零的内区"，
+    零的符号会变；末态逐位相同。"""
+    from opencfd_jax.src import multiblock
+
+    def ghost_only(q, info):
+        du = jnp.zeros_like(q)
+        for side in ("i-", "i+", "j-", "j+", "k-", "k+"):
+            du = du.at[(4, *info.ghosts(side))].set(3.0)
+        return du
+
+    def same_stage(got, want, label):
+        got, want = np.asarray(got), np.asarray(want)
+        np.testing.assert_array_equal(got, want, err_msg=label)
+        support.same_bits(got + 0.0, want + 0.0, label)       # 加 +0.0：−0.0 归一成 +0.0
+
+    case = _load(tmp_path, _config(tmp_path / "out", **{"time.end_time": 2 * DT}), "case")
+    plain = oj.run(case)
+    assert _same_blocks(oj.run(case, source=ghost_only), plain)
+
+    built = multiblock.build_blocks(case.setup.topology, case.args, None)
+    [block] = built.blocks
+
+    def stages(source):
+        blocks = built if source is None else multiblock.attach_source(
+            built, runner._source_adapter(source, case.info))
+        kernels = multiblock.compile_blocks(blocks, case.setup.flux_scale, None, case.args.scheme)
+        return multiblock.solve_step(kernels, {block.name: block.cons0}, DT, lean=False)
+
+    without, with_ghosts = stages(None), stages(ghost_only)
+    for stage in range(3):
+        same_stage(with_ghosts.du[stage][block.name], without.du[stage][block.name],
+                   f"第 {stage} 个阶段的右端项")
+    support.same_bits(np.asarray(with_ghosts.final[block.name]),
+                      np.asarray(without.final[block.name]), "末态")
 
 
 def test_a_body_force_in_a_periodic_box_matches_the_analytic_solution(tmp_path):

@@ -76,6 +76,28 @@ def test_viscous_analytic():
     assert e4 < 1e-6, f"du4 err = {e4:.3e}"
 
 
+def test_the_divergence_adds_in_the_common_precision_before_rounding():
+    """守恒量是 FP32、导数是 FP64 时，累加按旧口径：先提升到共同精度相加、再转回累加器的精度。两个方向的
+    贡献 16777216.0 和 −16777215.5 相消得 0.5；先把加数舍成 FP32 再相加会得 0.0（sol 第 54 轮）。"""
+    from opencfd_jax.src.viscous import viscous_divergence
+    grid = Grid(8, 8, 4)
+    fluxes = np.zeros((8, grid.nk + 8, grid.nj + 8, grid.ni + 8), dtype=np.float64)
+    along_i = np.arange(grid.ni + 8, dtype=np.float64)
+    along_j = np.arange(grid.nj + 8, dtype=np.float64)
+    fluxes[0] = 16777216.0 * along_i[None, None, :]      # 方向 i、var=1：CD6 的导数是 16777216.0
+    fluxes[4] = -16777215.5 * along_j[None, :, None]     # 方向 j、var=1：CD6 的导数是 −16777215.5
+    before = config.flux_fp32()
+    config.set_flux_fp32(False)
+    try:
+        du = viscous_divergence(jnp.asarray(fluxes), grid, axes=(0, 1), dx=(1.0, 1.0, 1.0),
+                                order=6, dtype=jnp.float32)
+    finally:
+        config.set_flux_fp32(before)
+    got = np.asarray(du[1][grid.inner()[1:]])
+    assert np.all(got == 0.5)                             # 导数是常数：每个内点都是两方向相消剩下的 0.5
+    assert not np.count_nonzero(np.asarray(du[2:][grid.inner()]))   # 其余三个分量照旧是 0
+
+
 def test_viscous_zero_h_axis_finite():
     """dxs 含 0 分量（该方向不求解）时 viscous_rhs 输出有限（T4）。"""
     grid = Grid(16, 16, 4)

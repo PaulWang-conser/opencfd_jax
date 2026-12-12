@@ -64,7 +64,8 @@ def test_metrics_match_samples(name):
         np.stack([np.asarray(metrics[k]) for k in keys])
         for metrics in (
             mesh.compute_metrics_from_coords(
-                padded, (1.0, 1.0, 1.0), 6, jac_bound=tuple(jb), periodic=PERIODIC)
+                padded, (1.0, 1.0, 1.0), 6, jac_bound=tuple(jb), periodic=PERIODIC,
+                check=False)       # 全中心的那几组在壁面第一层 J 会变号：只比度量，不做退化检查
             for jb in jac_bounds)])
     got = blocks[np.ix_(np.arange(len(jac_bounds)), np.arange(len(keys)), *picks)]
     assert got.shape == want.shape

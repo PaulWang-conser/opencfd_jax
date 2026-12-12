@@ -20,8 +20,8 @@ from typing import Any
 import jax
 import numpy as np
 
-from . import digitalfilter, io, slices, statistics, tecplot
-from .ana import diagnostic_line
+from . import config, digitalfilter, io, slices, statistics, tecplot
+from .ana import diagnostic_line, invalid_point
 from .errors import RuntimeExecutionError
 from .mesh import COORD_KEYS
 
@@ -33,7 +33,7 @@ class StartedRun:
     ``blocks`` 按输出和交换的顺序排；``cons`` 的键是块名。``diagnose_template`` 是每块诊断行的
     前缀，单块为空，多块为 ``"{name}: "``。检查点布局三项 ``checkpoint_mesh``、
     ``checkpoint_listing``、``checkpoint_ni`` 决定 ``_meta`` 和 ``_blocks`` 的写法；单块也写一块的
-    清单，旧检查点由读入口兼容。
+    清单，旧检查点由读入口兼容。``mesh_identity`` 写进 ``_meta``，续算时拿来核网格的坐标和连接。
     """
 
     args: Any
@@ -49,6 +49,7 @@ class StartedRun:
     checkpoint_mesh: dict
     checkpoint_listing: dict
     checkpoint_ni: int | None
+    mesh_identity: object              # 网格身份（io.mesh_identity 的结果）；内置网格是 None
     effective_viscous: bool
     where: str
     slices: object = None              # 取片的计划（src/slices.py 的 Plan）；没配 collection 是 None
@@ -150,6 +151,33 @@ def run(started: StartedRun, converted_sink=None):
                     f"runtime error ({'saving checkpoint' if saving else 'statistics'}): "
                     f"case={args.case} step={step} t={t} dt={dt} {started.where} "
                     f"original exception={type(exc).__name__}: {exc}") from exc
+        if saving or sample:
+            # 坏状态不存盘、不进统计（2026-12-12 起）：存盘的步查主机上的原始量，只采样的步查显卡上
+            # 的那一份（多一次取回一个布尔值）。坏点不写进检查点，不会盖掉上一张有效的。
+            for index, block in enumerate(blocks):
+                bad = invalid_point(converted[index] if saving else on_device[index])
+                if bad is None:
+                    # 守恒量再查一遍（显卡上、按实际推进的精度核通量分裂的热力学，和启动检查同一个
+                    # 判据）：这一份进不了统计，存盘的步也不能写进检查点
+                    bad = invalid_point(cons[block.name][block.grid.inner()], conservative=True,
+                                        gamma=params.gamma)
+                where = ""
+                if bad is None and saving:
+                    # 将写出的 bN 按续算的口径重建一遍再查（sol 第 53 轮）：写出去的原始量按同一物性
+                    # 重建后恢复不出内能的状态，同策略的续算会在启动检查里拒它，写出去就是一张自己
+                    # 续不上的检查点。先查后写，坏的不原子替换掉上一张有效的。
+                    where = " when rebuilt from the values this checkpoint would write"
+                    dtype = np.float32 if config.state_fp32() else np.asarray(block.cons0).dtype
+                    rebuilt = io.rebuilt_conservative(converted[index], params, dtype)
+                    bad = invalid_point(rebuilt, conservative=True, gamma=params.gamma)
+                if bad is not None:
+                    raise RuntimeExecutionError(
+                        f"runtime error ({'saving checkpoint' if saving else 'statistics'}): "
+                        f"case={args.case} step={step} t={t} the state of block {block.name} is "
+                        f"invalid {bad}{where}; rho and the internal energy must be finite and "
+                        "positive; "
+                        + ("the checkpoint is not written" if saving
+                           else "the sample is not accumulated"))
         acc = started.statistics.acc if started.statistics is not None else None
         if sample:
             # 先累上这一步的样本，再存检查点：检查点里的平均状态和它的步号对得上（V1.0 计划 Step 6）
@@ -166,13 +194,20 @@ def run(started: StartedRun, converted_sink=None):
                 extra, info = statistics.to_checkpoint(acc) if acc is not None else (None, None)
                 if comp is not None:
                     # 补偿项跟着检查点走（V1.0 计划 Step 8 精度专项）：每块一个内区数组，
-                    # 表示和版本记在 _meta 的 state_representation 里
+                    # 表示和版本记在 _meta 的 state_representation 里。写以前核有限性：读回来时
+                    # io.load_comp 会拒非有限的补偿项，写出去就是一张自己续不上的检查点
+                    terms = [np.asarray(comp[block.name][block.grid.inner()]) for block in blocks]
+                    for block, term in zip(blocks, terms):
+                        if not np.isfinite(term).all():
+                            raise ValueError(
+                                f"the compensation term of block {block.name} holds non-finite "
+                                "values")
                     extra = {**(extra or {}),
-                             **{f"_comp{index}": np.asarray(comp[block.name][block.grid.inner()])
-                                for index, block in enumerate(blocks)}}
+                             **{f"_comp{index}": term for index, term in enumerate(terms)}}
                 meta = io.checkpoint_meta(
                     args, params, t, step, dt, viscous=started.effective_viscous,
-                    mesh=started.checkpoint_mesh, ni=started.checkpoint_ni)
+                    mesh=started.checkpoint_mesh, ni=started.checkpoint_ni,
+                    identity=started.mesh_identity)
                 if info is not None:
                     meta["statistics"] = info
                 if inlet is not None:
@@ -183,7 +218,8 @@ def run(started: StartedRun, converted_sink=None):
                     meta["digitalfilter"] = {**info_df, "seed": args.digitalfilter_seed,
                                              "target": args.digitalfilter_target}
                 io.save_checkpoint(path, {f"b{index}": field for index, field in converted.items()},
-                                   meta, blocks=started.checkpoint_listing, extra=extra)
+                                   meta, blocks=started.checkpoint_listing, extra=extra,
+                                   atomic=True)
             except Exception as exc:
                 raise RuntimeExecutionError(
                     "runtime error (saving checkpoint): "

@@ -22,6 +22,7 @@ import numpy as np                                                # noqa: E402
 import pytest                                                     # noqa: E402
 
 from opencfd_jax.src import init, io, main, multiblock, runner, runtime_config, solver   # noqa: E402
+from opencfd_jax.src.errors import SetupError                         # noqa: E402
 
 PLAN = "state-fp32-compensated"
 
@@ -344,6 +345,8 @@ def test_a_restart_from_a_checkpoint_without_a_plan_says_how_it_is_rebuilt(tmp_p
         meta, listed, fields = io.load_checkpoint(tmp_path / "run" / name)
         meta.pop("precision_plan")
         meta.pop("state_representation")
+        meta.pop("format_version")        # 没记策略的是格式版本 1 以前的文件
+        meta.pop("mesh_identity")
         old = tmp_path / "old"
         old.mkdir()
         io.save_checkpoint(old / name, {"b0": fields[0]}, meta, blocks=listed)
@@ -393,6 +396,26 @@ def test_an_unknown_representation_version_is_reported(tmp_path, capsys):
         _reset()
     printed = capsys.readouterr().out
     assert "state representation version 2" in printed
+
+
+def test_an_unknown_representation_version_blocks_adopting_the_compensation_term(tmp_path):
+    """检查点记的表示版本不是这一版读的版本：原始场照常读得回来（只提示），真要沿用它的补偿项就得先
+    确认这份补偿表示受支持——拦住，不静默按这一版解释（sol 第 53 轮）。"""
+    _run_to_checkpoint(tmp_path / "run", PLAN)
+    name = io.checkpoint_name("sod", 2)
+    meta, listed, fields = io.load_checkpoint(tmp_path / "run" / name)
+    terms = io.load_comp(tmp_path / "run" / name)
+    assert terms is not None
+    meta["state_representation"] = {"version": 2, "state": "fp32+comp-fp32"}
+    forged = tmp_path / "forged"
+    forged.mkdir()
+    io.save_checkpoint(forged / name, {"b0": fields[0]}, meta, blocks=listed,
+                       extra={"_comp0": terms[0]})
+    try:
+        with pytest.raises(SetupError, match="state representation version 2"):
+            _run_to_checkpoint(tmp_path / "again", PLAN, restart=forged / name)
+    finally:
+        _reset()
 
 
 def test_a_restart_reproduces_the_continuous_run(tmp_path):

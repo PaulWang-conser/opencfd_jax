@@ -1,4 +1,4 @@
-"""格式族验证（P2）：NND2 / WENO5 / WENO7 / OMP6。
+"""格式族验证（P2）：NND2 / WENO5 / WENO7。
 
 每个格式三查：常数保持、光滑场 du 收敛率（对应理论阶）、Sod 端到端 smoke。
 验收模板与 UP7 相同（方案 9.1/9.2 层）。
@@ -29,8 +29,6 @@ ORDER = {
     "NND2": (2, 1.5),
     "WENO5": (5, 4.5),
     "WENO7": (7, 5.5),   # 实测 5.5 阶：权扰动（S 场相对差 1e-4）破坏 UP7 式误差抵消，待原版对拍确认光滑区阶数
-    "OMP6-1": (6, 5.5),
-    "OMP6-3": (6, 5.5),
 }
 
 
@@ -66,21 +64,13 @@ def test_convergence_order(scheme):
     for N in Ns:
         du, dx = _du_pipeline(N, scheme)
         exact = -2.0 * np.pi * np.cos(2.0 * np.pi * ((np.arange(N) + 0.5) * dx))
-        if scheme.startswith("OMP6"):
-            # OMP6 的限制器在 sin 场极值点（f'=0）自动降阶——设计行为
-            # （李新亮 OMP 格式：光滑非极值区 6 阶、极值点降阶保护）。
-            # 收敛率在非极值窗口测。
-            sl = slice(int(N * 0.32), int(N * 0.45))   # 避开 sin 极值点（约 N/4 处）的触发邻域
-            e = du[sl] - exact[sl]
-            errs.append(np.sqrt(np.mean(e ** 2)))
-        else:
-            errs.append(np.sqrt(np.mean((du - exact) ** 2)))
+        errs.append(np.sqrt(np.mean((du - exact) ** 2)))
     rates = [np.log2(e1 / e2) for e1, e2 in zip(errs[:-1], errs[1:])]
     assert all(r > rate_min for r in rates), \
         f"{scheme}: expect order {expect_order}, rates = {rates}, errs = {errs}"
 
 
-@pytest.mark.parametrize("scheme", ["NND2", "WENO5", "WENO7", "OMP6-1"])
+@pytest.mark.parametrize("scheme", ["NND2", "WENO5", "WENO7"])
 def test_sod_smoke(scheme):
     """各格式 Sod 端到端：无 NaN、L1(ρ) < 0.05、密度无严重过冲。"""
     N = 128

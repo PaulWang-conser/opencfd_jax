@@ -232,7 +232,8 @@ def test_a_write_that_fails_halfway_leaves_no_file_under_the_final_name(tmp_path
     real = np.savez
 
     def half(target, *args, **kwargs):          # 切片文件是写进文件句柄的：写出 4 个字节就满
-        if not hasattr(target, "write"):
+        # 只让切片文件失败（它的数组名是 slice）：主检查点现在也是原子写（写进文件句柄）
+        if not hasattr(target, "write") or "slice" not in kwargs:
             return real(target, *args, **kwargs)
         target.write(b"PK\x03\x04")
         raise OSError("No space left on device")

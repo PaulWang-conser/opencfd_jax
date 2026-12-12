@@ -1032,6 +1032,7 @@ def analyze(args) -> int:
     import jax
     import jax.numpy as jnp
     from opencfd_jax.src import library, multiblock
+    from opencfd_jax.src.config import state_fp32
     import perf_cases                     # noqa: F401 （box 预设用）
     import_seconds = time.perf_counter() - import_start
 
@@ -1081,6 +1082,10 @@ def analyze(args) -> int:
         vis_order = multiblock.CD_ORDER[case.args.vis_order] if case.args.viscous else None
         [block] = built.blocks
         cons = {block.name: jnp.array(block.cons0)}
+        compensated = state_fp32()      # 补偿档：状态存 FP32，整步多带一份补偿项（和正式推进一样）
+        if compensated:
+            cons = {name: q.astype(jnp.float32) for name, q in cons.items()}
+        comp = jnp.zeros_like(cons[block.name]) if compensated else None
         jax.block_until_ready(cons)
         t_build = time.perf_counter() - t0
         cons_dtype = str(next(iter(cons.values())).dtype)
@@ -1094,7 +1099,8 @@ def analyze(args) -> int:
         stepper = multiblock.whole_step(kernels)
 
         t0 = time.perf_counter()
-        lowered = stepper.lower(cons[block.name], dt)
+        lowered = (stepper.lower(cons[block.name], comp, dt) if compensated
+                   else stepper.lower(cons[block.name], dt))
         t_lower = time.perf_counter() - t0
 
         t0 = time.perf_counter()
@@ -1121,10 +1127,13 @@ def analyze(args) -> int:
         hlo_path.write_text(compiled.as_text(), encoding="utf-8")
 
         t0 = time.perf_counter()
-        state = compiled(cons[block.name], dt)
+        state = (compiled(cons[block.name], comp, dt) if compensated
+                 else compiled(cons[block.name], dt))
         jax.block_until_ready(state)
         t_first_exec = time.perf_counter() - t0
         snap("after_first_exec")
+        if compensated:
+            state, comp = state
         # 第一次执行走的是 compiled(...)、热步走的是 stepper(...)，两条调用路径各把闭包里的
         # 常量传一遍；先放掉这两份引用再热步，同一时刻只有一份常量，峰值和 run 一样
         del lowered, compiled
@@ -1134,8 +1143,10 @@ def analyze(args) -> int:
         hot_ms = []
         previous = time.perf_counter()
         for _ in range(args.hot_steps):
-            state = stepper(state, dt)
+            state = stepper(state, comp, dt) if compensated else stepper(state, dt)
             jax.block_until_ready(state)
+            if compensated:
+                state, comp = state
             now = time.perf_counter()
             hot_ms.append((now - previous) * 1e3)
             previous = now
@@ -1164,7 +1175,8 @@ def analyze(args) -> int:
 
         # 分项计时（只用来找嫌疑）：单块的内层 jit 各自单独计时。
         # 输入链照 solve_step 的头三段：准备、交换、无粘右端项、黏性通量、交换、散度、加法、q1
-        q = jnp.array(block.cons0)
+        q = jnp.asarray(block.cons0, dtype=jnp.float32) if compensated else jnp.array(block.cons0)
+        carry = jnp.zeros_like(q) if compensated else None
         prepare_fn = kernels.prepare[0] if kernels.prepare else None
         rhs_fn = kernels.rhs[0]
         flux_fn = kernels.flux[0] if kernels.flux else None
@@ -1200,7 +1212,8 @@ def analyze(args) -> int:
         else:                                            # 黏性关着时这几项没有
             stage_ms["swap"] = stage_ms["flux"] = None
             stage_ms["divergence"] = stage_ms["add_du_part"] = None
-        samples, median = _timed_inner(lambda: kernels.q1(q, dt, total_du))
+        samples, median = (_timed_inner(lambda: kernels.q1d(q, carry, dt, total_du)) if compensated
+                           else _timed_inner(lambda: kernels.q1(q, dt, total_du)))
         stage_ms["q1"] = {"samples_ms": samples, "median_ms": median}
 
         trace_info = None
@@ -1208,8 +1221,12 @@ def analyze(args) -> int:
             log_dir = out_label / "trace"
             with jax.profiler.trace(str(log_dir), create_perfetto_trace=True):
                 for _ in range(3):        # 只存文件，这一批不解析
-                    state = stepper(state, dt)
-            jax.block_until_ready(state)
+                    if compensated:        # 补偿档整步交回 (状态, 补偿项) 一对，两个都要接着
+                        state, comp = stepper(state, comp, dt)
+                    else:
+                        state = stepper(state, dt)
+                # 同步放在 trace 上下文里：三步都跑完才退出，trace 里是完整的三步
+                jax.block_until_ready((state, comp) if compensated else state)
             trace_info = {"dir": str(log_dir),
                           "files": [{"path": str(path), "size": path.stat().st_size}
                                     for path in sorted(log_dir.rglob("*")) if path.is_file()]}

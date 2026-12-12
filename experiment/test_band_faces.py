@@ -23,7 +23,7 @@ config.enable_x64()
 from opencfd_jax.src.schemes import LAP, SOLVE_SCHEMES  # noqa: E402
 
 N = 16
-SCHEMES = ("NND2", "WENO5", "WENO7", "OMP6-1", "OMP6-2", "OMP6-3")
+SCHEMES = ("NND2", "WENO5", "WENO7")
 
 
 def _differences(scheme, lo, hi, stable):

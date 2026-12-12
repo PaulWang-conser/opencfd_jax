@@ -218,7 +218,8 @@ def test_each_injection_reaches_the_viscous_terms(key):
     assert first.any()
     coords = {key_: np.where(first, np.nan, np.asarray(value))
               for key_, value in block.coords.items()}
-    metrics = mesh.compute_metrics_from_coords(coords, (1.0, 1.0, 1.0), 6, side_flags=CENTRAL)
+    metrics = mesh.compute_metrics_from_coords(coords, (1.0, 1.0, 1.0), 6, side_flags=CENTRAL,
+                                               check=False)
     for metric in _DERIVED["ijk"[axis]] + ("Ajac",):   # 含沿这个面法向那条轴的导数
         assert np.isnan(np.asarray(metrics[metric])[_padded(block.grid, layer)]).all(), metric
 
@@ -240,8 +241,11 @@ def test_corner_ghosts_are_never_read_by_the_viscous_terms(key):
         whole = {name: np.asarray(value) for name, value in block.coords.items()}
         damaged = {name: np.where(corners[block.name], np.nan, value)
                    for name, value in whole.items()}
-        one = mesh.compute_metrics_from_coords(whole, (1.0, 1.0, 1.0), 6, side_flags=CENTRAL)
-        two = mesh.compute_metrics_from_coords(damaged, (1.0, 1.0, 1.0), 6, side_flags=CENTRAL)
+        # 全中心的标志不是装配时用的那一组（物理面走单侧），内区的 J 可以变号：只比算出来的度量，不做退化检查
+        one = mesh.compute_metrics_from_coords(whole, (1.0, 1.0, 1.0), 6, side_flags=CENTRAL,
+                                               check=False)
+        two = mesh.compute_metrics_from_coords(damaged, (1.0, 1.0, 1.0), 6, side_flags=CENTRAL,
+                                               check=False)
         for metric in one:
             assert np.all(np.isfinite(np.asarray(one[metric])[inner])), metric
             _same(np.asarray(two[metric])[inner], np.asarray(one[metric])[inner],

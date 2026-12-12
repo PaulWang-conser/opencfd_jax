@@ -362,7 +362,16 @@ def viscous_divergence(fluxes, grid, axes=(0,), dx=None, order=6, metrics=None,
             dEv = cd_along_axis(fluxes[4 * position + i], array_axis(axis), dxs[axis],
                                 order, bound=dif_bound_for_axis(dif_bound, axis, dif_axis_map))
             add = dEv[sl_inner[1:]]                # 内区（3 维）
-            du = du.at[(var,) + sl_inner[1:]].add(add)
+            # 累加按 du 的精度：守恒量是 FP32 而度量是 FP64 时 dEv 是 FP64，写回 FP32 的 du 要转回它的
+            # 精度。直接 .add() 会触发 JAX 的 scatter 告警（以后会报错），但它的口径是先提升到共同精度、
+            # 相加完才转回累加器精度——先把加数舍入再相加会改变结果：两方向的贡献 16777216.0 和
+            # −16777215.5 原本相消得 0.5，先舍加数得 0.0（sol 第 54 轮）。所以异 dtype 时显式按同一个
+            # 口径写：先算 du + add，再把和转回 du.dtype 写回；同 dtype 照旧 .add()。
+            if add.dtype != du.dtype:
+                window = (var,) + sl_inner[1:]
+                du = du.at[window].set((du[window] + add).astype(du.dtype))
+            else:
+                du = du.at[(var,) + sl_inner[1:]].add(add)
     if metrics is not None:
         # 原码 vis_flux 的散度同样只带 Ajac（与无粘同口径）
         du = du * metrics["Ajac"]

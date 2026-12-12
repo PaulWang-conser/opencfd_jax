@@ -8,14 +8,19 @@ from opencfd_jax.src import schemes
 from opencfd_jax.src.fields import LAP
 
 
-def test_omp6_lower_wall_uses_ocfd_weno_faces():
-    """OMP6 的 P 面 3 和 M 面 1～3 应切换到边界 WENO5。"""
+def _up7_faces(fp, fm):
+    """UP7 的 P/M 面通量；边界带的缺省模板 (-3,4)/(-4,3) 就是它的范围。"""
+    return (schemes._face_flux_along_last_axis(fp, schemes.UP7_P_COEFFS, schemes.UP7_P_OFF_LO),
+            schemes._face_flux_along_last_axis(fm, schemes.UP7_M_COEFFS, schemes.UP7_M_OFF_LO))
+
+
+def test_up7_lower_wall_uses_ocfd_weno_faces():
+    """UP7 缺省模板下，P 面 3 和 M 面 1～3 应切换到边界 WENO5。"""
     n = 16
     rng = np.random.default_rng(21)
     fp = jnp.asarray(rng.normal(size=n + 2 * LAP))
     fm = jnp.asarray(rng.normal(size=n + 2 * LAP))
-    p = schemes._omp6_face_P(fp, 2)
-    m = schemes._omp6_face_M(fm, 2)
+    p, m = _up7_faces(fp, fm)
     actual_p, actual_m = schemes.flux_band_faces(p, m, fp, fm, hi=False)
     expected_p = schemes._weno5_face_P(fp)
     expected_m = schemes._weno5_face_M(fm)
@@ -31,7 +36,7 @@ def test_omp6_lower_wall_uses_ocfd_weno_faces():
 
 
 def test_nnd2_uses_its_own_boundary_width():
-    """窄模板不能继承 OMP6 的边界覆盖范围。"""
+    """窄模板不能沿用宽模板（UP7 缺省的 (-3,4)/(-4,3)）的边界覆盖范围。"""
     n = 16
     f = jnp.asarray(np.random.default_rng(8).normal(size=n + 2 * LAP))
     p, m = schemes._nnd2_face_P(f), schemes._nnd2_face_M(f)
@@ -64,8 +69,8 @@ def test_custom_rhs_uses_declared_templates():
     """自定义格式可用公开接口指定 P/M 范围并得到相应 RHS。"""
     n = 16
     f = jnp.asarray(np.random.default_rng(9).normal(size=n + 2 * LAP))
-    p = lambda x: schemes._omp6_face_P(x, 2)
-    m = lambda x: schemes._omp6_face_M(x, 2)
+    p = schemes._weno5_face_P
+    m = schemes._weno5_face_M
     rhs = schemes.make_flux_rhs(p, m, (-2, 2), (-2, 2))
     bp, bm = schemes.flux_band_faces(p(f), m(f), f, f, p_template=(-2, 2),
                                      m_template=(-2, 2))
@@ -78,13 +83,12 @@ def test_invalid_template_is_rejected():
         schemes.flux_band_faces(jnp.ones(17), jnp.ones(17), f, f, p_template=(-4, 4))
 
 
-def test_omp6_upper_wall_uses_ocfd_weno_faces():
+def test_up7_upper_wall_uses_ocfd_weno_faces():
     """上壁完整 WENO5 面和单候选外推按原码取节点。"""
     n = 16
     rng = np.random.default_rng(28)
     fp, fm = (jnp.asarray(rng.normal(size=n + 2 * LAP)) for _ in range(2))
-    p, m = schemes.flux_band_faces(schemes._omp6_face_P(fp, 2),
-                                   schemes._omp6_face_M(fm, 2), fp, fm, lo=False)
+    p, m = schemes.flux_band_faces(*_up7_faces(fp, fm), fp, fm, lo=False)
     assert float(p[n - 2]) == pytest.approx(float(schemes._weno5_face_P(fp)[n - 2]))
     assert float(m[n - 3]) == pytest.approx(float(schemes._weno5_face_M(fm)[n - 3]))
     assert float(p[n]) == pytest.approx(float(1.5 * fp[LAP + n - 1] - 0.5 * fp[LAP + n - 2]))

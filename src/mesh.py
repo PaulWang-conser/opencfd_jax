@@ -38,10 +38,102 @@ COORD_KEYS = ("Axx", "Ayy", "Azz")     # 坐标场的三个键，形状 (nk, nj,
 # 延拓决定），鬼胞度量值不参与内区结果。
 
 
+class DegenerateMeshError(ValueError):
+    """网格退化或折叠：内区的坐标或 J 不是有限数、J 为 0、1/J 在度量的精度下不是有限数、J 在这一块里
+    变号，或内区相邻的点重合、单元零体积、单元局部翻转。"""
+
+
+def _mean_edges(a, axis):
+    """每个内区单元沿 ``axis`` 方向的平均棱向量：四个平行棱的差的平均（等于单元两个面心之差）。
+    单元的八个顶点都是内区的点（起点 ``LAP..-LAP-2``，终点 ``LAP+1..-LAP-1``），不碰鬼胞。"""
+    others = [other for other in range(3) if other != axis]
+    total = 0.0
+    for first in (0, 1):
+        for second in (0, 1):
+            low, high = [None, None, None], [None, None, None]
+            low[axis], high[axis] = slice(LAP, -LAP - 1), slice(LAP + 1, -LAP)
+            for other, offset in zip(others, (first, second)):
+                low[other] = high[other] = slice(LAP + offset, -LAP - 1 + offset)
+            total = total + (a[tuple(high)] - a[tuple(low)])
+    return 0.25 * total
+
+
+def _local_geometry(whole, reference):
+    """单元局部几何的检查（2026-12-12 收紧）：内区相邻的两个点不能重合；每个单元中心处三个方向的
+    平均棱向量的混合积不能是 0（零体积），也不能和这一块的方向（``reference``：节点 J 的符号）相反
+    （局部翻转）。高阶的节点差分会平滑掉局部的坐标异常，这两样查得出。
+
+    返回 (坏点的掩码或 None, 取原因的函数或 None)。掩码按内区下标 (k, j, i) 标出单元的起点（或重合
+    两点里靠前的那个点）。只用"是不是有限数、是不是 0、符号"判断，没有绝对阈值。"""
+    x, y, z = whole
+    for axis in range(3):
+        low, high = [slice(LAP, -LAP)] * 3, [slice(LAP, -LAP)] * 3
+        low[axis], high[axis] = slice(LAP, -LAP - 1), slice(LAP + 1, -LAP)
+        low, high = tuple(low), tuple(high)
+        same = (x[high] == x[low]) & (y[high] == y[low]) & (z[high] == z[low])
+        if same.any():
+            return same, lambda k, j, i: "two adjacent interior grid points coincide"
+    xi, eta, zeta = (tuple(_mean_edges(a, axis) for axis in (2, 1, 0)) for a in whole)
+    jac = (xi[0] * (eta[1] * zeta[2] - eta[2] * zeta[1])
+           - eta[0] * (xi[1] * zeta[2] - xi[2] * zeta[1])
+           + zeta[0] * (xi[1] * eta[2] - xi[2] * eta[1]))
+    broken = ~np.isfinite(jac)
+    zero = ~broken & (jac == 0)
+    flipped = ~broken & (jac != 0) & ((jac > 0) != reference)
+    if not (broken | zero | flipped).any():
+        return None, None
+
+    def reason(k, j, i):
+        if broken[k, j, i]:
+            return "the geometry of a cell is not finite"
+        if zero[k, j, i]:
+            return "a cell has zero volume"
+        return "a cell is flipped (its local orientation is opposite to the block's)"
+
+    return broken | zero | flipped, reason
+
+
+def _check_jacobian(coords, shape, J, where):
+    """启动时的网格检查（2026-12-12 起）：内区的坐标和 J 必须是有限数、J 不能为 0、1/J 在度量的精度下
+    要有限，一块里 J 不能变号（折叠）。只用"是不是有限数、是不是 0、符号"判断，没有绝对阈值，薄而
+    有效的拉伸网格照样通过。节点差分的 J 查不出局部的重合和翻转，再查单元局部几何（:func:`_local_geometry`）。
+    有问题时报出第一个坏点。坐标用主机上的输入场（按 ``shape`` 广播），J 取回主机算，不占显卡。"""
+    inner = (slice(LAP, -LAP),) * 3
+    whole = [np.broadcast_to(np.asarray(coords[key], dtype=np.float64), shape) for key in COORD_KEYS]
+    x, y, z = (field[inner] for field in whole)
+    jac = np.asarray(J)[inner]
+    with np.errstate(divide="ignore", over="ignore", invalid="ignore"):
+        reciprocal = np.isfinite(1.0 / jac)          # Ajac = 1/J 就是这样存下来的
+    finite = (np.isfinite(x) & np.isfinite(y) & np.isfinite(z)
+              & np.isfinite(jac) & (jac != 0) & reciprocal)
+    positive = jac > 0
+    if finite.all() and (positive.all() or (~positive).all()):
+        bad, reason_of = _local_geometry(whole, bool(positive.flat[0]))
+        if bad is None:
+            return
+        k, j, i = (int(value) for value in np.argwhere(bad)[0])
+        reason = reason_of(k, j, i)
+    else:
+        reference = positive.flat[int(np.argmax(finite.flat))] if finite.any() else True
+        bad = ~finite | (positive != reference)
+        k, j, i = (int(value) for value in np.argwhere(bad)[0])
+        if (not (np.isfinite(x[k, j, i]) and np.isfinite(y[k, j, i]) and np.isfinite(z[k, j, i]))
+                or not np.isfinite(jac[k, j, i]) or jac[k, j, i] == 0):
+            reason = "the coordinates or J are not finite, or J is zero"
+        elif not reciprocal[k, j, i]:
+            reason = "1/J is not finite in the precision of the metrics"
+        else:
+            reason = "J changes sign inside the block (folded mesh)"
+    raise DegenerateMeshError(
+        f"degenerate or folded mesh{(' in ' + where) if where else ''}: the first bad interior "
+        f"point is at (k, j, i) = ({k}, {j}, {i}): {reason}; x = {float(x[k, j, i])!r}, "
+        f"y = {float(y[k, j, i])!r}, z = {float(z[k, j, i])!r}, J = {float(jac[k, j, i])!r}")
+
+
 def compute_metrics_from_coords(coords: dict, dxs, order=6,
                                 jac_bound=(1, 1, 1),
                                 periodic=(True, False, True),
-                                side_flags=None):
+                                side_flags=None, where="", check=True):
     """由坐标场（含鬼胞）计算度量。coords: {"Axx","Ayy","Azz"}，计算轴序 (k,j,i)。
 
     dxs: 三轴参考步长 (hx, hy, hz)——注意是计算空间步长（均匀网格索引间距），
@@ -61,6 +153,7 @@ def compute_metrics_from_coords(coords: dict, dxs, order=6,
     side_flags: 每个计算轴一对 (低侧, 高侧) 的 0/1 标志，给出时优先于
     jac_bound，逐侧决定边界带用不用单侧公式。多块路径用它：切口一侧是 0
     （两侧都是内点，走中心模板），物理面和块内周期面一侧是 1。不给出时行为不变。
+    where: 报错时点明是哪一块（块名）；check=False 时不做退化/折叠检查（只给故意造坏场的测试用）。
     """
     # 坐标场可能只在一个轴上有变化（如 y=y(j) 给成 (1,ny+2L,1)），先广播成同形
     shape = np.broadcast_shapes(*(np.shape(v) for v in coords.values()))
@@ -104,6 +197,8 @@ def compute_metrics_from_coords(coords: dict, dxs, order=6,
     host = {key: np.array(_edge_ghosts(formula())) for key, formula in cofactors}
     J = (xi * yj * zk + yi * zj * xk + zi * xj * yk
          - zi * yj * xk - yi * xj * zk - xi * zj * yk)
+    if check:
+        _check_jacobian(coords, shape, J, where)
     host["Ajac"] = np.array(_edge_ghosts(1.0 / J))
     return {key: host[key] for key in ("Ajac", "Akx", "Aky", "Akz",
                                        "Aix", "Aiy", "Aiz", "Asx", "Asy", "Asz")}

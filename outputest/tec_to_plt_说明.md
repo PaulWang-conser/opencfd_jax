@@ -1,8 +1,8 @@
 # `.tec` → 二进制 `.plt` 转换说明
 
 **日期**：2026-11-15
-**输入**：`outputest/case_iiA_Istep00054000.tec`（22,585,335 字节，ASCII）
-**输出**：`outputest/case_iiA_Istep00054000.plt`（7,988,248 字节，Tecplot 旧版二进制 v112）
+**输入**：`outputest/case_iiA_Istep00054000.tec`（22,585,335 字节，ASCII；这份样例 2026-12-12 删了）
+**输出**：`outputest/case_iiA_Istep00054000.plt`（7,988,248 字节，Tecplot 旧版二进制 v112；同上，已删）
 **转换脚本**：`tec_to_plt.py`（纯 Python，**不调用 preplot / tecplot.exe**，直接按格式规范写字节流）
 **SHA256**：`4A67D54FC46905E302B0761EF598EC7A73CECA614A34C520A5F446B838E547B7`
 
@@ -102,13 +102,13 @@ DATA SECTION 前缀（216 B）
 
 ```powershell
 # 单个文件（默认输出同名 .plt，精度按 DT 自动判定：缺省 SINGLE → float32）
-python tec_to_plt.py outputest\case_iiA_Istep00054000.tec
+python tec_to_plt.py in.tec
 
 # 指定精度 / 指定输出路径
-python tec_to_plt.py outputest\case_iiA_Istep00054000.tec --precision float64 -o D:\tmp\a.plt
+python tec_to_plt.py in.tec --precision float64 -o D:\tmp\a.plt
 
 # 只读回并打印 .plt 结构（不开 Tecplot 也能看里面有什么）
-python tec_to_plt.py --info outputest\case_iiA_Istep00054000.plt
+python tec_to_plt.py --info out.plt
 
 # 批量转换一个目录下的所有 .tec
 Get-ChildItem outputest\*.tec | ForEach-Object { python tec_to_plt.py $_.FullName }

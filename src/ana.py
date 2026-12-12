@@ -29,9 +29,83 @@ def total_energy_host(cons, grid):
 
 
 def check_nan(cons):
-    """全场（含鬼胞）NaN 检查。返回 True 表示出现 NaN。在显卡上算，只取回一个布尔值。"""
+    """全场（含鬼胞）非有限值检查：NaN 或 Inf 都算。返回 True 表示出现 NaN 或 Inf。
+    在显卡上算，只取回一个布尔值。（2026-12-12 起 Inf 也算：以前只查 NaN，Inf 漏过去。）"""
     import jax.numpy as jnp
-    return bool(jnp.isnan(jnp.asarray(cons)).any())
+    return bool((~jnp.isfinite(jnp.asarray(cons))).any())
+
+
+def invalid_point(field, *, conservative=False, gamma=1.4):
+    """内区的一块场里第一个非法点；都合法返回 None。
+
+    非法 = 不是有限数，或密度不大于 0，或温度不大于 0。``field`` 是 (5, nk, nj, ni)：
+    原始变量 ρ、u、v、w、T（``conservative=False``），或守恒量 ρ、ρu、ρv、ρw、ρE
+    （``conservative=True``）。``gamma`` 是这次运行的比热比（守恒量那一遍要用）。
+
+    原始变量在主机上查（存盘写出去的就是这一份）；守恒量那一遍在显卡上、按实际推进的精度查，核的
+    就是通量分裂要算的那一份热力学（``schemes.split_thermo``）：压力和声速必须有限、压力必须为正。
+    x64 关着的运行整条链本来就是 FP32；混合精度的两个策略下通量链走 FP32
+    （``config.flux_fp32()`` / ``config.state_fp32()``），那份精度下恢复不出正压力的状态交给求解器
+    只会算出 NaN，要在这里拦住。检查的求值顺序必须和通量分裂一样、并且在显卡上算：主机上归约平方
+    和与显卡上 ``u*u + v*v + w*w`` 的舍入差足以改变压力的符号（sol 第 53 轮）。x64 开着时另在 FP64
+    下查一遍（状态本身合不合法），不对动量直接平方，FP32 下才不会溢出。
+
+    都只取回一个布尔值；有问题才把场取回主机找第一个坏点。返回的文字带下标和值：原始变量是
+    ``rho = …, T = …``，守恒量是 ``rho = …, rho*e = …``（FP32 的通量链拦下的另带 ``in float32: …``）。
+    """
+    from . import config
+
+    if not conservative:
+        if isinstance(field, np.ndarray):
+            xp = np
+        else:
+            import jax.numpy as jnp
+            xp = jnp
+        values = xp.asarray(field)
+        # x64 关着时 JAX 收不了 FP64（要了也会截成 FP32 并告警）：那种运行整条链本来就是 FP32，按原精度查
+        wide = values.astype(xp.float64) if (xp is np or config.precision_name() == "float64") else values
+        rho = wide[0]
+        bad = ~(xp.isfinite(wide).all(axis=0) & (rho > 0) & (wide[4] > 0))
+        if not bool(bad.any()):
+            return None
+        host, mask = np.asarray(wide, dtype=np.float64), np.asarray(bad)
+        k, j, i = (int(value) for value in np.argwhere(mask)[0])
+        return (f"at (k, j, i) = ({k}, {j}, {i}): rho = {float(host[0, k, j, i])!r}, "
+                f"T = {float(host[4, k, j, i])!r}")
+
+    import jax.numpy as jnp
+
+    from .schemes import split_thermo
+
+    def unusable(q):
+        """通量分裂在 ``q`` 这份精度下恢复不出可用的压力：压力或声速不是有限数，或压力不为正。
+        交回 (坏点的掩码, 内能密度)，后者只用来在报错里写这份精度下的值。"""
+        d, _, _, _, E, vv2, p, cc = split_thermo(q, gamma)
+        return ~(jnp.isfinite(p) & (p > 0) & jnp.isfinite(cc)), d * (E - 0.5 * vv2)
+
+    values = jnp.asarray(field)       # 守恒量这一遍在显卡上算：求解器拿到的就是这一份
+    wide = values.astype(jnp.float64) if config.precision_name() == "float64" else values
+    bad, hot = unusable(wide)
+    bad = bad | ~(jnp.isfinite(wide).all(axis=0) & (wide[0] > 0))
+    narrow_hot = None
+    # 通量链实际用的 dtype 是不是 FP32：混合精度的两个策略把它降到 FP32，x64 关着时整条链本来就是
+    # FP32，状态本身是 FP32 时求解器也按 FP32 算
+    if (config.flux_fp32() or config.state_fp32() or config.precision_name() != "float64"
+            or values.dtype == jnp.float32):
+        narrow = values.astype(jnp.float32)
+        if narrow.dtype != wide.dtype:      # 上面查的就是这份精度（x64 关着）时不必重复
+            more, narrow_hot = unusable(narrow)
+            bad = bad | more
+    if not bool(bad.any()):
+        return None
+    # 报错里的值按查出问题的那份精度写（显卡上算的那一份），不在主机上用别的方式重算
+    mask = np.asarray(bad)
+    k, j, i = (int(value) for value in np.argwhere(mask)[0])
+    text = (f"at (k, j, i) = ({k}, {j}, {i}): rho = {float(np.asarray(wide[0, k, j, i]))!r}, "
+            f"rho*e = {float(np.asarray(hot)[k, j, i])!r}")
+    if narrow_hot is not None:
+        text += f" (in float32: {float(np.asarray(narrow_hot)[k, j, i])!r})"
+    return text
 
 
 def diagnostic_line(cons, grid, t, step, seconds_per_step):

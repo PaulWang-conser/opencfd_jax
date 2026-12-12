@@ -128,7 +128,9 @@ def test_an_old_checkpoint_that_records_plate_restarts_as_external_flow(tmp_path
     meta, blocks, fields = io.load_checkpoint(str(written))
     old = tmp_path / "written-before-the-rename.npz"
     io.save_checkpoint(str(old), {"b0": fields[0]},
-                       dict(meta, case=OLD))                 # 冒充改名以前写的
+                       {**{key: value for key, value in meta.items()
+                           if key not in ("format_version", "mesh_identity")},
+                        "case": OLD})                        # 冒充改名以前写的（格式版本 1 以前）
     second = tmp_path / "second"
     cfg = _config(SOURCE, out=str(second), order="CD8")
     cfg["time"] = {"dt": 1e-4, "end_time": 2e-4, "restart": str(old)}

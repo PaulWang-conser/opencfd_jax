@@ -229,14 +229,16 @@ def single_state(args):
 
 
 def single_checkpoint(path, args, state, cons, step, t, dt, viscous=False) -> None:
-    """按正式入口现在的写法存一张一块的 CGNS 检查点：``_meta`` 里只有格式和文件，块清单记 zone 的
-    原名和尺寸（V1.0 计划 Step 3.5 起）。``cons`` 是 ``state`` 那一块含鬼胞的整场。"""
-    from opencfd_jax.src import io
+    """按正式入口现在的写法存一张一块的 CGNS 检查点：``_meta`` 里只有格式、文件和网格身份，块清单记
+    zone 的原名和尺寸（V1.0 计划 Step 3.5 起）。``cons`` 是 ``state`` 那一块含鬼胞的整场。"""
+    from opencfd_jax.src import io, mesh_cgns
     grid, params = state.desc.grid, state.case["params"]
+    identity = io.mesh_identity(mesh_cgns.read_cgns_zones(
+        args.mesh, getattr(args, "cgns_zone", None)))
     io.save_checkpoint(
         str(path), {"b0": io.primitive_field(cons, grid, params)},
         meta=io.checkpoint_meta(args, params, t, step, dt, viscous,
-                                {"format": "cgns", "file": args.mesh}),
+                                {"format": "cgns", "file": args.mesh}, identity=identity),
         blocks={"blocks": [{"name": state.name, "size": [grid.ni, grid.nj, grid.nk]}]})
 
 

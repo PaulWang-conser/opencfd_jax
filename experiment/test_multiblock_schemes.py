@@ -5,7 +5,8 @@ WENO7 是 MO1 到 MO4 一路用的格式；MO5 把其余格式接进多块的编
 x2，等价整块就是参考网格本身；两路同参数同步数，末态在第六步验收的阈值内。FP32 的
 舍入大，阈值单列（RTOL/ATOL 临时放宽到 1e-4/1e-6）。
 
-2026-12-02（V1.0 计划 Step 2，jisen 定）补上这六种格式的黏性 CD8 两步和黏性续算，FP32 补一条黏性两步。"""
+2026-12-02（V1.0 计划 Step 2，jisen 定）补上这三种格式的黏性 CD8 两步和黏性续算，FP32 补一条黏性两步。
+2026-12-12 删掉 OMP6 三个参数档后，RUNS 只剩 UP7 / NND2 / WENO5（WENO7 由下面几条 FP32 和缺省策略的对照覆盖）。"""
 
 import json
 import sys
@@ -31,7 +32,7 @@ X2 = support.mesh_path("x2")                  # 法向切两块的合成网格
 SCALE = support.FLUX_SCALE                    # 等价整块的参考尺度
 DT = 1e-4
 STEPS = 2
-RUNS = ["UP7", "NND2", "WENO5", "OMP6-1", "OMP6-2", "OMP6-3"]
+RUNS = ["UP7", "NND2", "WENO5"]
 pytestmark = pytest.mark.skipif(not X2.exists(), reason="x2 synthetic mesh missing")
 
 
@@ -111,7 +112,7 @@ def test_multiblock_matches_the_whole_block_in_fp32(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("scheme", RUNS)
 def test_multiblock_matches_the_whole_block_per_scheme_with_viscosity(tmp_path, scheme):
-    """六种格式开黏性 CD8 各走两步，多块拼回的整块和等价整块在阈值内。"""
+    """三种格式开黏性 CD8 各走两步，多块拼回的整块和等价整块在阈值内。"""
     whole = _assembled(_run(tmp_path, _config(tmp_path / "whole", SOURCE, scheme, viscous=True),
                             "whole"))
     multi = _assembled(_run(tmp_path, _config(tmp_path / "multi", X2, scheme, viscous=True), "multi"))
@@ -120,7 +121,7 @@ def test_multiblock_matches_the_whole_block_per_scheme_with_viscosity(tmp_path, 
 
 @pytest.mark.parametrize("scheme", RUNS)
 def test_multiblock_restart_matches_the_whole_block_per_scheme(tmp_path, scheme):
-    """六种格式开黏性 CD8：多块先走一步，从第 1 步的检查点再续一步。每一步的末态拼回整块，和一口气
+    """三种格式开黏性 CD8：多块先走一步，从第 1 步的检查点再续一步。每一步的末态拼回整块，和一口气
     算的等价整块在同一步的检查点都在阈值内。"""
     whole = _run(tmp_path, _config(tmp_path / "whole", SOURCE, scheme, viscous=True), "whole")
     first = _run(tmp_path, _config(tmp_path / "multi", X2, scheme, viscous=True, steps=1), "multi", 1)
@@ -144,7 +145,7 @@ def test_multiblock_matches_the_whole_block_in_fp32_with_viscosity(tmp_path, mon
 
 def test_multiblock_matches_the_whole_block_on_the_default_plan(tmp_path, monkeypatch):
     """缺省精度策略（state-fp32-compensated，2026-12-11 起）下的同一套对照：两路都是混合精度，
-    容差按 FP32 那一条（1e-4 / 1e-6）。上面六种格式的几条显式钉了 fp64，量的还是 FP64 的口径。"""
+    容差按 FP32 那一条（1e-4 / 1e-6）。上面三种格式的几条显式钉了 fp64，量的还是 FP64 的口径。"""
     monkeypatch.setattr(support, "RTOL", 1e-4)
     monkeypatch.setattr(support, "ATOL", 1e-6)
     whole = _assembled(_run(tmp_path, _config(tmp_path / "whole", SOURCE, "WENO7", viscous=True,

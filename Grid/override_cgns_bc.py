@@ -4,9 +4,10 @@
 ``testcgnstest_ystr_nr.cgns``（出口边条 ``dom-5`` 改为 ``BCOutflowSupersonic``）
 就是这样派生的；派生文件不入库。
 
-来源靠四样入库的东西确定，不给产物记哈希：源网格、本脚本、配置
-（``experiment/cases/e1_outlet_nonreflecting.json``）、按此重跑与归档快照逐位
-相同。派生网格是否正确由读取器核对：坐标与源网格相同，六侧类型符合预期。
+来源靠源网格、本脚本和配置确定，不给产物记哈希；按此重跑与归档快照逐位相同。
+配置原在 ``experiment/cases/e1_outlet_nonreflecting.json``，2026-12-12 删了，
+内容抄在 ``experiment/compare_outlet_ghost.py`` 末尾的注释里。派生网格是否正确
+由读取器核对：坐标与源网格相同，六侧类型符合预期。
 （产物的文件字节哈希不稳定：改一个节点时 HDF5 对象头里的时间字段会随生成
 时间改变，所以不用它。）
 

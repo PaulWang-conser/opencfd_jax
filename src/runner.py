@@ -30,6 +30,7 @@ from . import (config, digitalfilter, init, io, mesh_cgns, multiblock,
                runtime_config, slices, statistics)
 from .advance import StartedRun
 from .advance import run as advance
+from .ana import invalid_point
 from .cases import physical_params
 from .errors import RuntimeExecutionError, SetupError
 from .solver import cfl_report, convective_cfl, flux_scales_for, largest_cfl
@@ -227,13 +228,15 @@ def start(case: Case, *, boundary=None, source=None) -> StartedRun:
         slices.check(plan, started.blocks, getattr(args, "config_sources", None))
         started = replace(started, slices=plan)
     cons, t, step = started.cons, 0.0, 0
+    migration = {}                           # 放行的迁移（身份或物性对不上、给了开关）：统计和补偿项要看它
     if getattr(args, "restart", None):            # 给了空字符串也算没给，从头算
         cons, t, step, messages = io.restore_run(
             args, started.blocks, started.params, single=case.setup is None,
-            mesh=started.checkpoint_mesh)
+            mesh=started.checkpoint_mesh, identity=started.mesh_identity, report=migration)
         # 续出来的起点是 NumPy 数组，留在主机上，不提前上传：多块逐段的 jit 不捐缓冲，传上去只是白占
         # 显存；单块第一次取步时才传上去，那份缓冲被整步的 jit 捐掉（sol 第 14 轮）
         _print_restart(args, t, step, messages)
+    migrated = bool(migration.get("identity") or migration.get("physics"))
     running = None                          # 时间平均（V1.0 计划 Step 6）：配了 statistics 才有
     statistics_plan = statistics.plan_for(args)
     if statistics_plan is not None:
@@ -244,6 +247,11 @@ def start(case: Case, *, boundary=None, source=None) -> StartedRun:
                                      getattr(args, "config_sources", None))
             if acc.samples == 0:
                 print("note: the restart checkpoint holds no time averages; the averages start anew")
+            elif migrated:
+                # 迁移以后接着平均是默认行为，但这是跨网格或跨物性的平均，明说一句（Astra 第 53 轮建议）
+                print("note: the restart checkpoint was accepted although it does not match this "
+                      "run; the time averages continue from it; give time.resetmean to start them "
+                      "anew")
         running = statistics.Running(statistics_plan, acc)
         started = replace(started, statistics=running)
     elif getattr(args, "restart", None) and io.has_mean(args.restart):
@@ -295,7 +303,6 @@ def start(case: Case, *, boundary=None, source=None) -> StartedRun:
                 getattr(args, "digitalfilter_initial", 0.0),
                 where=f"block {blk.name}", case=args.case)}
             started = replace(started, cons=cons)
-    _report_cfl(cons, started.blocks, started.params, args.dt)
     comp = None
     if config.state_fp32():
         # 「FP32 状态 + 补偿阶段更新」（V1.0 计划 Step 8 精度专项）：状态按表示存成 FP32，
@@ -305,17 +312,31 @@ def start(case: Case, *, boundary=None, source=None) -> StartedRun:
                 for name, q in cons.items()}
         comp = {name: jnp.zeros_like(q) for name, q in cons.items()}
         if getattr(args, "restart", None):
-            try:
-                arrays = io.load_comp(args.restart)
-            except io.CheckpointError as exc:
-                raise SetupError(f"cannot restart from the checkpoint: {exc}") from exc
-            if arrays is None:
+            if not io.has_comp(args.restart):
                 print("note: the restart checkpoint holds no compensation term; it starts at zero")
-            elif len(arrays) != len(started.blocks):
-                raise SetupError(
-                    "cannot restart from the checkpoint: it holds the compensation terms of "
-                    f"{len(arrays)} block(s) but this run has {len(started.blocks)}")
+            elif migrated and (migration["identity"]
+                               or {"gamma", "Ama"} & set(migration["physics"])):
+                # 补偿项是旧表示的舍入残差：网格或 Cv 变了就不能接着用，清零并明说（Astra 第 53 轮建议）。
+                # 已经决定丢弃就只看键名、不读数组：补偿项不合格（io.load_comp 会报的）不该拦住这次
+                # 放行的迁移（sol 第 53 轮）。
+                print("note: the mesh or Cv changed since the restart checkpoint was written; its "
+                      "compensation term is dropped and starts at zero")
             else:
+                version = migration.get("representation_version")
+                if version is not None and version != 1:
+                    # 原始场照常读得回来（restore_run 只提示），真要沿用这份补偿项就得确认补偿表示是
+                    # 这一版读的那一版（sol 第 53 轮）
+                    raise SetupError(
+                        "cannot restart from the checkpoint: it records its compensation term in "
+                        f"state representation version {version!r}; this build reads version 1")
+                try:
+                    arrays = io.load_comp(args.restart)
+                except io.CheckpointError as exc:
+                    raise SetupError(f"cannot restart from the checkpoint: {exc}") from exc
+                if len(arrays) != len(started.blocks):
+                    raise SetupError(
+                        "cannot restart from the checkpoint: it holds the compensation terms of "
+                        f"{len(arrays)} block(s) but this run has {len(started.blocks)}")
                 for block, array in zip(started.blocks, arrays):
                     inner = (5, block.grid.nk, block.grid.nj, block.grid.ni)
                     if tuple(array.shape) != inner:
@@ -333,6 +354,18 @@ def start(case: Case, *, boundary=None, source=None) -> StartedRun:
         if io.has_comp(args.restart):
             print("note: the restart checkpoint holds a compensation term; this run does not "
                   "use it, it is dropped")
+    # 起点的状态必须合法（2026-12-12 起）：初场和续算重建出来的都在这里查，坏状态不预热、不推进。
+    # 先转成目标精度、再查实际交给求解器的那一份内区，然后才报 CFL、预热、推进：FP64 下合法、转成
+    # FP32 后内能归零的状态要在这里拦住（Astra 第 53 轮）。守恒量这一遍在显卡上按实际推进的精度核
+    # 通量分裂的热力学（src/ana.py 的 invalid_point）：和存盘前复查的是同一个判据（sol 第 53 轮）。
+    for block in started.blocks:
+        bad = invalid_point(cons[block.name][block.grid.inner()], conservative=True,
+                            gamma=started.params.gamma)
+        if bad is not None:
+            raise SetupError(
+                f"initialization failed: the state of block {block.name} is invalid {bad}; "
+                f"rho and the internal energy must be finite and positive")
+    _report_cfl(cons, started.blocks, started.params, args.dt)
     compile_started = time.time()
     _warm_up(started.step_once, cons, args.dt, args, t, started.where, inlet=started.inlet,
              comp=comp)
@@ -452,6 +485,7 @@ def _start_single(args, state) -> StartedRun:
                    else lambda q, dt: {"b0": stepper(q["b0"], dt)}),
         diagnose_template="",
         checkpoint_mesh=mesh, checkpoint_listing=listing, checkpoint_ni=grid.ni,
+        mesh_identity=None,          # 内置网格没有坐标：算例名和尺寸已经把它定死
         effective_viscous=effective_viscous, where=f"grid={grid.ni}x{grid.nj}x{grid.nk}")
 
 
@@ -549,5 +583,6 @@ def _start_multi(args, setup, boundary, source=None) -> StartedRun:
         diagnose_template="{name}: ",
         checkpoint_mesh={"format": "cgns", "file": args.mesh},
         checkpoint_listing=listing, checkpoint_ni=None,
+        mesh_identity=io.mesh_identity(setup.topology.zones),
         effective_viscous=bool(args.viscous), where=f"blocks={len(built.blocks)}",
         digital=kernels.digital)

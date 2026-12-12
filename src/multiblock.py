@@ -1168,6 +1168,12 @@ def build_blocks(topology, args, whole=None) -> BlockSet:
             coords[it.zone][key][tuple(table.slots)] = (
                 coords[it.donor_zone][key][tuple(table.sources)])
 
+    # 数字滤波的湍流入口（V1.0 计划 Step 7）：选了 digital_filter 才装，只收一块的网格；
+    # 没选时是 None，装配的其余部分和以前完全一样。放在算度量以前：入口鬼胞层序的检查
+    # （退化列、交出去的场）比网格检查更具体，先报它。
+    digital = (_digital_inlet(args, topology, inlets, rows, coords, params)
+               if getattr(args, "boundary_inflow", None) == "digital_filter" else None)
+
     metrics = {}
     for zone in topology.zones:
         flags = tuple(0 if face.kind == INTERFACE else 1
@@ -1175,16 +1181,13 @@ def build_blocks(topology, args, whole=None) -> BlockSet:
         metrics[zone.name] = {
             key: np.array(value) for key, value in compute_metrics_from_coords(
                 coords[zone.name], (1.0, 1.0, 1.0), 6,
-                side_flags=(flags[0:2], flags[2:4], flags[4:6])).items()}
+                side_flags=(flags[0:2], flags[2:4], flags[4:6]),
+                where=f"block {zone.name!r}").items()}
     for table in tables:
         for key in METRIC_KEYS:
             metrics[table.interface.zone][key][tuple(table.slots)] = (
                 metrics[table.interface.donor_zone][key][tuple(table.sources)])
 
-    # 数字滤波的湍流入口（V1.0 计划 Step 7）：选了 digital_filter 才装，只收一块的网格；
-    # 没选时是 None，装配的其余部分和以前完全一样。
-    digital = (_digital_inlet(args, topology, inlets, rows, coords, params)
-               if getattr(args, "boundary_inflow", None) == "digital_filter" else None)
     blocks = []
     for number, zone in enumerate(topology.zones):
         grid = Grid(*zone.vertex_size)
@@ -1914,8 +1917,14 @@ def solve_step(kernels: BlockKernels, cons: dict, dt, order=None,
                     fluxes.append(dict(zip(names, moved)))
         if kernels.has_source:                     # 单块的体积力、库的 source=：依次加在无粘和黏性之后
             for number, terms in enumerate(kernels.sources):   # 别用 index：那是 RK 的阶段号
+                inner = kernels.blocks[number].grid.inner()
                 for term in terms:
-                    du[number] = du[number] + term(state[number])
+                    # 源项只加在内区：鬼胞由边界填充决定，不随源项变。加到鬼胞上会把"保持原值的出口
+                    # 鬼层"（零状态）变成 ρ=0 而 ρE≠0，下一阶段通量分裂在那里除以零出 NaN
+                    # （2026-12-12 坏状态检查查出）。做法是先把鬼胞那份清零再整份相加：内区的数值和
+                    # 改前逐位相同，全零的源项也仍然和不传源项逐位相同。
+                    added = jnp.zeros_like(state[number]).at[inner].set(term(state[number])[inner])
+                    du[number] = du[number] + added
             if config.flux_fp32():
                 # 源项在 FP64 里加完，RHS 仍明确舍到 FP32（混合精度：只让通量链走低精度）
                 du = [item.astype(jnp.float32) for item in du]

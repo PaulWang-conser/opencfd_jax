@@ -6,13 +6,15 @@
 （handoff 第五轮"Ajac(wall) 差 2 倍"同源）。改线性外推后：
 内区（距边 >4 点）du_rhou 比值精确 1.0000。
 
-锁四件事：
+锁五件事：
   1. 内区深处：du_rhou / (-μk²A sin(ky)) 逐点 = 1（带度量，拉伸网格）；
   2. 修复前后对比的行为边界：j>=8 全部精确（边界带内 4 点走单侧公式，
      由 BC 支配，不在本测试断言范围）；
   3. pad_coords 非周期轴是线性外推（鬼胞坐标不恒定）；
   4. compute_metrics_from_coords 算一个、取回一个（Step 8 二阶段 C）和改动以前的
-     算法逐位相同（正交/非正交、边界带开关、FP64/FP32）。
+     算法逐位相同（正交/非正交、边界带开关、FP64/FP32）；
+  5. 退化和折叠的网格在启动时拦住（2026-12-12 起）：J 为 0、变号、相邻层重合、局部反向、
+     1/J 在度量的精度下溢出；薄拉伸网格照常通过。
 """
 
 import sys
@@ -156,8 +158,113 @@ def test_compute_metrics_matches_the_old_evaluation_bitwise():
                 if mode == "FP32":
                     config.disable_x64()          # 正式的 FP32 运行在全局关掉 x64 的态下算
                 want = _old_style_metrics(fields, (1.0, 1.0, 1.0), **kwargs)
-                got = mesh.compute_metrics_from_coords(fields, (1.0, 1.0, 1.0), **kwargs)
+                # 这一组坐标只是算子的输入（小的非正交扰动，J 可以变号），不是要跑的网格：不做退化检查
+                got = mesh.compute_metrics_from_coords(fields, (1.0, 1.0, 1.0), check=False, **kwargs)
             finally:
                 config.enable_x64()
             for key in want:
                 support.same_bits(got[key], want[key], f"{label}, {mode}: {key}")
+
+
+# ---- 退化和折叠的网格（2026-12-12 起启动时查） ----
+
+def _box_coords(nk=12, nj=13, ni=14, z=None):
+    """含鬼胞的直角网格坐标（数组轴序 (k, j, i)）；``z`` 给出时按它算 z。"""
+    k = np.arange(nk + 8, dtype=np.float64).reshape(-1, 1, 1)
+    j = np.arange(nj + 8, dtype=np.float64).reshape(1, -1, 1)
+    i = np.arange(ni + 8, dtype=np.float64).reshape(1, 1, -1)
+    return {"Axx": 1.0 + 0.1 * i + 0 * j + 0 * k,
+            "Ayy": 1.0 + 0.2 * j + 0 * k,
+            "Azz": 1.0 + 0.3 * k if z is None else z(k) + 0 * j + 0 * i}
+
+
+def test_a_degenerate_mesh_is_refused_with_the_first_bad_point():
+    """z 压成常数：内区的 J 全是 0。报错带块名和第一个坏点；check=False 时照旧算。"""
+    fields = _box_coords(z=lambda k: 0.0 * k)
+    with pytest.raises(mesh.DegenerateMeshError, match=r"\(k, j, i\) = \(0, 0, 0\)"):
+        mesh.compute_metrics_from_coords(fields, (1.0, 1.0, 1.0), where="block 'b0'")
+    flat = mesh.compute_metrics_from_coords(fields, (1.0, 1.0, 1.0), check=False)["Ajac"]
+    assert np.isinf(np.asarray(flat)[4:-4, 4:-4, 4:-4]).all()
+
+
+def test_a_folded_mesh_is_refused():
+    """z 沿 k 先减后增：J 在一块里变号（折叠）。报错里点出第一个符号相反的点。"""
+    fields = _box_coords(z=lambda k: (k - 8.0) ** 2 + 0.3 * k)
+    with pytest.raises(mesh.DegenerateMeshError, match=r"\(k, j, i\) = \(4, 0, 0\).*folded"):
+        mesh.compute_metrics_from_coords(fields, (1.0, 1.0, 1.0))
+
+
+def test_a_thin_stretched_mesh_passes():
+    """薄而有效的拉伸网格：J 很小但有限、符号一致，照常通过（没有绝对阈值）。"""
+    k = np.arange(12 + 8, dtype=np.float64).reshape(-1, 1, 1)
+    j = np.arange(13 + 8, dtype=np.float64).reshape(1, -1, 1)
+    i = np.arange(14 + 8, dtype=np.float64).reshape(1, 1, -1)
+    fields = {"Axx": 1.0 + 0.1 * i + 0 * j + 0 * k,
+              "Ayy": 1e-4 * np.sinh(0.6 * j) + 0 * i + 0 * k,
+              "Azz": 1.0 + 0.3 * k}
+    metrics = mesh.compute_metrics_from_coords(fields, (1.0, 1.0, 1.0))
+    inner = np.asarray(metrics["Ajac"])[4:-4, 4:-4, 4:-4]
+    assert np.isfinite(inner).all() and (inner > 0).all() and inner.max() > 1e4
+
+
+def test_a_very_thin_layer_passes():
+    """z 向步长 1e-12 的薄拉伸网格（18³ 的直角网格）：单元的体积不为 0、方向一致，照常通过。"""
+    fields = _box_coords(nk=18, nj=18, ni=18, z=lambda k: 1e-12 * k)
+    inner = np.asarray(mesh.compute_metrics_from_coords(fields, (1.0, 1.0, 1.0))["Ajac"])[4:-4, 4:-4, 4:-4]
+    assert np.isfinite(inner).all() and (inner > 0).all()
+
+
+def test_coincident_layers_are_refused():
+    """相邻两层完全重合（18³ 的直角网格，z 在第 9 层退回第 8 层的值）：节点差分的 J 被平滑掉、照旧
+    通过（Ajac 有限、符号一致），内区相邻的点重合是零厚度，要拦住（2026-12-12）。"""
+    fields = _box_coords(nk=18, nj=18, ni=18, z=lambda k: np.where(k == 9, 8.0, k))
+    passed = mesh.compute_metrics_from_coords(fields, (1.0, 1.0, 1.0), check=False)
+    nodal = np.asarray(passed["Ajac"])[4:-4, 4:-4, 4:-4]
+    assert np.isfinite(nodal).all() and (nodal > 0).all()      # 节点 J 查不出这一种
+    with pytest.raises(mesh.DegenerateMeshError, match=r"\(k, j, i\) = \(4, 0, 0\).*coincide"):
+        mesh.compute_metrics_from_coords(fields, (1.0, 1.0, 1.0))
+
+
+def test_locally_reversed_layers_are_refused():
+    """局部反向（18³ 的直角网格，z 在第 9 层退到 7.9，比第 8 层的 8 还小）：节点差分的 J 仍然全是
+    正的，单元的局部几何翻了面，要拦住（2026-12-12）。"""
+    fields = _box_coords(nk=18, nj=18, ni=18, z=lambda k: np.where(k == 9, 7.9, k))
+    nodal = np.asarray(mesh.compute_metrics_from_coords(fields, (1.0, 1.0, 1.0), check=False)["Ajac"])[4:-4, 4:-4, 4:-4]
+    assert np.isfinite(nodal).all() and (nodal > 0).all()      # 节点 J 查不出这一种
+    with pytest.raises(mesh.DegenerateMeshError, match=r"\(k, j, i\) = \(4, 0, 0\).*flipped"):
+        mesh.compute_metrics_from_coords(fields, (1.0, 1.0, 1.0))
+
+
+def test_a_mesh_whose_reciprocal_jacobian_overflows_the_metric_precision_is_refused():
+    """J 小到 1/J 在度量的精度下不是有限数（FP32 的度量：J ≈ 1e-39 落在次正规范围，显卡上 1/J ≈ 1e39
+    超出 FP32 的上限；CPU 上次正规数被冲成 0，J 本身为 0）：两种都拦住。同一份坐标用 FP64 算是薄拉伸
+    网格，照常通过。"""
+    k = np.arange(12 + 8, dtype=np.float64).reshape(-1, 1, 1)
+    j = np.arange(13 + 8, dtype=np.float64).reshape(1, -1, 1)
+    i = np.arange(14 + 8, dtype=np.float64).reshape(1, 1, -1)
+    fields = {"Axx": 1e-12 * i + 0 * j + 0 * k,
+              "Ayy": 1e-12 * j + 0 * k,
+              "Azz": 1e-15 * k + 0 * j + 0 * i}
+    wide = np.asarray(mesh.compute_metrics_from_coords(fields, (1.0, 1.0, 1.0))["Ajac"])[4:-4, 4:-4, 4:-4]
+    assert np.isfinite(wide).all() and wide.min() > 1e38
+    narrow = {key: value.astype(np.float32) for key, value in fields.items()}
+    with pytest.raises(mesh.DegenerateMeshError,
+                       match=r"\(k, j, i\) = \(0, 0, 0\).*(1/J is not finite|J is zero)"):
+        mesh.compute_metrics_from_coords(narrow, (1.0, 1.0, 1.0))
+
+
+def test_a_degenerate_cgns_mesh_is_refused_at_startup(tmp_path):
+    """正式入口：坐标压成常数的 CGNS 网格在装配时报初始化错误，带块名。"""
+    from dataclasses import replace
+
+    from Grid.make_cgns_fixture import build_multizone
+    from opencfd_jax.src import main
+    from opencfd_jax.src.errors import SetupError
+
+    spec = support.block("blk-1", 12, 10, 10, bcs=support.outer_bcs(
+        12, 10, 10, low=("Ilo", "BCOutflow"), high=("Ihi", "BCOutflow")))
+    flat = replace(spec, coords={**spec.coords, "Azz": np.zeros_like(spec.coords["Azz"])})
+    path = tmp_path / "flat.cgns"
+    build_multizone(path, [flat])
+    with pytest.raises(SetupError, match="degenerate or folded mesh in block 'blk-1'"):
+        main.run(support.external_flow_args(path))

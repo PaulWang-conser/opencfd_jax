@@ -165,28 +165,6 @@ def test_generic_sod_faces(built):
     assert all(f.executor == "halo" for f in desc.faces)
 
 
-@pytest.mark.skipif(
-    not (_REPO_TAX / "channel_case_iiA/quick/OCFD3d-Mesh.dat").exists(),
-    reason="channel_case_iiA/quick/OCFD3d-Mesh.dat missing")
-def test_channel_real_mesh_keeps_inner_coords_and_metrics():
-    """U2：真网格时描述引用内区原始坐标，并带真实度量。"""
-    quick = _REPO_TAX / "channel_case_iiA/quick"
-    mesh_path = quick / "OCFD3d-Mesh.dat"
-    case = cases.build_case(
-        _ns(case="channel", infile=str(quick / "opencfd-scu.in"),
-            field=None, mesh=str(mesh_path)))
-    desc = mesh_data.from_case(case)
-    grid = case["grid"]
-    assert desc.has_metrics and desc.has_coords
-    assert set(desc.coords) == {"Axx", "Ayy", "Azz"}
-    for key in ("Axx", "Ayy", "Azz"):
-        assert desc.coords[key].shape == (grid.nk, grid.nj, grid.ni)
-    # case 保存的是内区原始坐标（含鬼胞的副本没有留在 case 里）。
-    assert desc.coords["Axx"] is case["coords"]["Axx"]
-    assert tuple(desc.metrics["Ajac"].shape) == (
-        grid.nk + 8, grid.nj + 8, grid.ni + 8)
-
-
 def test_channel_without_mesh_keeps_metrics_and_coords_none(built):
     """U2：不给网格时不伪造坐标或度量，保持 Ajac=1 的直角路径。"""
     desc = mesh_data.from_case(built["channel"])

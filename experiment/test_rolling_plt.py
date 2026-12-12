@@ -114,8 +114,12 @@ def test_a_failed_write_stops_the_run_and_keeps_the_old_file(tmp_path, monkeypat
     args = _default_args("x2", out_dir=str(out), end_time=2 * DT, kstep_save=1, kstep_show=1,
                          rolling_plt=True)
 
-    def full(*_, **__):
-        raise OSError("No space left on device")
+    real_replace = os.replace
+
+    def full(src, dst, *_, **__):
+        if str(dst).endswith(".plt"):          # 只让 plt 的替换失败：主检查点的原子写也走 os.replace
+            raise OSError("No space left on device")
+        return real_replace(src, dst)
     monkeypatch.setattr(tecplot.os, "replace", full)
     with pytest.raises(RuntimeExecutionError, match=r"saving plt.*No space left on device") as bad:
         main.run(args)
@@ -134,11 +138,17 @@ def test_a_cleanup_failure_does_not_hide_the_original_cause(tmp_path, monkeypatc
     args = _default_args("x2", out_dir=str(out), end_time=DT, kstep_save=1, kstep_show=1,
                          rolling_plt=True)
 
-    def replace(*_, **__):
-        raise OSError("No space left on device")
+    real_replace, real_remove = os.replace, os.remove
 
-    def remove(*_, **__):
-        raise OSError("cannot remove")
+    def replace(src, dst, *_, **__):
+        if str(dst).endswith(".plt"):          # 只让 plt 的替换失败：主检查点的原子写也走 os.replace
+            raise OSError("No space left on device")
+        return real_replace(src, dst)
+
+    def remove(path, *_, **__):
+        if ".plt" in str(path):                # 只让 plt 的临时文件删不掉
+            raise OSError("cannot remove")
+        return real_remove(path)
     monkeypatch.setattr(tecplot.os, "replace", replace)
     monkeypatch.setattr(tecplot.os, "remove", remove)
     with pytest.raises(RuntimeExecutionError) as bad:

@@ -58,7 +58,7 @@ GROUPS = {
                           # 格式和物理的单元测试：格式的精度阶、Sod 和 TG 的解析解、守恒、粘性的收敛阶、
                           # 边界带的模板、体积力口径、ε 换算。原先在本地 tests/，2026-12-01 入库
                           "conservation flux_template_boundaries forcing io_mesh "
-                          "nz_grid periodic_axes plate_boundaries ref_t scheme_family scheme_names "
+                          "nz_grid periodic_axes plate_boundaries ref_t scheme_family "
                           "sod taylor_green up7 viscous wall_poiseuille weno_eps_scale "
                           # Step 8 精度专项的壁面诊断（壁压、壁面摩擦系数）
                           "step8_wall_diagnostics")

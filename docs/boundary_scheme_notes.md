@@ -52,7 +52,9 @@
     coords'=-4 及更低: 不覆盖（bound 函数回落主格式，见 schemes.py hi 分支）
     （层数 = kb1；注意高端公式**只用 cell ≤ n-1**，不读上界鬼胞——2026-11-15 用
       `diag_top_band_verify.py` 与 `diag_top_ghost_dependence.py` 逐面实测确认：
-      面 n/n-1/n-2 读 0 层鬼胞，n-3 的 P 侧走正常 OMP6 才读 1 层）
+      面 n/n-1/n-2 读 0 层鬼胞；n-3 的 P 侧不在带内、回到主格式，主格式的 P 模板
+      上界到 +4 时才读 1 层（当时测的 OMP6 就是这样，2026-12-12 已删；UP7、WENO7
+      的 P 模板只到 +3，不读这一层））
 - 低端 M（boundm1，`coords < -ka1_M`）：
     coords=0:   face = M_lift                （(2f2-7f1+11f0)/6 形式）
     coords=1:   face = M_lift_plus
@@ -67,7 +69,6 @@
 
     UP7:    P(-3,4)  M(-4,3)     WENO5:  P(-2,2)  M(-2,2)
     WENO7:  P(-3,3)  M(-4,3)     NND2:   P(-2,2)  M(-2,2)
-    OMP6:   P(-3,4)  M(-4,3)
 
 **开放问题（对拍锚定点）**：
 

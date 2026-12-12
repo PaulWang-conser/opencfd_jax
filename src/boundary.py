@@ -271,7 +271,9 @@ def _mirror_wall_halos(f, side, nj):
     仅供没有算例回调的通用 WALL 使用（如 poiseuille 验证算例）；平板/槽道
     这类有回调的壁面走“鬼层清零 + 回调写壁面点”，不镜像。
     """
-    sign = jnp.array(_WALL_SIGN).reshape(5, 1, 1, 1)
+    # sign 按 f.dtype 建：x64 开着时 FP64 的 ±1 会把乘积提升成 FP64，再写回 FP32 的状态数组会触发
+    # JAX 的 scatter 告警（以后会报错）；乘 ±1 在两种精度下都精确，数值不变（2026-12-12）
+    sign = jnp.asarray(_WALL_SIGN, dtype=f.dtype).reshape(5, 1, 1, 1)
     if side == "j-":
         mir = f[:, :, 2 * LAP:LAP:-1, :]
         return f.at[:, :, :LAP, :].set(mir * sign)
@@ -287,7 +289,8 @@ def fill_wall_j(f, nj):
     下壁 ``ghost[p] = f[2*LAP-p] * sign``；上壁
     ``ghost[nj+LAP+q] = f[nj+LAP-2-q] * sign``。
     """
-    sign = jnp.array(_WALL_SIGN).reshape(5, 1, 1, 1)
+    # sign 按 f.dtype 建（理由同 _mirror_wall_halos）
+    sign = jnp.asarray(_WALL_SIGN, dtype=f.dtype).reshape(5, 1, 1, 1)
     mir_lo = f[:, :, 2 * LAP:LAP:-1, :]
     f = f.at[:, :, :LAP, :].set(mir_lo * sign)
     mir_hi = f[:, :, nj + LAP - 2:nj + LAP - 6:-1, :]

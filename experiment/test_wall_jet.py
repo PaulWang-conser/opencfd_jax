@@ -205,7 +205,8 @@ def _start(tmp_path):
         str(multi), {f"b{index}": io.primitive_field(pieces[block.name], block.grid, params)
                      for index, block in enumerate(built.blocks)},
         meta=io.checkpoint_meta(state.args, params, 0.0, 0, DT, False,
-                                {"format": "cgns", "file": str(support.mesh_path("x2"))}),
+                                {"format": "cgns", "file": str(support.mesh_path("x2"))},
+                                identity=io.mesh_identity(support.topology("x2").zones)),
         blocks=multiblock._block_list(built.blocks, note))
     return SimpleNamespace(single=single, multi=multi, built=built, note=note)
 

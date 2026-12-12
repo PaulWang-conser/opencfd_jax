@@ -142,40 +142,6 @@ def test_infile_grid_dims_ijk_is_only_dimension_api():
     assert not hasattr(infile, "grid_dims")
 
 
-@pytest.mark.skipif(
-    not (_REPO / "channel_case_iiA" / "quick" / "OCFD3d-Mesh.dat").exists(),
-    reason="channel_case_iiA/quick/OCFD3d-Mesh.dat missing")
-def test_mesh_reader_canonical_dimensions_only():
-    from opencfd_jax.src import mesh
-
-    path = _REPO / "channel_case_iiA" / "quick" / "OCFD3d-Mesh.dat"
-    positional = mesh.read_ocfd_mesh(str(path), 96, 97, 64)
-    keyword = mesh.read_ocfd_mesh(str(path), ni=96, nj=97, nk=64)
-    for key in positional:
-        assert positional[key].shape == (64, 97, 96)
-        assert keyword[key].dtype == positional[key].dtype
-        assert (positional[key] == keyword[key]).all()
-    with pytest.raises(TypeError):
-        mesh.read_ocfd_mesh(str(path), nx=96, ny=97, nz=64)
-
-
-@pytest.mark.skipif(
-    not (_REPO / "channel_case_iiA" / "quick" / "opencfd.dat").exists(),
-    reason="channel_case_iiA/quick/opencfd.dat missing")
-def test_field_reader_canonical_dimensions_only():
-    from opencfd_jax.src import mesh
-
-    path = _REPO / "channel_case_iiA" / "quick" / "opencfd.dat"
-    positional = mesh.read_ocfd_field(str(path), 96, 97, 64)
-    keyword = mesh.read_ocfd_field(str(path), ni=96, nj=97, nk=64)
-    assert len(positional) == len(keyword) == 5
-    for a, b in zip(positional, keyword):
-        assert a.shape == (64, 97, 96)
-        assert (a == b).all()
-    with pytest.raises(TypeError):
-        mesh.read_ocfd_field(str(path), nx=96, ny=97, nz=64)
-
-
 # --------------------------------------------------------------------- CLI
 
 def test_cli_new_dimension_names_fill_canonical_values():

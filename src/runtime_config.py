@@ -20,8 +20,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 
-SCHEMES = ("UP7", "NND2", "WENO5", "WENO7",
-           "OMP6-1", "OMP6-2", "OMP6-3", "OMP6_HR", "OMP6_LD", "OMP6_CD8")
+SCHEMES = ("UP7", "NND2", "WENO5", "WENO7")
 VIS_ORDERS = ("CD6", "CD8")
 # 混合精度方案（V1.0 计划 Step 8 精度专项）：fp64 = 通量链也用当前精度；
 # flux-fp32 = 状态、RK 阶段组合、增量、时间和统计保持当前精度，只有通量链降到 FP32；
@@ -86,6 +85,8 @@ _SCHEMA = {
         "end_time": ("number", "end_time"),
         "restart": ("restart", "restart"),
         "resetmean": ("bool", "resetmean"),
+        # 续算时网格身份（坐标、1to1 连接）或物性和检查点对不上，默认报错；有意迁移时显式放行
+        "restart_allow_mismatch": ("bool", "restart_allow_mismatch"),
     },
     "case": {
         "name": ("str", "case"),
@@ -775,6 +776,11 @@ def resolve_args(explicit: Mapping[str, Any], config: Config | None,
         raise ConfigError(blame(
             sources, "resetmean",
             "time.resetmean only applies to a restart: give time.restart"))
+    # time.restart_allow_mismatch 同理
+    if merged.get("restart_allow_mismatch") and not merged.get("restart"):
+        raise ConfigError(blame(
+            sources, "restart_allow_mismatch",
+            "time.restart_allow_mismatch only applies to a restart: give time.restart"))
 
     # 网格尺寸只保留 i/j/k 入口。JSON 不提供维数（Step 3 口径），
     # 命令行与默认值必须给出正整数。

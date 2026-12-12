@@ -77,7 +77,7 @@ def build_parser(explicit_only=False):
     add("--ni", type=int, default=256, help="number of grid points in the i direction")
     add("--nj", type=int, default=64, help="number of grid points in the j direction")
     add("--nk", type=int, default=4, help="number of grid points in the k direction")
-    add("--scheme", default="UP7",
+    add("--scheme", default="WENO7",
         choices=runtime_config.SCHEMES)
     add("--flux-scale", type=float, nargs=3, default=None, metavar=("SX", "SY", "SZ"),
         help="three-axis reference scale for the epsilon scaling (one number each for i, j, k): "
@@ -113,6 +113,11 @@ def build_parser(explicit_only=False):
     add("--restart", default=None,
         help="restart from this checkpoint (the current format, or the older single-block format);"
              " when not given, start from the initial field")
+    add("--restart-allow-mismatch", dest="restart_allow_mismatch", action="store_true",
+        help="restart even when the checkpoint was written for other mesh coordinates or "
+             "connections, or for other physical properties (deliberate migration; the mismatch "
+             "is printed); structure (case, zone names, sizes, mesh format) is still checked "
+             "(JSON key time.restart_allow_mismatch, default off)")
     add("--out-dir", default="output")
     add("--rolling-plt", dest="rolling_plt", action="store_true",
         help="after every saved checkpoint also write <prefix>-field.plt (Tecplot binary, one zone "

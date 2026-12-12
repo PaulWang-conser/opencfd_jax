@@ -1,14 +1,19 @@
 """第八步 U1：检查点的新格式、块清单、读回、``_meta`` 和读检查点的脚本。
 
-锁五件事：
+锁六件事：
   1. 存盘：单块和多块都存原始变量 ρ、u、v、w、T，每块一个数组 ``b{块号}``，形状
      (5, nk, nj, ni)，只有内区，各块自己的形状。多块每个保存步一个文件；``_meta`` 多出
      粘性开关、阶数、精度、网格四项，原有的项不变。
   2. 块清单：照旁记的结构写，另加每块的尺寸；按定义直接对照，不跑求解器。
   3. 读回：新格式和这一步之前的单块检查点读出来是同一个样子；形状不对、不是检查点、
      缺 ``_meta`` 都报错。
-  4. 拼回：``assemble`` 按定义对照，三维的坐标数组也拼得回；块清单没有位置时报错。
-  5. 脚本：``outputest/snapshot_to_plt.py`` 认新旧两种格式。
+  4. 格式版本（2026-12-12 固定）：``_meta`` 记 ``format_version`` 和 ``mesh_identity``；记了
+     版本的文件按版本核（版本号、必备项、类型和取值、网格、网格身份、状态的表示与精度策略、
+     块清单的块名和尺寸、块数组的键名和 dtype），没记的旧文件照旧读；网格身份只认坐标和 1to1 连接；
+     同一份 NPZ 里重名的成员在取值以前就拒；旧式 ``cons_0..4`` 文件自己记的物性是坏值时报带路径的
+     ``CheckpointError``，缺项才用这一次的物性（sol 第 53 轮）。
+  5. 拼回：``assemble`` 按定义对照，三维的坐标数组也拼得回；块清单没有位置时报错。
+  6. 脚本：``outputest/snapshot_to_plt.py`` 认新旧两种格式。
 """
 
 import argparse
@@ -26,7 +31,7 @@ from opencfd_jax.src import config
 
 config.enable_x64()
 
-from opencfd_jax.src import cases, io, main, multiblock  # noqa: E402
+from opencfd_jax.src import cases, io, main, mesh_cgns, multiblock  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
 for path in (REPO, REPO / "experiment"):
@@ -114,11 +119,14 @@ def test_meta_lists_the_new_settings_and_keeps_the_old_ones(tmp_path):
     assert on_meta["vis_order"] == args.vis_order and on_meta["precision"] == config.precision_name()
     assert on_meta["mesh"] == {"format": "cgns", "file": str(step7.SOURCE)}
     # 原有的项不变；V1.0 计划 Step 3.5 起一块的 CGNS 运行按多块的写法存，不再记 N；
-    # Step 8 精度专项起另记精度策略和状态的表示版本（precision_plan、state_representation）
+    # Step 8 精度专项起另记精度策略和状态的表示版本（precision_plan、state_representation）；
+    # 2026-12-12 起记格式版本和网格身份（format_version、mesh_identity）
     params = step7.reference().case["params"]
-    assert set(on_meta) == {"t", "step", "dt", "case", "scheme", "gamma", "Re", "Ama",
-                            "Ref_T", "Pr", "viscous", "vis_order", "precision",
-                            "precision_plan", "state_representation", "mesh"}
+    assert set(on_meta) == {"format_version", "t", "step", "dt", "case", "scheme", "gamma", "Re",
+                            "Ama", "Ref_T", "Pr", "viscous", "vis_order", "precision",
+                            "precision_plan", "state_representation", "mesh", "mesh_identity"}
+    assert on_meta["format_version"] == io.CHECKPOINT_FORMAT_VERSION == 1
+    assert on_meta["mesh_identity"] == io.mesh_identity(mesh_cgns.read_cgns_zones(step7.SOURCE))
     assert on_meta["precision_plan"] == "fp64"
     assert on_meta["state_representation"] == {"version": 1, "state": "fp64"}
     assert on_meta["step"] == 1 and on_meta["t"] == pytest.approx(DT)
@@ -339,6 +347,392 @@ def test_load_checkpoint_rejects_extra_blocks_without_a_block_list(tmp_path):
     io.save_checkpoint(str(path), {"b0": prim, "b1": prim}, OLD_META)
     with pytest.raises(io.CheckpointError, match="b1"):
         io.load_checkpoint(str(path))
+
+
+# ---- 4. 格式版本（2026-12-12 固定） ----
+
+def _flow(shape=(5, 4, 6, 8)):
+    return np.broadcast_to(np.array([1.0, 1.0, 0.0, 0.0, 1.0])[:, None, None, None], shape)
+
+
+def _version1_meta(**changes):
+    """版本 1 单块检查点（内置网格 8×6×4）的 ``_meta``。``changes`` 改各项，给 None 就是删掉那一项。"""
+    meta = io.checkpoint_meta(
+        SimpleNamespace(case="made-up", scheme="UP7", vis_order="CD8"),
+        _params(), DT, 1, DT, viscous=False,
+        mesh={"format": "builtin", "file": "", "zone": "", "size": [8, 6, 4]}, ni=8)
+    for key, value in changes.items():
+        if value is None:
+            meta.pop(key, None)
+        else:
+            meta[key] = value
+    return meta
+
+
+def _version1(path, prim, blocks=True, **changes):
+    """一张版本 1 的单块检查点。``changes`` 改 ``_meta`` 的项，给 None 就是删掉那一项。"""
+    io.save_checkpoint(str(path), {"b0": prim}, _version1_meta(**changes),
+                       blocks={"blocks": [{"name": "b0", "size": [8, 6, 4]}]} if blocks else None)
+    return path
+
+
+def _raw_version1(path, key="b0", prim=None, meta=None, listing=None,
+                  meta_dtype=np.uint8, blocks_dtype=np.uint8):
+    """绕过写入口、按版本 1 的布局直接写一个文件：块数组的键名、``_meta`` 和 ``_blocks`` 的 dtype、
+    块清单都可以改坏（写入口不查这些）。"""
+    prim = _flow() if prim is None else prim
+    meta = _version1_meta() if meta is None else meta
+    listing = {"blocks": [{"name": "b0", "size": [8, 6, 4]}]} if listing is None else listing
+    np.savez(path, **{key: prim},
+             _meta=np.frombuffer(json.dumps(meta).encode("utf-8"), dtype=meta_dtype),
+             _blocks=np.frombuffer(json.dumps(listing).encode("utf-8"), dtype=blocks_dtype))
+    return path
+
+
+def test_a_checkpoint_write_that_fails_halfway_keeps_the_old_file(tmp_path, monkeypatch):
+    """主检查点先写同目录的临时文件、写完才替换（2026-12-12 起）：首次写到一半失败，不留正式名字的
+    文件；覆盖写到一半失败，旧文件原样留着。两种都不留临时文件。"""
+    from opencfd_jax.src.errors import RuntimeExecutionError
+
+    out = tmp_path / "out"
+    out.mkdir()
+
+    def run():
+        main.run(main.build_parser().parse_args(
+            ["--case", "sod", "--dt", "1e-4", "--end-time", "1e-4", "--kstep-save", "1",
+             "--kstep-show", "1", "--out-dir", str(out), "--ni", "16", "--nj", "8", "--nk", "4"]))
+
+    real = np.savez
+
+    def half(target, *args, **kwargs):          # 原子写是写进文件句柄的：写出 4 个字节就满
+        if not hasattr(target, "write"):
+            return real(target, *args, **kwargs)
+        target.write(b"PK\x03\x04")
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(io.np, "savez", half)
+    with pytest.raises(RuntimeExecutionError, match="No space left on device"):
+        run()
+    assert not list(out.iterdir())
+    monkeypatch.setattr(io.np, "savez", real)
+    run()
+    [first] = out.iterdir()
+    before = first.read_bytes()
+    monkeypatch.setattr(io.np, "savez", half)
+    with pytest.raises(RuntimeExecutionError, match="No space left on device"):
+        run()
+    assert [p.name for p in out.iterdir()] == [first.name]
+    assert first.read_bytes() == before
+
+
+def test_a_checkpoint_replace_that_fails_keeps_the_old_file(tmp_path, monkeypatch):
+    """替换那一步失败（os.replace 报错）：旧文件原样留着，临时文件清掉，不留正式名字的坏文件。"""
+    from opencfd_jax.src.errors import RuntimeExecutionError
+
+    out = tmp_path / "out"
+    out.mkdir()
+
+    def run():
+        main.run(main.build_parser().parse_args(
+            ["--case", "sod", "--dt", "1e-4", "--end-time", "1e-4", "--kstep-save", "1",
+             "--kstep-show", "1", "--out-dir", str(out), "--ni", "16", "--nj", "8", "--nk", "4"]))
+
+    run()
+    [first] = out.iterdir()
+    before = first.read_bytes()
+
+    def refuse(source, target):
+        raise OSError("the file is locked by another process")
+
+    monkeypatch.setattr(io.os, "replace", refuse)
+    with pytest.raises(RuntimeExecutionError, match="the file is locked"):
+        run()
+    assert [p.name for p in out.iterdir()] == [first.name]
+    assert first.read_bytes() == before
+
+
+def test_a_checkpoint_whose_temporary_file_cannot_be_created_writes_nothing(tmp_path, monkeypatch):
+    """首次创建临时文件就失败（目录只读之类）：什么都不写，报运行期错误。"""
+    from opencfd_jax.src.errors import RuntimeExecutionError
+
+    out = tmp_path / "out"
+    out.mkdir()
+
+    def refuse(*args, **kwargs):
+        raise OSError("Permission denied")
+
+    monkeypatch.setattr(io.tempfile, "mkstemp", refuse)
+    with pytest.raises(RuntimeExecutionError, match="Permission denied"):
+        main.run(main.build_parser().parse_args(
+            ["--case", "sod", "--dt", "1e-4", "--end-time", "1e-4", "--kstep-save", "1",
+             "--kstep-show", "1", "--out-dir", str(out), "--ni", "16", "--nj", "8", "--nk", "4"]))
+    assert not list(out.iterdir())
+
+
+def test_a_full_fp32_run_records_state_fp32(tmp_path):
+    """整条链 FP32 的运行（``--fp32``，策略退回 fp64）：状态的表示记 ``fp32``，不再自相矛盾地记 ``fp64``。"""
+    out = tmp_path / "out"
+    out.mkdir()
+    args = main.build_parser().parse_args(
+        ["--case", "sod", "--dt", "1e-4", "--end-time", "1e-4", "--kstep-save", "1",
+         "--kstep-show", "1", "--out-dir", str(out), "--ni", "32", "--nj", "4", "--nk", "4",
+         "--fp32"])
+    try:
+        main.run(args)
+        meta = _meta_of(out / io.checkpoint_name("sod", 1))
+    finally:
+        config.enable_x64()
+    assert meta["precision"] == "float32" and meta["precision_plan"] == "fp64"
+    assert meta["state_representation"] == {"version": 1, "state": "fp32"}
+
+
+def test_a_version_1_checkpoint_reads_back(tmp_path):
+    """基准：按版本 1 的写法存的文件读得回来。"""
+    meta, listed, fields = io.load_checkpoint(str(_version1(tmp_path / "c.npz", _flow())))
+    assert meta["format_version"] == 1 and meta["mesh_identity"] is None
+    assert listed == {"blocks": [{"name": "b0", "size": [8, 6, 4]}]} and len(fields) == 1
+
+
+@pytest.mark.parametrize("change, words", [
+    ({"format_version": 2}, "format version 2"),
+    ({"format_version": "1"}, "format version '1'"),
+    ({"step": None}, "is missing"),
+    ({"Re": "1000"}, "_meta.Re"),
+    ({"viscous": 1}, "_meta.viscous"),
+    ({"mesh_identity": 7}, "_meta.mesh_identity"),
+])
+def test_a_recorded_format_version_is_checked(tmp_path, change, words):
+    """记了格式版本的文件：版本不是这一版读的、缺必备项、类型不对，都当坏文件。"""
+    path = _version1(tmp_path / "c.npz", _flow(), **change)
+    with pytest.raises(io.CheckpointError, match=words):
+        io.load_checkpoint(str(path))
+
+
+def test_a_version_1_checkpoint_needs_a_block_list(tmp_path):
+    path = _version1(tmp_path / "c.npz", _flow(), blocks=False)
+    with pytest.raises(io.CheckpointError, match="no block list"):
+        io.load_checkpoint(str(path))
+
+
+@pytest.mark.parametrize("change, words", [
+    ({"mesh": {}}, "_meta.mesh"),
+    ({"mesh": {"format": "builtin"}}, "_meta.mesh"),
+    ({"mesh": {"format": "cgns"}}, "_meta.mesh"),
+    ({"mesh": {"format": "structured", "file": "", "zone": "", "size": [8, 6, 4]}}, "_meta.mesh"),
+    ({"dt": -1.0}, "_meta.dt"),
+    ({"dt": 0.0}, "_meta.dt"),
+    ({"Re": 0.0}, "_meta.Re"),
+    ({"Ama": -0.1}, "_meta.Ama"),
+    ({"t": float("nan")}, "_meta.t"),
+    ({"step": -1}, "_meta.step"),
+    ({"step": 1.0}, "_meta.step"),
+    ({"state_representation": {}}, "_meta.state_representation"),
+    ({"state_representation": {"version": 1, "state": "fp16"}}, "_meta.state_representation"),
+    ({"state_representation": {"version": "1", "state": "fp64"}}, "_meta.state_representation"),
+    ({"precision": "float64", "precision_plan": "fp64",
+      "state_representation": {"version": 1, "state": "fp32+comp-fp32"}}, "_meta.state_representation"),
+    ({"precision": "float64", "precision_plan": "fp64",
+      "state_representation": {"version": 1, "state": "fp32"}}, "_meta.state_representation"),
+], ids=["空网格", "内置网格缺项", "CGNS 网格缺文件", "网格格式不认识", "负步长", "零步长",
+        "零雷诺数", "负马赫数", "时间不是有限数", "负步号", "步号不是整数", "空的表示",
+        "表示名不认识", "表示版本不是整数", "补偿档配 fp64 策略", "FP32 状态配 FP64 精度"])
+def test_a_version_1_checkpoint_is_checked_item_by_item(tmp_path, change, words):
+    """版本 1 的每一项都核（2026-12-12 收紧）：网格的格式和字段、有限的正数、步号、状态的表示，
+    以及表示与精度、策略对得上。文件绕过写入口直接写，读不回来。"""
+    path = _raw_version1(tmp_path / "c.npz", meta=_version1_meta(**change))
+    with pytest.raises(io.CheckpointError, match=words):
+        io.load_checkpoint(str(path))
+
+
+@pytest.mark.parametrize("triple", [
+    {"precision": "float64", "precision_plan": "fp64",
+     "state_representation": {"version": 1, "state": "fp64"}},
+    {"precision": "float64", "precision_plan": "flux-fp32",
+     "state_representation": {"version": 1, "state": "fp64"}},
+    {"precision": "float64", "precision_plan": "state-fp32-compensated",
+     "state_representation": {"version": 1, "state": "fp32+comp-fp32"}},
+    {"precision": "float32", "precision_plan": "fp64",
+     "state_representation": {"version": 1, "state": "fp32"}},
+], ids=["fp64", "通量 FP32", "补偿档", "整条链 FP32"])
+def test_the_recorded_state_representation_may_be_any_consistent_one(tmp_path, triple):
+    """对照：表示与精度、策略对得上的四种写法都读得回来，不只当前这一次运行的那一种。"""
+    path = _raw_version1(tmp_path / "c.npz", meta=_version1_meta(**triple))
+    meta = io.load_checkpoint(str(path))[0]
+    assert meta["state_representation"] == triple["state_representation"]
+    assert (meta["precision"], meta["precision_plan"]) == (triple["precision"], triple["precision_plan"])
+
+
+@pytest.mark.parametrize("key, words", [("b00", "leading zeros"), ("b1", "without gaps"),
+                                        ("B0", "not a checkpoint")],
+                         ids=["重复的块号", "缺 b0", "大写"])
+def test_the_block_arrays_are_numbered_b0_b1(tmp_path, key, words):
+    """块数组的键名必须是 ``b0``、``b1``……：``b00`` 是重复的块号，``b1`` 缺了 ``b0``，
+    大写的 ``B0`` 根本不是块数组。"""
+    path = _raw_version1(tmp_path / "c.npz", key=key)
+    with pytest.raises(io.CheckpointError, match=words):
+        io.load_checkpoint(str(path))
+
+
+@pytest.mark.parametrize("which", ["_meta", "_blocks"])
+def test_meta_and_block_list_are_one_dimensional_uint8(tmp_path, which):
+    """``_meta`` 和 ``_blocks`` 都是一维的 uint8 数组：字节相同、dtype 不同的不算。"""
+    path = _raw_version1(tmp_path / "c.npz", **{f"{which.strip('_')}_dtype": np.int8})
+    with pytest.raises(io.CheckpointError, match="one-dimensional uint8"):
+        io.load_checkpoint(str(path))
+
+
+def test_a_two_dimensional_meta_is_refused(tmp_path):
+    path = tmp_path / "c.npz"
+    np.savez(path, b0=_flow(), _meta=_meta_bytes(_version1_meta()).reshape(-1, 1),
+             _blocks=_meta_bytes({"blocks": [{"name": "b0", "size": [8, 6, 4]}]}))
+    with pytest.raises(io.CheckpointError, match="one-dimensional uint8"):
+        io.load_checkpoint(str(path))
+
+
+@pytest.mark.parametrize("listing, words", [
+    ({"blocks": [{"size": [8, 6, 4]}]}, "without a name"),
+    ({"blocks": [{"name": "", "size": [8, 6, 4]}]}, "without a name"),
+    ({"blocks": [{"name": "b0"}]}, "three positive integers"),
+    ({"blocks": [{"name": "b0", "size": [8, 6]}]}, "three positive integers"),
+    ({"blocks": [{"name": "b0", "size": [8, 6, 0]}]}, "three positive integers"),
+    ({"blocks": [{"name": "b0", "size": [8, 6, 4.0]}]}, "three positive integers"),
+    ({"blocks": [{"name": "b0", "size": [8, 6, 4]}, {"name": "b0", "size": [8, 6, 4]}]},
+     "not unique"),
+    ({"blocks": [{"name": "b0", "size": [8, 6, 4]}], "global_vertices": [8, 6, 0]}, "global_vertices"),
+], ids=["缺块名", "块名是空的", "缺尺寸", "尺寸只有两个", "尺寸不是正数", "尺寸不是整数",
+        "块名重复", "全局顶点数不是正数"])
+def test_the_block_list_is_checked_item_by_item(tmp_path, listing, words):
+    """块清单的每一项都核（2026-12-12 收紧）：每块有非空的名字和三个正整数的尺寸，块名不重复，
+    ``global_vertices`` 是三个正整数。单块的清单缺名字时以前会跳过一部分核对。"""
+    path = _raw_version1(tmp_path / "c.npz", listing=listing)
+    with pytest.raises(io.CheckpointError, match=words):
+        io.load_checkpoint(str(path))
+
+
+def test_block_arrays_are_float32_or_float64(tmp_path):
+    """块的数组只收 float32 和 float64：别的 dtype 读回来只会算出乱七八糟的场。"""
+    path = tmp_path / "c.npz"
+    io.save_checkpoint(str(path), {"b0": _flow().astype(np.float16)}, OLD_META)
+    with pytest.raises(io.CheckpointError, match="float32 or float64"):
+        io.load_checkpoint(str(path))
+
+
+def _append_member(path, name, array):
+    """在同一份 NPZ 里再追加一个同名的成员。写入口（``np.savez``）写不出重名，只可能是文件被改过。"""
+    import io as _bytesio
+    import warnings
+    import zipfile
+    buffer = _bytesio.BytesIO()
+    np.save(buffer, array, allow_pickle=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")          # zipfile 对重名成员会告警
+        with zipfile.ZipFile(path, "a", zipfile.ZIP_STORED) as archive:
+            archive.writestr(f"{name}.npy", buffer.getvalue())
+    return path
+
+
+@pytest.mark.parametrize("reader", [io.load_checkpoint, io.load_mean, io.load_comp, io.load_df],
+                         ids=["检查点", "时间平均", "补偿项", "数字滤波"])
+def test_a_repeated_member_is_refused(tmp_path, reader):
+    """同一份 NPZ 里追加第二个 ``_meta``（两份的 ``t`` 分别是 1 和 99）：``np.load`` 取最后一份，
+    读到的值和文件名对不上（sol 第 53 轮）。各读入口在取值以前就拒。"""
+    path = _version1(tmp_path / "c.npz", _flow())
+    _append_member(path, "_meta", _meta_bytes(dict(_version1_meta(), t=99)))
+    with pytest.raises(io.CheckpointError, match=r"repeated member\(s\) \['_meta'\]"):
+        reader(str(path))
+
+
+@pytest.mark.parametrize("which", ["_meta", "_blocks"])
+def test_a_repeated_key_in_the_json_is_refused(tmp_path, which):
+    """单个 ``_meta.npy`` 里的 JSON 同时有 ``"t": 1`` 和 ``"t": 99``：``json.loads`` 取最后一个，读到的值和
+    文件名对不上（sol 第 54 轮）。固定格式的 JSON 解码拒同一对象里的重复键，``_meta`` 和 ``_blocks`` 共用。"""
+    path = tmp_path / "c.npz"
+    meta_bytes = _meta_bytes(_version1_meta())
+    listing = _meta_bytes({"blocks": [{"name": "b0", "size": [8, 6, 4]}]})
+    if which == "_meta":
+        meta_bytes = np.frombuffer(
+            ('{"t": 1, "t": 99, ' + json.dumps(_version1_meta())[1:]).encode("utf-8"), dtype=np.uint8)
+    else:
+        listing = np.frombuffer(
+            ('{"blocks": [], "blocks": []}').encode("utf-8"), dtype=np.uint8)
+    np.savez(path, b0=_flow(), _meta=meta_bytes, _blocks=listing)
+    with pytest.raises(io.CheckpointError, match="repeated key"):
+        io.load_checkpoint(str(path))
+    if which == "_meta":
+        with pytest.raises(io.CheckpointError, match="repeated key"):
+            io.load_meta(str(path))
+
+
+@pytest.mark.parametrize("changes, words", [
+    ({"gamma": 1, "Ama": 0.1}, "gamma = 1"),
+    ({"gamma": 1.0, "Ama": 0.1}, "gamma = 1.0"),
+    ({"gamma": 0.0, "Ama": 0.1}, "gamma = 0.0"),
+    ({"gamma": -1.4, "Ama": 0.1}, r"gamma = -1\.4"),
+    ({"gamma": float("nan"), "Ama": 0.1}, "gamma = nan"),
+    ({"gamma": 0.5, "Ama": 0.1}, "gamma = 0.5"),
+    ({"gamma": 1.4, "Ama": 0.0}, "Ama = 0.0"),
+    ({"gamma": 1.4, "Ama": float("inf")}, "Ama = inf"),
+    ({"gamma": 1.4, "Ama": 1e-300}, "Ama = 1e-300"),          # Ama² 下溢成 0：原来是 ZeroDivisionError
+    ({"gamma": 1.4, "Ama": 1e300}, r"Ama = 1e\+300"),         # Ama² 溢出成 inf：原来解出非有限的温度
+    ({"gamma": 1, "Ama": None}, "gamma = 1"),                 # 坏值和缺项混在一起：坏值先拒
+], ids=["gamma 是 1", "gamma 是 1.0", "gamma 是 0", "gamma 是负数", "gamma 不是有限数", "gamma 小于 1",
+        "Ama 是 0", "Ama 不是有限数", "Ama 太小", "Ama 太大", "gamma 是 1 且缺 Ama"])
+def test_a_legacy_checkpoint_with_bad_properties_is_refused(tmp_path, changes, words):
+    """旧式 ``cons_0..4`` 检查点自己记的物性是坏值：逐项核已经记着的值（``gamma`` 大于 1、``Ama`` 是有限的
+    正数、算出来的 ``Cv`` 有限且为正），报带路径的 ``CheckpointError``，不落到 ``ZeroDivisionError``，也不解出
+    非有限的温度（sol 第 53、54 轮）。坏值和缺项混在一起时坏值先拒；确实缺项才走兼容回退。"""
+    cons = np.random.default_rng(3).uniform(0.5, 1.5, (5, 4, 6, 8))
+    meta = dict(OLD_META, **{key: value for key, value in changes.items() if value is not None})
+    for key, value in changes.items():
+        if value is None:
+            meta.pop(key, None)
+    path = tmp_path / "old.npz"
+    io.save_npz(str(path), dict(zip(OLD_KEYS, cons)), meta)
+    with pytest.raises(io.CheckpointError, match=words) as caught:
+        io.load_checkpoint(str(path))
+    assert "old.npz" in str(caught.value)
+
+
+def test_a_legacy_checkpoint_with_one_valid_property_still_falls_back(tmp_path):
+    """已经记着的那一项合法、另一项缺着：按原约定退到这一次的物性（不拒）。"""
+    cons = np.random.default_rng(3).uniform(0.5, 1.5, (5, 4, 6, 8))
+    path = tmp_path / "old.npz"
+    meta = dict(OLD_META)
+    meta.pop("Ama")
+    io.save_npz(str(path), dict(zip(OLD_KEYS, cons)), meta)
+    with pytest.raises(io.LegacyDecodeError):
+        io.load_checkpoint(str(path))                       # 没给物性：还是换不成原始变量
+    fields = io.load_checkpoint(str(path), io.phys_from_meta(OLD_META))[2]
+    support.same_bits(fields[0], io.primitive_of(cons, io.phys_from_meta(OLD_META)))
+
+
+def test_a_checkpoint_without_a_format_version_is_read_with_the_legacy_rules(tmp_path):
+    """没记格式版本的旧文件照旧读：可以没有块清单，``_meta`` 不查必备项。"""
+    path = tmp_path / "old.npz"
+    io.save_checkpoint(str(path), {"b0": _flow()}, OLD_META)
+    meta, listed, fields = io.load_checkpoint(str(path))
+    assert (meta, listed) == (OLD_META, {}) and len(fields) == 1
+
+
+def test_mesh_identity_follows_coordinates_and_connections():
+    """网格身份只认坐标和 1to1 连接：同一个文件两次算的一样；坐标或连接改了就不一样；边条不算。"""
+    from dataclasses import replace
+
+    [zone] = mesh_cgns.read_cgns_zones(support.SOURCE)
+    mine = io.mesh_identity((zone,))
+    assert mine == io.mesh_identity(mesh_cgns.read_cgns_zones(support.SOURCE))
+    assert mine["zones"] == 1 and len(mine["sha256"]) == 64
+    assert io.mesh_identity((replace(zone, bcs=()),)) == mine
+    moved = dict(zone.coords)
+    moved["Axx"] = np.array(zone.coords["Axx"], copy=True)
+    moved["Axx"][0, 0, 0] += 1e-9
+    assert io.mesh_identity((replace(zone, coords=moved),))["sha256"] != mine["sha256"]
+    link = mesh_cgns.CgnsConnection("c1", zone.name, ((1, 1, 1), (1, 40, 40)),
+                                    ((1, 1, 1), (1, 40, 40)), (1, 2, 3))
+    linked = io.mesh_identity((replace(zone, connections=(link,)),))
+    assert linked["sha256"] != mine["sha256"]
+    turned = io.mesh_identity((replace(zone, connections=(replace(link, transform=(3, 2, 1)),)),))
+    assert turned["sha256"] != linked["sha256"]
 
 
 # ---- 4. 拼回 ----

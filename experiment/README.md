@@ -83,7 +83,7 @@ Gridgen 读取、case 插件化、多块串行、多块粘性、I/O、多 GPU）
 
 | 项 | 取值 | 说明 |
 |---|---|---|
-| 无粘格式 | `--scheme WENO7` | 原码 `SCHEME_INVIS=303`（7 阶 WENO-Z，LAP=4、P/M 模板 ±3）；**不用 OMP6 系列** |
+| 无粘格式 | `--scheme WENO7` | 原码 `SCHEME_INVIS=303`（7 阶 WENO-Z，LAP=4、P/M 模板 ±3）；OMP6 系列 2026-12-12 已从程序删除 |
 | 粘性格式 | `--vis-order CD8` | 对应原码 `SCHEME_VIS=CD8` |
 | 精度 | FP64（缺省） | 逐位比对的前提 |
 | 激波滤波 | 关闭 | 只冻结"格式本身"，滤波属于整步后处理，另案处理 |
@@ -141,10 +141,10 @@ python opencfd_jax\experiment\run_step0.py --list
   `STEP0.md` 里保留旧版本的 git 提交号作为对照。
 
 2026-11-17 补充检查器后，使用原基准记录的 Windows Python 和 CPU 环境重跑
-7 条 JAX 用例，80 个场全部通过零容差逐字节对照；报告保存在
-`source_record_20261117/check_report.json`。基准 NPZ 未重写。
-`source_record_20261117/` 是事后采集的当前源码、Git 差异和输入哈希；原基准生成时
-仅记录了未提交文件数量，不能据此证明当时源码与事后副本逐字相同。
+7 条 JAX 用例，80 个场全部通过零容差逐字节对照；基准 NPZ 未重写。报告和事后采集的
+源码、Git 差异、输入哈希（`source_record_20261117/`，31 个文件）2026-12-12 删了
+（git 历史里有）：原基准生成时只记录了未提交文件数量，那份记录本来就不能证明当时
+源码与事后副本逐字相同。
 
 ## 与原版 OCFD 的单步对拍（WENO7 + CD8，历史）
 
@@ -188,8 +188,8 @@ JAX 用当时的 `compare_ocfd_jax.py` 从原码 step0 出发走同一步。脚�
 
 `test_step1_mesh.py` 冻结五个内置算例的网格/步长/方向，并验收 `src/mesh_data.py`
 的六侧语义、执行来源、只读性、非法输入报错，以及"配置先改、描述后建"的入口时序。
-真网格用例直接读 `channel_case_iiA/quick` 的 in / `OCFD3d-Mesh.dat`；该文件不存在时
-该条自动 skip。
+读 `channel_case_iiA/quick` 真网格的那一条 2026-12-12 删了：那份数据 2026-12-05 已删，
+它永远跑不了（`test_step3_5_axes.py` 里读同一份数据的两条也一起删了）。
 
 ```powershell
 cd D:\Desktop\ocfd2jax\opencfd_jax
@@ -198,8 +198,7 @@ python -m pytest experiment/test_step1_mesh.py -q
 
 仓库现有的 `tests/` 已迁移为从 `opencfd_jax.src.*` 导入，不再依赖
 `opencfd_jax = opencfd_jax.src` 的旧包别名；各测试文件自身插入仓库根路径，
-可直接从仓库根目录运行。真网格用例依赖 `channel_case_iiA/quick` 的本地数据，
-换机缺文件时只跳过该条。
+可直接从仓库根目录运行。里面读 `channel_case_iiA` 的 7 条用例 2026-12-12 也删了。
 
 ## 第 2 步验收：统一边界与执行配置
 
@@ -344,10 +343,13 @@ experiment/
   step7_support.py        测试辅助：粘性通量的装配与分项
   compare_outlet_ghost.py、compare_supersonic_bl_stations.py   出口鬼层、超声速层流的对照，只读下面两个归档数据目录
   stretch_cgns_y.py       CGNS 的 y 向指数拉伸（testcgnstest_ystr.cgns 的来源）
-  cases/                  配置样例：plate_cgns_step49.json、channel_small.in、第 0 步的 4 条 JSON 在用，其余是手工运行配置
+  cases/                  配置样例：plate_cgns_step49.json、channel_small.in、第 0 步的 4 条 JSON（都在用）
   e1_outlet_ghost_20261123/、supersonic_bl_reference_20261123/   出口鬼层、超声速层流的对照数据（延期项的证据，入库）
-  step49_eps_scaled_20261122/                            第 4.9 步最终一轮的一步末态
 ```
+
+`cases/` 里另外 7 份手工运行配置（`e1_outlet_*.json`、`plate_supersonic_laminar*.json`）和
+`step49_eps_scaled_20261122/` 的 `round7_final.npz` 没有任何测试或脚本读，2026-12-12 删了
+（git 历史里有）。
 
 第 4.9 步的进度和交接记录、第 1 步前的任务书，2026-12-01 挪到了 `docs/archive/experiment/`；
 第 4.9 步没人再读的中间数据挪到了工作区的 `archive/opencfd_jax_experiment_step49_2026-12-01/`

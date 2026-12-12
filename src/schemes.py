@@ -1,6 +1,6 @@
 """对流通量分裂与界面重构格式。
 
-包含 Steger–Warming 正/负通量分裂，以及 UP7、NND2、WENO5、WENO7 和 OMP6 系列格式。各格式先把格点分裂通量重构到单元界面，再由
+包含 Steger–Warming 正/负通量分裂，以及 UP7、NND2、WENO5、WENO7 格式。各格式先把格点分裂通量重构到单元界面，再由
 ``solver.py`` 对相邻界面通量作差，形成守恒形式的无粘右端项。
 
 面通量约定：面 j 位于 cell j-1 与 cell j 之间（cell 为含鬼胞的全局索引，
@@ -98,6 +98,29 @@ def up7_rhs_along_last_axis(fp, fm, h=1.0, bound=None, band_eps=None,
     return _nonref_or_sum(Fp, Fm, h, nonref)
 
 
+def split_thermo(cons, gamma):
+    """通量分裂里从守恒量恢复速度、总能、动能和、压力和声速的那一段（:func:`steger_warming` 直接
+    用它的结果）。
+
+    返回 ``(d, u, v, w, E, vv2, p, cc)``：密度、三个速度、总能、动能和 ``u*u + v*v + w*w``、
+    压力 ``(γ−1)·d·(E − ½·vv2)``、声速。状态检查（:func:`ana.invalid_point`）也用它：检查核的就是
+    求解器实际要算的那一份，求值顺序必须一样——FP32 下归约平方和与 ``u*u + v*v + w*w`` 的舍入差
+    足以改变压力的符号（sol 第 53 轮）。全零状态（平板物理边界的鬼层）按原码的口径：除以 1，通量为零。
+    """
+    d, rhou, rhov, rhow, rhoE = cons
+    # 平板物理边界存在全零状态鬼层；原码从派生量计算，零状态的通量为零。
+    empty = (d == 0.0) & (rhou == 0.0) & (rhov == 0.0) & (rhow == 0.0) & (rhoE == 0.0)
+    safe_d = jnp.where(empty, 1.0, d)
+    u = rhou / safe_d
+    v = rhov / safe_d
+    w = rhow / safe_d
+    E = rhoE / safe_d
+    vv2 = u * u + v * v + w * w
+    p = (gamma - 1.0) * d * (E - 0.5 * vv2)
+    cc = jnp.sqrt(gamma * p / safe_d)
+    return d, u, v, w, E, vv2, p, cc
+
+
 def steger_warming(cons, gamma, epsl_sw=0.0, axis=0, metric=None):
     """Steger-Warming 通量分裂。
 
@@ -117,17 +140,7 @@ def steger_warming(cons, gamma, epsl_sw=0.0, axis=0, metric=None):
     返回 (fp, fm)，各 (5, ...)，cell 中心的分裂通量（鬼胞为任意值，
     调用方负责分裂后的鬼胞填充）。
     """
-    d, rhou, rhov, rhow, rhoE = cons
-    # 平板物理边界存在全零状态鬼层；原码从派生量计算，零状态的通量为零。
-    empty = (d == 0.0) & (rhou == 0.0) & (rhov == 0.0) & (rhow == 0.0) & (rhoE == 0.0)
-    safe_d = jnp.where(empty, 1.0, d)
-    u = rhou / safe_d
-    v = rhov / safe_d
-    w = rhow / safe_d
-    E = rhoE / safe_d
-    vv2 = u * u + v * v + w * w
-    p = (gamma - 1.0) * d * (E - 0.5 * vv2)
-    cc = jnp.sqrt(gamma * p / safe_d)
+    d, u, v, w, E, vv2, p, cc = split_thermo(cons, gamma)
 
     if metric is None:
         # 度量方向单位向量 A（直角坐标）
@@ -187,20 +200,12 @@ def steger_warming(cons, gamma, epsl_sw=0.0, axis=0, metric=None):
 
 
 # ============================ 格式族扩展（P2） ==============================
-# NND2 / WENO5 / WENO7 / OMP6，系数逐条照搬 OCFD_Schemes.cu。
+# NND2 / WENO5 / WENO7，系数逐条照搬 OCFD_Schemes.cu。
 # 统一模式：每个格式实现 face_P（沿末轴，紧凑面数组），face_M 用轴翻转复用。minmod 系列 jnp 向量化。
 
 def minmod2(x1, x2):
     """OCFD_Schemes.cu:777：0.5(sign(x1)+sign(x2))*min(|x1|,|x2|)。"""
     return 0.5 * (jnp.sign(x1) + jnp.sign(x2)) * jnp.minimum(jnp.abs(x1), jnp.abs(x2))
-
-
-def minmod4(x1, x2, x3, x4):
-    """OCFD_Schemes.cu:784：四参数同号 minmod（首因子不取绝对值）。"""
-    m = 0.5 * (jnp.sign(x1) + jnp.sign(x2))
-    m = m * jnp.abs(0.5 * (jnp.sign(x1) + jnp.sign(x3)))
-    m = m * jnp.abs(0.5 * (jnp.sign(x1) + jnp.sign(x4)))
-    return m * jnp.minimum(jnp.minimum(x1, x2), jnp.minimum(x3, x4))
 
 
 def _slice8(g, off_lo):
@@ -314,100 +319,6 @@ def _weno7_face_P(g, eps=None, stable=False):
          + (3.0 * s3 + 13.0 * s4 - 5.0 * s5 + s6) * a3)
     out = p / (12.0 * am)
     return out
-
-
-# ---- OMP6（307-309，OCFD_Schemes.cu:937-1002；P off -3..4，8 点）----
-def _omp6_face_P(g, omp6_flag, thr=None):
-    """按指定 OMP6 参数档重构正通量界面值，并在检测到外插极值时施加限制器。
-
-    thr: 极值判据阈值（通量平方单位；CGNS 口径按方向除以 s²，2026-11-23 补）。
-    """
-    s = _slice8(g, -3)
-    s0, s1, s2, s3, s4, s5, s6, s7 = s
-    if omp6_flag == 1:
-        m, n = 0.001, 0.0
-    elif omp6_flag == 2:
-        m, n = 0.0, -1.0 / 140.0
-    else:
-        m, n = 0.015, 0.0
-    mid = 0.5 * (m + n)
-    m = 0.5 * (m - n)
-    mid_nf = (60.0 * mid * s7
-              + (1.0 - 60.0 * m - 360.0 * mid) * s6
-              + (-8.0 + 360.0 * m + 900.0 * mid) * s5
-              + (37.0 - 900.0 * m - 1200.0 * mid) * s4
-              + (37.0 + 1200.0 * m + 900.0 * mid) * s3
-              + (-8.0 - 900.0 * m - 360.0 * mid) * s2
-              + (1.0 + 360.0 * m + 60.0 * mid) * s1
-              - 60.0 * m * s0) / 60.0
-    m_nnd = s3 + minmod2(s4 - s3, s3 - s2)
-    # 极值点检测：限制器仅在 mid_nf 落在 s3 与 NND 值之外时启用
-    cond = (mid_nf - s3) * (mid_nf - m_nnd) >= (1.0e-10 if thr is None else thr)
-    m_ = s2 + s4 - 2.0 * s3
-    n_ = s3 + s5 - 2.0 * s4
-    tmp_ = 4.0 * m_ - n_
-    tmp1_ = 4.0 * n_ - m_
-    tmp = 0.5 * (s3 + s4) - 0.5 * minmod4(tmp_, tmp1_, n_, m_)
-    n_2 = s1 + s3 - 2.0 * s2
-    tmp1 = s3 + 0.5 * (s3 - s2) + 4.0 * minmod4(4.0 * n_2 - m_, 4.0 * m_ - n_2, m_, n_2) / 3.0
-    lb = jnp.minimum(jnp.minimum(s3, s4), tmp)
-    na = s3 + 4.0 * (s3 - s2)
-    na = jnp.minimum(jnp.minimum(s3, na), tmp1)
-    lb = jnp.maximum(lb, na)
-    ub = jnp.maximum(jnp.maximum(s3, tmp), s4)
-    na = s3 + 4.0 * (s3 - s2)
-    na = jnp.maximum(jnp.maximum(s3, na), tmp1)
-    ub = jnp.minimum(ub, na)
-    mid_limited = mid_nf + minmod2(ub - mid_nf, lb - mid_nf)
-    return jnp.where(cond, mid_limited, mid_nf)
-
-
-def _omp6_face_M(g, omp6_flag, thr=None):
-    """OMP6 M 面重构（OCFD_Schemes.cu:1028-1093，模板 off -4..3）。
-
-    不能用翻转复用 P：minmod4 与 fmin/fmax 夹逼链对翻转不对称。
-    本函数逐行照搬原码 OMP6_kernel_M。
-    模板 cell p-3..p+4（p 为面编号，off -3..4 相对面左邻 cell p-1），
-    基点 s4 = f[cell p]（面右邻）。窗口 p=0..nx 全物理面，LAP=4 鬼胞恰好
-    覆盖（与 UP7/WENO5 的 max off=4 同界）。
-    """
-    s = _slice8(g, -3)
-    s0, s1, s2, s3, s4, s5, s6, s7 = s
-    if omp6_flag == 1:
-        m, n = 0.001, 0.0
-    elif omp6_flag == 2:
-        m, n = 0.0, -1.0 / 140.0
-    else:
-        m, n = 0.015, 0.0
-    mid = 0.5 * (m + n)
-    m = 0.5 * (m - n)
-    mid_nf = (60.0 * mid * s0
-              + (1.0 - 60.0 * m - 360.0 * mid) * s1
-              + (-8.0 + 360.0 * m + 900.0 * mid) * s2
-              + (37.0 - 900.0 * m - 1200.0 * mid) * s3
-              + (37.0 + 1200.0 * m + 900.0 * mid) * s4
-              + (-8.0 - 900.0 * m - 360.0 * mid) * s5
-              + (1.0 + 360.0 * m + 60.0 * mid) * s6
-              - 60.0 * m * s7) / 60.0
-    m_nnd = s4 + minmod2(s3 - s4, s4 - s5)
-    cond = (mid_nf - s4) * (mid_nf - m_nnd) >= (1.0e-10 if thr is None else thr)
-    m_ = s5 + s3 - 2.0 * s4
-    n_ = s4 + s2 - 2.0 * s3
-    tmp_ = 4.0 * m_ - n_
-    tmp1_ = 4.0 * n_ - m_
-    tmp = 0.5 * (s4 + s3) - 0.5 * minmod4(tmp_, tmp1_, n_, m_)
-    n_2 = s6 + s4 - 2.0 * s5
-    tmp1 = s4 + 0.5 * (s4 - s3) + 4.0 * minmod4(4.0 * n_2 - m_, 4.0 * m_ - n_2, m_, n_2) / 3.0
-    lb = jnp.minimum(jnp.minimum(s5, s3), tmp)
-    na = s4 + 4.0 * (s4 - s5)
-    na = jnp.minimum(jnp.minimum(s4, na), tmp1)
-    lb = jnp.maximum(lb, na)
-    ub = jnp.maximum(jnp.maximum(s4, tmp), s3)
-    na = s4 + 4.0 * (s4 - s5)
-    na = jnp.maximum(jnp.maximum(s4, na), tmp1)
-    ub = jnp.minimum(ub, na)
-    mid_limited = mid_nf + minmod2(ub - mid_nf, lb - mid_nf)
-    return jnp.where(cond, mid_limited, mid_nf)
 
 
 # ---- 面通量带：OCFD boundp1/boundp2 + boundm1/boundm2 ----
@@ -569,7 +480,8 @@ def make_flux_rhs(face_P, face_M, p_template, m_template, m_boundary="m"):
 
         eps/band_eps/thr: 通量单位下的主模板 epsilon、边界带 epsilon 和
         限制器阈值（已含 s² 换算）；各 face 只声明自己认识的形参
-        （WENO5/WENO7 收 eps/stable，OMP6 收 thr），不传即维持原常量。
+        （WENO5/WENO7 收 eps/stable；thr 现在没有登记的格式在用，留给自定义格式），
+        不传即维持原常量。
         stable: FP32 用（权重归一化，见 _weno7_face_P）。
         """
         face_kwargs = {} if eps is None else {"eps": eps}
@@ -602,21 +514,4 @@ SOLVE_SCHEMES = {
                           _nnd2_face_M, (-2, 2), (-2, 2)),
     "WENO5": make_flux_rhs(_weno5_face_P, _weno5_face_M, (-2, 2), (-2, 2)),
     "WENO7": make_flux_rhs(_weno7_face_P, _weno7_face_M, *_WENO7_TEMPLATES),
-    "OMP6-1": make_flux_rhs(lambda g, thr=None, **_: _omp6_face_P(g, 1, thr), lambda g, thr=None, **_: _omp6_face_M(g, 1, thr), (-3, 4), (-4, 3)),
-    "OMP6-2": make_flux_rhs(lambda g, thr=None, **_: _omp6_face_P(g, 2, thr), lambda g, thr=None, **_: _omp6_face_M(g, 2, thr), (-3, 4), (-4, 3)),
-    "OMP6-3": make_flux_rhs(lambda g, thr=None, **_: _omp6_face_P(g, 3, thr), lambda g, thr=None, **_: _omp6_face_M(g, 3, thr), (-3, 4), (-4, 3)),
 }
-
-# 原码 in 文件的 SCHEME_INVIS 名字 → 本模块的键。
-# OCFD_Schemes_Choose.cu:128-138 把 307/308/309 分别传 OMP6_FLAG 0/1/2；
-# OCFD_Schemes.cu:941-947 中 FLAG=1 → (m=0.001,n=0)、FLAG=2 → (0,n=-1/140)、
-# 其余（含 0 与 3）→ (m=0.015,n=0)。本模块的 "OMP6-k" 直接用旗标号，所以：
-#   OMP6_HR (307, FLAG 0) == "OMP6-3"（走 else 分支）
-#   OMP6_LD (308, FLAG 1) == "OMP6-1"
-#   OMP6_CD8(309, FLAG 2) == "OMP6-2"      ← 槽道算例用的就是这个
-# 寄存器同一函数对象，别名只是让 in 文件名可以直接照抄进 --scheme。
-SOLVE_SCHEMES.update({
-    "OMP6_HR": SOLVE_SCHEMES["OMP6-3"],
-    "OMP6_LD": SOLVE_SCHEMES["OMP6-1"],
-    "OMP6_CD8": SOLVE_SCHEMES["OMP6-2"],
-})

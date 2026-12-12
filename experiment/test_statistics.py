@@ -1,6 +1,6 @@
 """时间平均（V1.0 计划 Step 6）：配置组 statistics、每采一次写的 _FILEm.npz、跟着检查点走的累加状态。
 
-锁九件事：
+锁十件事：
   1. 配置：istride 和 time_mean 一起给，istride 至少是 1，time_mean 不为负；time.resetmean 只在续算时才有意义；
   2. 没配 statistics 就什么都不写，检查点和以前一样；
   3. 平均场逐位等于采过样的那几步的场的平均；每块一个数组，精度跟着算例；新数据记着样本数、首末样本的时间；
@@ -10,10 +10,16 @@
   7. time.resetmean 为 true 时从零重新平均；
   8. 没开统计时写的检查点（没有累加状态）从零开始，启动时提示一句；反过来，检查点里有累加状态而这次没配
      statistics，提示一句；
-  9. 内置算例也能平均；和留在显卡上累加，精度跟着算例（FP32 的算例直接用 float32，不转 float64）；写失败就停算。
+  9. 内置算例也能平均；和留在显卡上累加，精度跟着算例（FP32 的算例直接用 float32，不转 float64）；写失败就停算；
+  10. 续算时核对检查点里的累加状态（2026-12-12 收紧）：数组的块号规范、唯一、从 0 连续，``statistics``
+     一节的样本数是正整数、首末时间是有限数，累加和的块数、形状对得上并且全部有限；不合的报配置错误并
+     指向 ``time.resetmean``；给了 ``time.resetmean`` 或这次没配 statistics 时不拦。这一节和全套
+``_meanN`` 数组必须成对出现，累加和是 float32 或 float64，首末样本的时间落在 0 和检查点自己的时间
+之间（sol 第 53 轮）。
 """
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -294,3 +300,164 @@ def test_a_failed_write_stops_the_run(tmp_path, monkeypatch):
         main.run(_args(out, 2, **_statistics()))
     assert not list(out.glob("*_FILEm.npz")) and not list(out.glob("*.tmp"))
     assert io.load_mean(str(out / io.checkpoint_name("x2", 1)))[1]["samples"] == 1   # 这一步的累加已经进了检查点
+
+
+# ---- 续算时核对累加状态（2026-12-12 收紧）----
+
+def _checkpoint_arrays(tmp_path):
+    """跑一段正常的 x2（两块，开统计）到第 2 步，把那张检查点拆成零件交回去：(各数组, ``_meta``)。"""
+    whole = tmp_path / "whole"
+    whole.mkdir()
+    main.run(_args(whole, 2, **_statistics()))
+    with np.load(whole / io.checkpoint_name("x2", 2), allow_pickle=False) as z:
+        arrays = {key: z[key] for key in z.files}
+    meta = json.loads(arrays.pop("_meta").tobytes().decode("utf-8"))
+    return arrays, meta
+
+
+def _forged(tmp_path, arrays, meta, means=None):
+    """按给定的数组和 ``_meta`` 直接写一张检查点（绕过写入口）：``means`` 给出时用它换掉原来的
+    ``_mean*`` 数组（键名照给）。"""
+    arrays = {key: value for key, value in arrays.items() if not key.startswith("_mean")}
+    arrays.update(means or {})
+    arrays["_meta"] = np.frombuffer(json.dumps(meta).encode("utf-8"), dtype=np.uint8)
+    path = tmp_path / "forged.npz"
+    np.savez(path, **arrays)
+    return path
+
+
+@pytest.mark.parametrize("keys", [["_mean1"], ["_mean0", "_mean2"], ["_mean0", "_mean00"], ["_meanX"]],
+                         ids=["只有 _mean1", "缺 _mean1", "重复的块号", "连块号都不是"])
+def test_the_time_average_arrays_are_numbered_from_zero_without_gaps(tmp_path, keys):
+    """统计数组的块号必须规范、唯一、从 0 连续：只有 ``_mean1``、缺一块、``_mean00``、``_meanX`` 都不能
+    悄悄接到别的块上（2026-12-12）。读不了；续算报配置错误，并指向 time.resetmean。"""
+    arrays, meta = _checkpoint_arrays(tmp_path)
+    path = _forged(tmp_path, arrays, meta, {key: arrays["_mean0"] for key in keys})
+    with pytest.raises(io.CheckpointError, match="_mean0, _mean1"):
+        io.load_mean(str(path))
+    again = tmp_path / "again"
+    again.mkdir()
+    with pytest.raises(runtime_config.ConfigError, match="time.resetmean"):
+        main.run(_args(again, 4, restart=path, **_statistics()))
+    assert not (again / "x2_FILEm.npz").exists()
+
+
+@pytest.mark.parametrize("how, words", [
+    ("no-section", "missing or damaged"),
+    ("no-samples", "missing or damaged"),
+    ("zero-samples", "missing or damaged"),
+    ("float-samples", "missing or damaged"),
+    ("nan-first", "missing or damaged"),
+    ("nan-sum", "non-finite values"),
+    ("shape", "has shape"),
+    ("three-blocks", r"of 3 block\(s\)"),
+], ids=["没有 statistics 一节", "缺样本数", "样本数不是正数", "样本数不是整数", "首末时间不是有限数",
+        "累加和里有 NaN", "累加和的形状不对", "累加和的块数不对"])
+def test_a_damaged_time_average_state_is_refused(tmp_path, how, words):
+    """检查点里的累加状态坏了（``statistics`` 一节缺项或不是有限数、累加和不是有限数、形状或块数对不上）：
+    报配置错误，不悄悄接着平均；提示用 time.resetmean 重新开始。"""
+    arrays, meta = _checkpoint_arrays(tmp_path)
+    means = {"_mean0": arrays["_mean0"], "_mean1": arrays["_mean1"]}
+    if how == "no-section":
+        meta.pop("statistics")
+    elif how == "no-samples":
+        meta["statistics"] = {"first_t": DT, "last_t": 2 * DT}
+    elif how == "zero-samples":
+        meta["statistics"] = dict(meta["statistics"], samples=0)
+    elif how == "float-samples":
+        meta["statistics"] = dict(meta["statistics"], samples=2.0)
+    elif how == "nan-first":
+        meta["statistics"] = dict(meta["statistics"], first_t=float("nan"))
+    elif how == "nan-sum":
+        broken = arrays["_mean0"].copy()
+        broken[0, 0, 0, 0] = np.nan
+        means["_mean0"] = broken
+    elif how == "shape":
+        means["_mean1"] = arrays["_mean1"][:, :-1]
+    else:
+        means["_mean2"] = arrays["_mean0"]
+    path = _forged(tmp_path, arrays, meta, means)
+    again = tmp_path / "again"
+    again.mkdir()
+    with pytest.raises(runtime_config.ConfigError, match=words):
+        main.run(_args(again, 4, restart=path, **_statistics()))
+    assert not (again / "x2_FILEm.npz").exists()
+
+
+def test_a_statistics_section_without_its_arrays_is_refused(tmp_path):
+    """``_meta`` 里记着 ``statistics`` 一节、``_meanN`` 数组却不在：接着平均会把历史悄悄丢掉，
+    当坏文件拒（sol 第 53 轮）。没记这一节、也没有数组的才是"没有平均"，照常从零开始。"""
+    arrays, meta = _checkpoint_arrays(tmp_path)
+    path = _forged(tmp_path, arrays, meta, {})            # means 给空：_mean* 全删
+    again = tmp_path / "again"
+    again.mkdir()
+    with pytest.raises(runtime_config.ConfigError, match="records time averages in _meta"):
+        main.run(_args(again, 4, restart=path, **_statistics()))
+    assert not (again / "x2_FILEm.npz").exists()
+
+
+def test_a_statistics_section_that_is_explicitly_null_is_refused(tmp_path):
+    """``_meta`` 里显式写 ``"statistics": null``、``_meanN`` 数组也不在：写入口从不写 null，这是损坏记录，
+    不悄悄从零开始（sol 第 54 轮）。"""
+    arrays, meta = _checkpoint_arrays(tmp_path)
+    meta["statistics"] = None
+    path = _forged(tmp_path, arrays, meta, {})            # means 给空：_mean* 全删
+    again = tmp_path / "again"
+    again.mkdir()
+    with pytest.raises(runtime_config.ConfigError, match="records time averages in _meta"):
+        main.run(_args(again, 4, restart=path, **_statistics()))
+    assert not (again / "x2_FILEm.npz").exists()
+
+
+def test_a_time_average_that_is_not_a_real_float_is_refused(tmp_path):
+    """累加和必须是 float32 或 float64：complex128 这样的别的 dtype 读回来只会接着算出错的平均。"""
+    arrays, meta = _checkpoint_arrays(tmp_path)
+    path = _forged(tmp_path, arrays, meta,
+                   {key: arrays[key].astype(np.complex128) for key in ("_mean0", "_mean1")})
+    again = tmp_path / "again"
+    again.mkdir()
+    with pytest.raises(runtime_config.ConfigError, match="time averages cannot be read"):
+        main.run(_args(again, 4, restart=path, **_statistics()))
+    assert not (again / "x2_FILEm.npz").exists()
+
+
+@pytest.mark.parametrize("first_t, last_t", [
+    (2 * DT, -3 * DT),            # 首末倒挂
+    (-DT, DT),                    # 起点是负的
+    (DT, 2 * DT + 1e-9),          # 末样本比这张检查点还晚
+], ids=["首末倒挂", "起点是负的", "末样本晚于检查点"])
+def test_time_averages_outside_the_checkpoint_clock_are_refused(tmp_path, first_t, last_t):
+    """首末样本的时间必须落在 0 和检查点自己的时间之间：读错时钟的累加状态不能接着平均（sol 第 53 轮）。"""
+    arrays, meta = _checkpoint_arrays(tmp_path)
+    meta["statistics"] = dict(meta["statistics"], first_t=first_t, last_t=last_t)
+    path = _forged(tmp_path, arrays, meta,
+                   {"_mean0": arrays["_mean0"], "_mean1": arrays["_mean1"]})
+    again = tmp_path / "again"
+    again.mkdir()
+    with pytest.raises(runtime_config.ConfigError, match="not within 0 and the checkpoint's time"):
+        main.run(_args(again, 4, restart=path, **_statistics()))
+    assert not (again / "x2_FILEm.npz").exists()
+
+
+def test_resetmean_goes_on_with_damaged_time_averages(tmp_path):
+    """给了 time.resetmean：明确要求重新开始，旧统计再坏也不拦，从零开始平均。"""
+    arrays, meta = _checkpoint_arrays(tmp_path)
+    path = _forged(tmp_path, arrays, meta, {"_mean1": arrays["_mean0"]})
+    again = tmp_path / "again"
+    again.mkdir()
+    main.run(_args(again, 4, restart=path, resetmean=True, **_statistics()))
+    got, _, fields = _filem(again)
+    assert got["samples"] == 2 and got["first_t"] == 3 * DT and got["last_t"] == 4 * DT
+    for field, want in zip(fields, _mean_of([_checkpoint(again, step)[2] for step in (3, 4)])):
+        support.same_bits(field, want)
+
+
+def test_a_restart_without_statistics_only_notes_damaged_time_averages(tmp_path, capsys):
+    """这次没配 statistics：检查点里的累加状态再坏也只是提示不接着平均，照常续算。"""
+    arrays, meta = _checkpoint_arrays(tmp_path)
+    path = _forged(tmp_path, arrays, meta, {"_meanX": arrays["_mean0"]})
+    again = tmp_path / "again"
+    again.mkdir()
+    main.run(_args(again, 4, restart=path))
+    assert "holds time averages but statistics is not configured" in capsys.readouterr().out
+    assert not (again / "x2_FILEm.npz").exists()

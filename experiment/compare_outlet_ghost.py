@@ -259,13 +259,17 @@ if __name__ == "__main__":
 #
 # C=nonreflecting（原码 NON_REFLETION 口径；β=3 网格的出口边条 dom-5 改为
 # BCOutflowSupersonic，跑到 t=10；快照 e1_outlet_ghost_20261123/C/）。
-# 来源（Astra 第十一轮指出原归档缺此项；靠四样入库的东西确定，不给派生网格
-# 记哈希——jisen 决定）：网格由 Grid/override_cgns_bc.py 的缺省参数从
-# Grid/testcgnstest_ystr.cgns 派生
+# 来源（Astra 第十一轮指出原归档缺此项；靠源网格、派生脚本和下面抄下来的配置
+# 确定，不给派生网格记哈希——jisen 决定）：网格由 Grid/override_cgns_bc.py 的缺省
+# 参数从 Grid/testcgnstest_ystr.cgns 派生
 #   源文件 SHA-256 4b0841427dc7964d38f847a6314026f9c0f9b5ecdc03fc3fabc5746267104217
 # （派生网格不入库；其文件字节哈希不稳定，不用：HDF5 对象头里的时间字段随
-# 生成时间改变），配置 experiment/cases/e1_outlet_nonreflecting.json；按此重跑，
-# 第 1000、2000 步与归档快照逐位相同。
+# 生成时间改变）。配置原在 experiment/cases/e1_outlet_nonreflecting.json，2026-12-12
+# 删了（git 历史里有），内容：external_flow + Grid/testcgnstest_ystr_nr.cgns，
+# aoa=aoss=0、wall_temperature=1、入口 Grid/testcgnstest-inlet-const.dat，
+# Re=1000、Ama=2、ref_t=288.15、pr=0.72，WENO7 + CD8 粘性，
+# flux_scale=[1521,3861,3861]，dt=0.005、end_time=10，每 1000 步存一次。
+# 按此重跑，第 1000、2000 步与归档快照逐位相同。
 # 此前写的“x≤7.98 与 A 逐位相同”不成立（Astra 第十一轮更正）：该段 640000 个值里
 # 606627 个位型不同。逐列取比值 max|C−A|/max|A|（五个守恒量、全部 j 和 k 上取
 # 最大），该段观测最大为 6.13e-4（x=7.68），x=7.98 处为 4.72e-4，x=6.06（i=60）

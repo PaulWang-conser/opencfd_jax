@@ -126,7 +126,7 @@ def _rhs_along_axis(cons, axis, grid, gamma, epsl_sw, bcs, dxs,
                     flux_scale=1.0, nonref=(False, False)):
     """单方向无粘 RHS：分裂 → 鬼胞填充 → 面通量 → 差分 → 铺回全场。
 
-    scheme: "UP7"，或 SOLVE_SCHEMES 里登记的名字（NND2、WENO5、WENO7、OMP6-1/2/3）。
+    scheme: "UP7"，或 SOLVE_SCHEMES 里登记的名字（NND2、WENO5、WENO7）。
     bound: None 或 (lo,hi)，该方向两侧是否走原码面通量边界带（DIF_BOUND）。
     metric: None 或 (A1,A2,A3)，该方向的余子式场（随 cons 同形状）；
             给出时按原码 `Stager_Warming` 把面面积 ss=|A| 装进分裂通量。
@@ -135,9 +135,9 @@ def _rhs_along_axis(cons, axis, grid, gamma, epsl_sw, bcs, dxs,
     faces: 可选的六侧描述；给出时按面填常规鬼层，支持同轴两侧不同 kind。
     fill_state_halos: False 表示调用方已经在 prepare 中填好状态，跳过状态填充。
     flux_scale: 该方向 JAX/OCFD 分裂通量的单位比 s（见 flux_scales_for）。
-            β 是通量二次式，WENO5/WENO7 主模板、所有边界带 epsilon 和
-            OMP6 极值判据阈值都除以 s²，使权重与 OCFD 同口径（Step 4.9
-            定点复算：差 1.04 → 2.65e-13）。UP7 无 epsilon、只换算边界带。
+            β 是通量二次式，WENO5/WENO7 主模板和所有边界带 epsilon 都除以 s²，
+            使权重与 OCFD 同口径（Step 4.9 定点复算：差 1.04 → 2.65e-13）。
+            UP7 无 epsilon、只换算边界带。
     nonref: (低侧, 高侧) 是否为无反射面（原码 NON_REFLETION）。由 inviscid_rhs
             按六侧描述算好传入。
     """
@@ -176,8 +176,7 @@ def _rhs_along_axis(cons, axis, grid, gamma, epsl_sw, bcs, dxs,
         fm = fm.at[..., :LAP].set(0.0).at[..., -LAP:].set(0.0)
 
     du_vars = []
-    # epsilon 尺度换算：WENO5/WENO7 主模板与所有边界带按 s² 换算，OMP6 的
-    # 极值判据阈值是通量平方单位同样换算。FP32 额外传 stable=True：
+    # epsilon 尺度换算：WENO5/WENO7 主模板与所有边界带按 s² 换算。FP32 额外传 stable=True：
     # 权重分子分母同除 min(ε+S)^k（代数等价）——曾实测真实 plate 出口
     # 模板的未归一化权重 ~1e88 超 FP32 上限、平坦模板 ε⁶ 下溢（Astra 复审）。
     eps_kwargs = {}
@@ -188,8 +187,6 @@ def _rhs_along_axis(cons, axis, grid, gamma, epsl_sw, bcs, dxs,
             eps_kwargs["eps"] = _WENO7_EPS / s2
         elif scheme == "WENO5":
             eps_kwargs["eps"] = _WENO5_EPS / s2
-        elif scheme.startswith("OMP6"):
-            eps_kwargs["thr"] = 1.0e-10 / s2
     stable = fp.dtype == jnp.float32
     for var in range(NVARS):
         if scheme == "UP7":
