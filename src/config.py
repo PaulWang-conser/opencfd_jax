@@ -29,12 +29,16 @@ def precision_name():
 
 
 # 混合精度（V1.0 计划 Step 8 精度专项）：状态、RK 阶段组合、增量、时间和统计保持当前精度，
-# 只有通量链（分裂通量 → 界面重构 → 面差分 → 黏性通量 → 散度）降到 FP32。缺省关。
+# 只有通量链（分裂通量 → 界面重构 → 面差分 → 黏性通量 → 散度）降到 FP32。
 _FLUX_FP32 = False
 
 # 第二个候选（sol 第 39 轮顺序里的 ②「FP32 状态、补偿阶段更新」）：状态本身也存 FP32，
 # RK 阶段组合改成增量形式并带一份补偿。状态是 (q, c) 两个 FP32 数组，表示值 q + c，
-# 右端项只读 q。打开它时通量链也必须是 FP32（:func:`init.configure_runtime` 两个一起设）。缺省关。
+# 右端项只读 q。打开它时通量链也必须是 FP32（:func:`init.configure_runtime` 两个一起设）。
+#
+# 这两个开关本身在 import 时是关着的：每次运行由 :func:`init.configure_runtime` 按
+# ``numerics.precision_plan`` 设（缺省 ``runtime_config.DEFAULT_PRECISION_PLAN``，2026-12-11 起是
+# state-fp32-compensated）。直接调内核的测试和量具看到的就是这里的模块级值。
 _STATE_FP32 = False
 
 
@@ -65,20 +69,3 @@ def precision_plan():
     if _STATE_FP32:
         return "state-fp32-compensated"
     return "flux-fp32" if _FLUX_FP32 else "fp64"
-
-
-# 手写算子第一刀（V1.0 计划 Step 8）：WENO7 面重构是否走 typed XLA FFI 的手写 FP64 核
-# （src/weno7_ffi.py）。缺省关——关着的时候整条链都是 JAX，结果逐位不变。打开以后需要 GPU、
-# CuPy 和 gcc；跑不了就报错，不悄悄退回 JAX。
-_WENO7_FFI = False
-
-
-def set_weno7_ffi(flag):
-    """WENO7 面重构是否走手写 FP64 核。"""
-    global _WENO7_FFI
-    _WENO7_FFI = bool(flag)
-
-
-def weno7_ffi():
-    """当前 WENO7 面重构是否走手写核。"""
-    return _WENO7_FFI

@@ -59,27 +59,44 @@ def test_the_new_plan_is_validated(tmp_path):
         runtime_config.load_config(str(path))
 
 
-def test_the_default_plan_keeps_both_switches_off():
+def test_the_default_plan_is_this_one():
+    """缺省策略就是这一档（jisen 2026-12-11 定）：没给这个键时两个开关都开着；显式给
+    flux-fp32 / fp64 才换档。"""
     try:
-        init.configure_runtime(SimpleNamespace())            # 没给这个键：什么都不做
+        init.configure_runtime(SimpleNamespace())            # 没给这个键：走缺省策略
         assert (config.flux_fp32(), config.state_fp32(), config.precision_plan()) == (
-            False, False, "fp64")
+            True, True, PLAN)
         init.configure_runtime(SimpleNamespace(precision_plan="flux-fp32"))
         assert (config.flux_fp32(), config.state_fp32(), config.precision_plan()) == (
             True, False, "flux-fp32")
-        init.configure_runtime(SimpleNamespace(precision_plan=PLAN))
+        init.configure_runtime(SimpleNamespace(precision_plan="fp64"))
         assert (config.flux_fp32(), config.state_fp32(), config.precision_plan()) == (
-            True, True, PLAN)
+            False, False, "fp64")
     finally:
         _reset()
 
 
+def test_an_fp32_run_falls_back_to_fp64_without_a_plan():
+    """FP32 的运行（--fp32 / precision=fp32）用不了带补偿的策略：没显式给策略时退回 fp64，
+    整条链都用当前精度；显式给了才拒（见下一条）。"""
+    try:
+        init.configure_runtime(SimpleNamespace(fp32=True))
+        assert (config.flux_fp32(), config.state_fp32(), config.precision_plan()) == (
+            False, False, "fp64")
+    finally:
+        _reset()
+        config.enable_x64()
+
+
 def test_the_plan_needs_float64():
-    """增量要在 FP64 里累加：x64 关着时这个策略不成立，直接拒。"""
+    """增量要在 FP64 里累加：x64 关着时这个策略不成立，直接拒。被拒以前不改全局设置
+    （直接调 configure_runtime 的人接着用原来的精度和开关）。"""
     from opencfd_jax.src.errors import SetupError
     try:
         with pytest.raises(SetupError, match="needs float64"):
             init.configure_runtime(SimpleNamespace(precision_plan=PLAN, fp32=True))
+        assert config.precision_name() == "float64"
+        assert (config.flux_fp32(), config.state_fp32()) == (False, False)
     finally:
         _reset()
         config.enable_x64()
@@ -314,6 +331,47 @@ def test_a_restart_across_plans_says_what_changes(tmp_path, capsys):
                            restart=tmp_path / "plain" / io.checkpoint_name("sod", 2))
         printed = capsys.readouterr().out
         assert "holds no compensation term" in printed
+    finally:
+        _reset()
+
+
+def test_a_restart_from_a_checkpoint_without_a_plan_says_how_it_is_rebuilt(tmp_path, capsys):
+    """没记 precision_plan 的旧检查点（它的策略未知）：缺省按 state-fp32-compensated 重建 FP32
+    守恒状态并明说；显式 fp64 重建 FP64 状态、不提示。两边的时钟一样（都从第 2 步接着走）。"""
+    try:
+        _run_to_checkpoint(tmp_path / "run", "fp64")
+        name = io.checkpoint_name("sod", 2)
+        meta, listed, fields = io.load_checkpoint(tmp_path / "run" / name)
+        meta.pop("precision_plan")
+        meta.pop("state_representation")
+        old = tmp_path / "old"
+        old.mkdir()
+        io.save_checkpoint(old / name, {"b0": fields[0]}, meta, blocks=listed)
+
+        def restart(plan, tag):
+            (tmp_path / tag).mkdir(parents=True, exist_ok=True)
+            args = main.build_parser().parse_args(
+                ["--case", "sod", "--ni", "32", "--nj", "4", "--scheme", "WENO7", "--dt", "1.3e-3",
+                 "--end-time", "5.2e-3", "--kstep-show", "1000000", "--kstep-save", "2",
+                 "--out-dir", str(tmp_path / tag)])
+            args.precision_plan = plan
+            args.restart = str(old / name)
+            return runner.start(runner.prepare(args, runner.select_mesh(args)))
+
+        capsys.readouterr()
+        started = restart(None, "default")            # 不写这个键：走缺省策略
+        assert (started.cons["b0"].dtype, started.step) == (jnp.float32, 2)
+        printed = capsys.readouterr().out
+        assert "records no precision plan" in printed and "state-fp32-compensated" in printed
+        assert "holds no compensation term" in printed
+        for _ in runner.advance(started):
+            pass
+        assert io.load_checkpoint(str(tmp_path / "default" / io.checkpoint_name("sod", 4)))[0][
+            "state_representation"] == {"version": 1, "state": "fp32+comp-fp32"}
+
+        started = restart("fp64", "fp64")
+        assert (started.cons["b0"].dtype, started.step) == (jnp.float64, 2)
+        assert "records no precision plan" not in capsys.readouterr().out
     finally:
         _reset()
 

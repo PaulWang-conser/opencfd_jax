@@ -75,10 +75,15 @@ def build_special_boundary(case):
 
 
 def _builtin(case, out, *extra):
-    """内置网格的小算例（16×8×4）的参数；终止时间、输出间隔由 extra 给。"""
-    return main.build_parser().parse_args(
+    """内置网格的小算例（16×8×4）的参数；终止时间、输出间隔由 extra 给。
+
+    精度策略显式钉 ``fp64``：这些用例和 ``support.formal_step`` / ``formal_trace``（直接调内核的
+    FP64 整步）比。"""
+    args = main.build_parser().parse_args(
         ["--case", case, "--dt", "1e-4", "--ni", "16", "--nj", "8", "--nk", "4",
          "--kstep-show", "1", "--kstep-save", "1", "--out-dir", str(out), *extra])
+    args.precision_plan = "fp64"
+    return args
 
 
 def _restarting(args, **changes):

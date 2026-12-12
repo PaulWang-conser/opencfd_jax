@@ -99,8 +99,9 @@ def test_zero_stress_inlet_stays_uniform(tmp_path):
     t_zero = tmp_path / "t-zero"
     t_zero.mkdir()
     target = _target(t_zero, stress=0.0)
-    main.run(_solver_args(out_p, 20))
-    main.run(_solver_args(out_d, 20, **_digital(target)))
+    fp64 = {"numerics": {"precision_plan": "fp64"}}     # 两模式比到 1e-10（FP64 的舍入量级）
+    main.run(_solver_args(out_p, 20, **fp64))
+    main.run(_solver_args(out_d, 20, **_digital(target), **fp64))
     f_prof = np.asarray(io.load_checkpoint(str(_checkpoint(out_p, Path(SOURCE).stem, 20)))[2][0])
     f_dig = np.asarray(io.load_checkpoint(str(_checkpoint(out_d, Path(SOURCE).stem, 20)))[2][0])
     # 逐行量（每个 j：分量、k、i 上的最大差）：j=0 是 1.8e-3（壁面点由 j=1..2 外推，两模式的

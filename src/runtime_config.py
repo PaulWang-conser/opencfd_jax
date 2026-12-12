@@ -23,11 +23,14 @@ from typing import Any, Mapping
 SCHEMES = ("UP7", "NND2", "WENO5", "WENO7",
            "OMP6-1", "OMP6-2", "OMP6-3", "OMP6_HR", "OMP6_LD", "OMP6_CD8")
 VIS_ORDERS = ("CD6", "CD8")
-# 混合精度方案（V1.0 计划 Step 8 精度专项）：fp64 = 通量链也用当前精度（缺省）；
+# 混合精度方案（V1.0 计划 Step 8 精度专项）：fp64 = 通量链也用当前精度；
 # flux-fp32 = 状态、RK 阶段组合、增量、时间和统计保持当前精度，只有通量链降到 FP32；
 # state-fp32-compensated = 通量链 FP32，状态也存 FP32（另带一份 FP32 补偿项），
 # RK 阶段组合改成增量形式、增量在 FP64 里累加后存回 FP32（sol 第 39 轮顺序的 ②）。
+# 缺省是 state-fp32-compensated（jisen 2026-12-11 定）；FP32 的运行（--fp32 / precision=fp32）
+# 没显式给策略时退回 fp64，见 init.configure_runtime。
 PRECISION_PLANS = ("fp64", "flux-fp32", "state-fp32-compensated")
+DEFAULT_PRECISION_PLAN = "state-fp32-compensated"
 # 出口状态鬼层：keep=保持原值（原码口径，缺省）；copy=零梯度延拓
 OUTLET_GHOSTS = ("keep", "copy")
 from .cases import CGNS_CASES, PUBLIC_CASE_NAMES
@@ -70,7 +73,8 @@ _SCHEMA = {
         "vis_order": ("str", "vis_order"),
         "viscous": ("bool", "viscous"),
         "flux_scale": ("triple", "flux_scale"),
-        # 混合精度（V1.0 计划 Step 8 精度专项）：缺省 fp64；flux-fp32 只把通量链降到 FP32
+        # 混合精度（V1.0 计划 Step 8 精度专项）：缺省 DEFAULT_PRECISION_PLAN；flux-fp32 只把通量链
+        # 降到 FP32
         "precision_plan": ("str", "precision_plan"),
         # 持久化编译缓存（V1.0 计划 Step 8 二阶段 D）：开了以后同一台机器、同一套配置第二次
         # 起省掉编译；地址缺省是 <output.dir>/jax-cache

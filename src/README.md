@@ -175,7 +175,7 @@ JSON 分十组，另有顶层的两个单值字段：
 | `mesh` | `format`（`builtin`/`cgns`）、`file` |
 | `boundary` | `aoa`、`aoss`（自由来流的攻角、侧滑角，单位是度，缺省 0）；`wall_temperature`（壁面的无量纲温度，`external_flow` 必须给）；`inflow_profile`（入口剖面文件，网格有 `BCInflow` 面时必须给，见 1.3）；`inflow`（入口的模式：`profile` 是定常剖面，缺省；`digital_filter` 是数字滤波的湍流入口，见 1.3）；`outlet_ghost`（出口状态鬼层，`keep` 是缺省，`copy` 是零梯度）；`farfield_band`（远场侧是否开单侧差分带，布尔，缺省 `false`，只有 CGNS 网格能给，见 7.1.1）。这几项只有 JSON 能给，命令行没有对应的选项（入口剖面另可以用 `--inflow-profile`） |
 | `physics` | `Re`、`Ama`、`ref_t`、`pr`、`tw`（内置网格的 plate 用的壁温，缺省与来流同温） |
-| `numerics` | `scheme`、`vis_order`、`viscous`、`flux_scale`（CGNS 网格的三轴参考尺度，每张都要给，见 1.4）；`precision_plan`（混合精度策略，缺省 `fp64`，见下）；`compile_cache`（持久化编译缓存，缺省 `false`）、`compile_cache_dir`（缓存目录，缺省 `<output.dir>/jax-cache`，见 1.6） |
+| `numerics` | `scheme`、`vis_order`、`viscous`、`flux_scale`（CGNS 网格的三轴参考尺度，每张都要给，见 1.4）；`precision_plan`（混合精度策略，缺省 `state-fp32-compensated`，见下）；`compile_cache`（持久化编译缓存，缺省 `false`）、`compile_cache_dir`（缓存目录，缺省 `<output.dir>/jax-cache`，见 1.6） |
 | `time` | `dt`（必填）、`end_time`、`restart`、`resetmean` |
 | `output` | `dir`、`kstep_show`、`kstep_save`、`rolling_plt` |
 | `collection` | `N_coll`、`time_coll`、`stridecoll`、`slices` |
@@ -185,19 +185,21 @@ JSON 分十组，另有顶层的两个单值字段：
 顶层的两个单值字段是 `precision`（`fp64` 或 `fp32`）和 `specificboundary`
 （`src/special_boundaries/` 下的脚本名，与 plate、channel 互斥；单块和多块都能配）。
 
-**混合精度**（`numerics.precision_plan`，V1.0 计划 Step 8 精度专项）：
+**混合精度**（`numerics.precision_plan`，V1.0 计划 Step 8 精度专项）。启动信息里有一行
+`precision-plan=<策略名>`：
 
-- `fp64`（缺省）：整条链都用当前精度。
-- `flux-fp32`：状态、RK 阶段组合、增量、时间和统计保持 FP64，只有通量链（分裂通量 → 界面重构 →
-  面差分 → 黏性通量 → 散度）降到 FP32，右端项 `du` 明确舍到 FP32。
-- `state-fp32-compensated`：通量链 FP32，状态本身也存 FP32，另带一份 FP32 的补偿项（表示值 =
-  状态 + 补偿项）。RK3 三个阶段改写成增量形式（`q1 = q + dt·du1`、`q2 = q + ¼·dt·(du1 + du2)`、
-  `q3 = q + dt·((du1 + du2)/6 + (2/3)·du3)`），增量在 FP64 里累加后一次舍入回 FP32：常状态
-  （右端项恒为 0）逐位保持，小于半个 ulp 的增量跨步攒在补偿项里、不被吞掉。右端项只读 FP32 的
-  状态。压力、温度、内能恢复、统计累加、度量和几何留 FP64。检查点多写每块一个补偿数组
-  `_comp{块号}`（内区），`_meta` 里记 `precision_plan` 和 `state_representation`（版本 1）；续算按
-  记下来的表示恢复，策略和检查点不一致时提示，不静默改精度。这个策略要求 x64 开着，不能和
-  `precision: fp32` 一起用（增量要在 FP64 里累加）。
+- `state-fp32-compensated`（缺省，jisen 2026-12-11 定）：通量链 FP32，状态本身也存 FP32，另带一份
+  FP32 的补偿项（表示值 = 状态 + 补偿项）。RK3 三个阶段改写成增量形式（`q1 = q + dt·du1`、
+  `q2 = q + ¼·dt·(du1 + du2)`、`q3 = q + dt·((du1 + du2)/6 + (2/3)·du3)`），增量在 FP64 里累加后
+  一次舍入回 FP32：常状态（右端项恒为 0）逐位保持，小于半个 ulp 的增量跨步攒在补偿项里、不被吞掉。
+  右端项只读 FP32 的状态。压力、温度、内能恢复、统计累加、度量和几何留 FP64。检查点多写每块一个
+  补偿数组 `_comp{块号}`（内区），`_meta` 里记 `precision_plan` 和 `state_representation`（版本 1）；
+  续算按记下来的表示恢复，策略和检查点不一致时提示，不静默改精度。这个策略要求 x64 开着，不能和
+  `precision: fp32` 一起用（增量要在 FP64 里累加）；FP32 的运行（`--fp32` 或 `precision: fp32`）没显式
+  给策略时退回 `fp64`，整条链都用当前精度。
+- `fp64`：整条链都用当前精度（x64 开着时就是完整的 FP64）。
+- `flux-fp32`：状态、RK 阶段组合、增量、时间和统计保持当前精度（x64 开着时是 FP64），只有通量链
+  （分裂通量 → 界面重构 → 面差分 → 黏性通量 → 散度）降到 FP32，右端项 `du` 明确舍到 FP32。
 - 续算的表示策略（三个计划通用）：检查点存内区原始量。`fp64` 和 `flux-fp32` 的状态是 FP64，原始量
   往返不逐位可逆（实测内能相对差约 1.8e-16、温度约 2.4e-16），所以续算的起点和连续跑不逐位相同；
   `state-fp32-compensated` 在已验的同策略续算用例里（M10 中途续算、单块 Sod 续算），状态和补偿项与
@@ -207,6 +209,15 @@ JSON 分十组，另有顶层的两个单值字段：
   `_comp1`…… 连续无缺号（`_comp00` 这种写法算重复的块号），每个数组是 FP32 且全部有限；不合
   这些的报 `cannot restart from the checkpoint`，不把别的块号的数组静默配给这一块。这几条只在
   这次运行要用补偿项时查；不用它的计划续算时只提示丢掉，不因为补偿项不合格而拒绝启动。
+- 旧检查点（没记 `precision_plan` 的）按这次的策略续算：缺省是混合精度，状态读回来落成 FP32、
+  补偿项从零起，和原来一路 FP64 接着算的结果不再相同；启动会提示检查点没记策略（它的策略未知）、
+  这一次按 `state-fp32-compensated` 重建 FP32 守恒状态，缺补偿项另有一句 `holds no compensation term`。
+  要接着按 FP64 算就在 `input.json` 里写 `"precision_plan": "fp64"`（x64 开着）。
+
+**两层精度别混。** x64（JAX 的 float64）是第一层：`--fp64` / `--fp32` 或顶层的 `precision` 管它，缺省开着。
+策略（`numerics.precision_plan`）是第二层，缺省是 `state-fp32-compensated`。所以光给 `--fp64` 只管了第一层，
+整条链还是缺省的混合精度；**完整的 FP64 要 x64 开着并且在 `numerics` 里写 `"precision_plan": "fp64"`**。
+`--fp32`（或 `precision: fp32`）没显式给策略时退回 `fp64`，整条链都是 FP32。
 
 优先级：程序默认值 → JSON → 显式命令行。显式与否由“参数是否出现在命令行”判断，
 不靠与默认值比较。需要显式关闭 JSON 里的布尔项时用 `--no-viscous`。
@@ -870,13 +881,13 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 | -- | --------------- | ---------------------------------- | ----------------------------------------------- |
 | 1  | 读取命令行，核对输入文件，建输出目录 | `main.py::main`、`runtime_config.py` | 配置错误、初始化错误各只往 stderr 写一行，退出码 2 |
 | 2  | 判断走内置网格还是 CGNS 网格 | `runner.py::select_mesh`（`multiblock.py::enter`） | 内置网格往下走 `init.prepare`；CGNS 网格（一个 zone 或多个）：先挑 zone（`--cgns-zone`），做放行校验（读坐标以前），再读入 zone 的坐标和边条，然后做拓扑校验 |
-| 3  | 建算例            | `runner.py::prepare` → `init.py::prepare`、`cases.py::build_case` | 先设精度（默认 JAX x64，`--fp32` 时关闭；在建任何数组以前），再创建内置网格的 `Grid`、`PhysParams`、初始守恒量、边界类型、求解方向、步长和源项；旧 `.in`/场/OCFD 网格入口已删除。CGNS 网格不在这里建，只带着入口里校验过的拓扑，只有一块时给库的 `case.info` 从拓扑造 |
-| 4  | 装配求解函数，打印启动信息  | `runner.py::start`。内置网格：`runner.py::single_kernels` → `multiblock.py::build_single`、`compile_blocks`；CGNS 网格：先设精度，`multiblock.py::build_blocks`、挂回调、`compile_blocks` | 都装成块集，用同一套 jit 函数：物理准备、无粘、粘性的两段、源项。只有一块的块集（内置网格，或只有一个 zone 的 CGNS 文件）整步编成一个 jit；多块逐块逐段。启动信息一项或一组一行，第一行是计算设备的型号 |
+| 3  | 建算例            | `runner.py::prepare` → `init.py::prepare`、`cases.py::build_case` | 先设精度（默认 JAX x64，`--fp32` 时关闭；在建任何数组以前）和精度策略（`numerics.precision_plan`，缺省 `state-fp32-compensated`；FP32 的运行没给策略时退回 `fp64`），再创建内置网格的 `Grid`、`PhysParams`、初始守恒量、边界类型、求解方向、步长和源项；旧 `.in`/场/OCFD 网格入口已删除。CGNS 网格不在这里建，只带着入口里校验过的拓扑，只有一块时给库的 `case.info` 从拓扑造 |
+| 4  | 装配求解函数，打印启动信息  | `runner.py::start`。内置网格：`runner.py::single_kernels` → `multiblock.py::build_single`、`compile_blocks`；CGNS 网格：先设精度，`multiblock.py::build_blocks`、挂回调、`compile_blocks` | 都装成块集，用同一套 jit 函数：物理准备、无粘、粘性的两段、源项。只有一块的块集（内置网格，或只有一个 zone 的 CGNS 文件）整步编成一个 jit；多块逐块逐段。启动信息一项或一组一行，第一行是计算设备的型号，其中一行是精度策略 `precision-plan=` |
 | 5  | 续算、报告 CFL、预热   | `runner.py::start`、`io.py::restore_run` | 给了 `--restart` 就读检查点、核对网格，把各块的内区换成检查点的场；CFL 按起点算，只报告，不改步长；预热是从实际起点空走一整步，结果丢掉，编译都在这一步完成，这一步花的时间打成 `compile-time=` |
 | 6  | 确定时间步长          | `advance.py::run`                    | 只接受显式固定 `dt`；不再有 CFL 自适应或 `compute_dt` |
 | 7  | 执行一个 SSP-RK3 整步 | `multiblock.py::solve_step`（单块经 `runner.py::single_stepper` 整个编成一个 jit）       | 三个阶段各做准备、算右端项、组合状态；整步末尾再做一次准备，交给下一步 |
 | 8  | 打印诊断            | `ana.py::diagnostic_line`          | 输出时间、步数、单步时间 `istep_time`（两条显示行之间平均每步的时间，毫秒，存盘的步算在里面）、内区平均 `rho*E` 和全场 NaN 标志。单块每个显示步一行；多块每块一行，同一步各块共用一个单步时间 |
-| 9  | 保存结果            | `io.py::save_checkpoint`          | 每块一个数组的原始变量 ρ、u、v、w、T（只有内区）加 `_meta`（时间、步号、步长、算例、格式、物性、粘性开关、阶数、精度、网格）和块清单 `_blocks` 写入 NPZ |
+| 9  | 保存结果            | `io.py::save_checkpoint`          | 每块一个数组的原始变量 ρ、u、v、w、T（只有内区）加 `_meta`（时间、步号、步长、算例、格式、物性、粘性开关、阶数、精度、精度策略、状态的表示、网格）和块清单 `_blocks` 写入 NPZ；`state-fp32-compensated` 另写每块一个补偿数组 `_comp{块号}` |
 | 10 | 重复推进            | `advance.py::run`                     | 回到第 6 步，直到达到终止时间                                      |
 
 报错分三种。
@@ -1016,27 +1027,6 @@ du = -(F_right - F_left) / h
 ```
 
 曲线网格还会按照 `mesh.py` 提供的 `Ajac` 做相应缩放。
-
-### 5.2.1 WENO7 面重构的手写核（typed XLA FFI）
-
-`config.set_weno7_ffi(True)` 打开以后，WENO7 的面重构换成 `src/weno7_ffi.py` 里的手写 FP64 核：
-一个核同时算正、负两组面通量（两组的模板是同一段数据的正序和逆序，8 个值共用），每个线程算
-4 个相邻面，允许 FMA 收缩。分裂、边界带、非反射、差分和黏性链照旧走 JAX。开关是 trace 时读的，
-同一份 jit 闭包不会跑到一半换核。
-
-- 只在 FP64 档生效；`flux-fp32`、`state-fp32-compensated` 两个混合精度档仍走 JAX。
-- 要 GPU、CuPy（用 NVRTC 编核）和 gcc（编 `src/weno7_ffi_handler.c`）。cubin 和 `.so` 缓存在
-  `~/.cache/opencfd_jax/weno7-ffi`，`OPENCFD_JAX_FFI_CACHE` 可改；缓存键算的是核源码、NVRTC 版本、
-  头文件内容和 jaxlib 版本，升级以后不会复用旧构建。缺一样就报错，不悄悄退回 JAX。
-- 开关进编译缓存（`multiblock.compile_blocks`）：同一套块改了开关会重新编一批求解函数，
-  不会接着跑旧路径。
-- 入参在两层都查：`faces()` 拒绝非 float64、两个输入形状不一致、空数组、非法 `eps`；
-  handler 在 launch 以前再核对两入两出的 dtype 和形状（秩、前导维、末轴）、属性是不是标量、`eps` 有限为正、
-  索引范围。
-- 只支持单 CUDA context：核在第一次用到时载入到当时的那个 context，换了 context 就报错（多卡那一刀再管）；
-  cubin 按当前设备架构编，执行设备要和它一致。
-- 结果和 JAX 的差在 1e-15 量级（面通量对 JAX）；整步长期偏差按实测记，见计划文档。
-- 关着（缺省）的时候整条链都是 JAX，逐位不变。
 
 ### 5.3 物理边界附近的处理
 
@@ -1460,7 +1450,7 @@ python -m opencfd_jax.src.main --case plate `
 | `infile.py`        | 原码 in 文件键值解析（内部库；无正式入口）              |
 | `ana.py`           | 平均总能量、NaN 检查和诊断行                  |
 | `io.py`            | NPZ 检查点读写、续算的起点（`restore_run`：读检查点、核对网格、换内区）、原始量与守恒量的换算、检查点里的时间平均状态（`load_mean`、`has_mean`） |
-| `tecplot.py`       | Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 `outputest/snapshot_to_plt.py` 共用的编码器；字符串按 UTF-8 的字节逐个写成 INT32（Tecplot 读字符串时每个 INT32 就是一个字节，按码点写的话低字节为 0 的字符会把字符串提前截断、头段错位） |
+| `tecplot.py`       | Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 `outputest/snapshot_to_plt.py` 共用的编码器；字符串按 UTF-8 的字节逐个写成 INT32（Tecplot 读字符串时每个 INT32 就是一个字节，按码点写的话低字节为 0 的字符会把字符串提前截断、头段错位）；中文的标题、zone 名和辅助数据已在 Tecplot 2025 里验过能打开（2026-12-11） |
 | `slices.py`        | 切片保存：读 `collection` 的取片计划、块号和区间对着块核、每片写一个 npz |
 | `statistics.py`    | 时间平均：采样计划、各块的累加器、`_FILEm.npz`、检查点里的累加状态 |
 | `digitalfilter.py` | 数字滤波湍流入口的生成器：读目标文件、卷积核、Cholesky 矩阵、推进一次、检查点里的入口状态 |

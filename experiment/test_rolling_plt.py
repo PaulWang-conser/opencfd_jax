@@ -41,12 +41,17 @@ DT = 1e-4
 pytestmark = pytest.mark.skipif(not support.SOURCE.exists(), reason="source mesh missing")
 
 
+def _default_args(preset, **changes):
+    """滚动输出是行为测试，不靠 FP64 阈值：走缺省精度策略（step6_support 给的是显式 fp64）。"""
+    return support.on_default_plan(support.run_args(preset, **changes))
+
+
 def _run(tmp_path, steps, **changes):
     """x2 走 ``steps`` 步，每步存盘；``changes`` 加在参数上。返回 (输出目录, 参数)。"""
     out = tmp_path / f"out{steps}"
     out.mkdir()
-    args = support.run_args("x2", out_dir=str(out), end_time=steps * DT, kstep_save=1, kstep_show=1,
-                            **changes)
+    args = _default_args("x2", out_dir=str(out), end_time=steps * DT, kstep_save=1, kstep_show=1,
+                         **changes)
     main.run(args)
     return out, args
 
@@ -89,7 +94,7 @@ def test_each_save_replaces_one_file_with_one_zone_per_block(tmp_path):
 
 
 def test_a_single_zone_mesh_writes_one_zone(tmp_path):
-    base = vars(support.external_flow_args(support.SOURCE))
+    base = vars(support.on_default_plan(support.external_flow_args(support.SOURCE)))
     out = tmp_path / "out"
     out.mkdir()
     args = argparse.Namespace(**{**base, "out_dir": str(out), "end_time": DT,
@@ -106,8 +111,8 @@ def test_a_failed_write_stops_the_run_and_keeps_the_old_file(tmp_path, monkeypat
     out.mkdir()
     old = out / "x2-field.plt"
     old.write_bytes(b"the previous picture")
-    args = support.run_args("x2", out_dir=str(out), end_time=2 * DT, kstep_save=1, kstep_show=1,
-                            rolling_plt=True)
+    args = _default_args("x2", out_dir=str(out), end_time=2 * DT, kstep_save=1, kstep_show=1,
+                         rolling_plt=True)
 
     def full(*_, **__):
         raise OSError("No space left on device")
@@ -126,8 +131,8 @@ def test_a_cleanup_failure_does_not_hide_the_original_cause(tmp_path, monkeypatc
     写在同一行里（sol 第 19 轮）。"""
     out = tmp_path / "out"
     out.mkdir()
-    args = support.run_args("x2", out_dir=str(out), end_time=DT, kstep_save=1, kstep_show=1,
-                            rolling_plt=True)
+    args = _default_args("x2", out_dir=str(out), end_time=DT, kstep_save=1, kstep_show=1,
+                         rolling_plt=True)
 
     def replace(*_, **__):
         raise OSError("No space left on device")

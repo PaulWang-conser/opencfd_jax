@@ -275,7 +275,9 @@ def test_closed_by_default_is_bit_identical(tmp_path):
                               ("zero", _digital(_target(tmp_path), initial=0))):
             out = tmp_path / f"out-{name}"
             out.mkdir()
-            started = runner.start(_prepare(_args(out, 3, **changes)))
+            # 和存下的 FP64 样本逐位比：显式钉 fp64（缺省策略下状态是 FP32，样本是 FP64 的）
+            started = runner.start(_prepare(_args(
+                out, 3, **changes, numerics={"precision_plan": "fp64"})))
             [blk] = started.blocks
             field = np.asarray(started.cons[blk.name])   # 推进会把缓冲捐掉，先拷回主机
             for _ in advance.run(started):

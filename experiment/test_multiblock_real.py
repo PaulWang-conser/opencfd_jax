@@ -59,12 +59,15 @@ RUN_NAMES = ["无粘", "粘性 CD8", "粘性 CD6"]
 
 
 def _args(tmp_path, mesh, name, **changes):
-    """external_flow 的一份配置解析成的参数：粘性关、走一步、每步存盘。``changes`` 按点路径改。"""
+    """external_flow 的一份配置解析成的参数：粘性关、走一步、每步存盘。``changes`` 按点路径改。
+
+    精度策略显式钉 ``fp64``：多块和等价整块按 ``support.compare`` 的 FP64 阈值（1e-11 / 1e-13）比。"""
     cfg = {"case": {"name": "external_flow"},
            "mesh": {"format": "cgns", "file": str(mesh)},
            "boundary": {"aoa": 0.0, "aoss": 0.0, "wall_temperature": 1.0},
            "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
            "numerics": {"scheme": "WENO7", "viscous": False, "vis_order": "CD8",
+                        "precision_plan": "fp64",
                         "flux_scale": list(SCALE)},        # Step 3.5 起单 zone 也要给；多块的是同一组数
            "time": {"dt": DT, "end_time": DT},
            "output": {"dir": str(tmp_path / name), "kstep_show": 1, "kstep_save": 1}}
@@ -237,8 +240,12 @@ def _wall_jet(v_jet, i_jet, by_position=True):
 
 
 def _library(mesh, out, restart, viscous, order, scale=None):
-    """库的算例，配置写成字典：从第 0 步的检查点起走 ``STEPS`` 步。参考尺度整块和多块都要给。"""
-    numerics = {"scheme": "WENO7", "viscous": viscous, "vis_order": order}
+    """库的算例，配置写成字典：从第 0 步的检查点起走 ``STEPS`` 步。参考尺度整块和多块都要给。
+
+    精度策略显式钉 ``fp64``：整块和五块按 ``support.compare`` 的 FP64 阈值比，边界函数写进去的值
+    也比到 1e-12。"""
+    numerics = {"scheme": "WENO7", "viscous": viscous, "vis_order": order,
+                "precision_plan": "fp64"}
     return oj.load({
         "case": {"name": "external_flow"},
         "mesh": {"format": "cgns", "file": str(mesh)},

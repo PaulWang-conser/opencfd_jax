@@ -81,6 +81,7 @@ def test_registry_drives_both_entries(tmp_path, monkeypatch, capsys):
     args = main_mod.build_parser().parse_args(
         ["--case", "minimal", "--dt", "1e-4", "--end-time", "1e-4"])
     resolved = runtime_config.resolve_args({}, None, args)
+    resolved.precision_plan = "fp64"       # 整步按两实参的写法调：显式钉 fp64，不随缺省策略变
     state = init.prepare(resolved)
     q1 = runner.single_stepper(state)(jnp.array(state.cons0), 1e-4)
     assert q1.shape == state.case.grid.shape

@@ -220,9 +220,8 @@ def start(case: Case, *, boundary=None, source=None) -> StartedRun:
         started = _start_single(args, _single_state(case, boundary, source))
     else:
         started = _start_multi(args, case.setup, boundary, source)
-    if config.precision_plan() != "fp64":
-        # 混合精度：启动信息里多一行策略名（缺省 fp64 不打，不动现有各行的位置）
-        print(f"precision-plan={config.precision_plan()}")
+    # 精度策略：缺省也是混合精度（jisen 2026-12-11 定），所以每次都打这一行
+    print(f"precision-plan={config.precision_plan()}")
     plan = slices.plan_for(args)          # 配了 collection 才有；块号和区间对着这一次的块核
     if plan is not None:
         slices.check(plan, started.blocks, getattr(args, "config_sources", None))

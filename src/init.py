@@ -116,13 +116,25 @@ def configure_runtime(args) -> None:
     """在创建任何 JAX 数组之前设置精度和编译缓存——两件事都必须在建数组以前定下来。
 
     混合精度（``numerics.precision_plan``）也在这里定：通量链是否降到 FP32、状态是否也存 FP32。
+    没给这个键时用缺省策略（``runtime_config.DEFAULT_PRECISION_PLAN``，jisen 2026-12-11 定）。
+    FP32 的运行（``--fp32`` / ``precision: fp32``）用不了带补偿的那个策略（增量要在 FP64 里累加），
+    没显式给策略时退回 ``fp64``，整条链都用当前精度。
     """
+    from . import runtime_config
+    plan = getattr(args, "precision_plan", None)
+    if plan is None:
+        plan = "fp64" if getattr(args, "fp32", False) else runtime_config.DEFAULT_PRECISION_PLAN
+    if plan == "state-fp32-compensated" and getattr(args, "fp32", False):
+        # 增量要在 FP64 里累加；x64 关着时 jnp.float64 就是 float32，补偿不起作用。先查再改全局
+        # 开关：直接调 configure_runtime 的人（测试、量具）被拒以后还是原来的设置。
+        raise SetupError("numerics.precision_plan=\"state-fp32-compensated\" needs float64 enabled: "
+                         "the stage increments are accumulated in FP64 (do not combine it with "
+                         "--fp32 / precision=float32)")
     configure_precision(args)
-    plan = getattr(args, "precision_plan", "fp64")
     config.set_flux_fp32(plan in ("flux-fp32", "state-fp32-compensated"))
     config.set_state_fp32(plan == "state-fp32-compensated")
     if config.state_fp32() and not jax.config.jax_enable_x64:
-        # 增量要在 FP64 里累加；x64 关着时 jnp.float64 就是 float32，补偿不起作用
+        # 兜底：调用者绕过 configure_precision 把 x64 关了（比如直接改 jax.config）
         raise SetupError("numerics.precision_plan=\"state-fp32-compensated\" needs float64 enabled: "
                          "the stage increments are accumulated in FP64 (do not combine it with "
                          "--fp32 / precision=float32)")

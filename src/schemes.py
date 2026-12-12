@@ -555,21 +555,6 @@ def _face_M_from_P(face_P_fn):
 _WENO7_TEMPLATES = ((-3, 3), (-3, 3), "m")
 
 
-def weno7_rhs_from_faces(Fp, Fm, fp, fm, h=1.0, bound=None, band_eps=None,
-                         nonref=(False, False)):
-    """面通量已经算好时（手写核 ``src/weno7_ffi.py`` 给的），照旧做边界带覆盖和差分。
-
-    和 ``SOLVE_SCHEMES["WENO7"]`` 的后半段是同一段：边界带、非反射开关和除以步长都在这里，
-    只有面重构换了来源。FP64 走这条，``stable`` 恒为 False。
-    """
-    if bound is not None and (bound[0] or bound[1]):
-        band_kwargs = {} if band_eps is None else {"band_eps": band_eps}
-        Fp, Fm = flux_band_faces(Fp, Fm, fp, fm, lo=bool(bound[0]), hi=bool(bound[1]),
-                                 p_template=_WENO7_TEMPLATES[0], m_template=_WENO7_TEMPLATES[1],
-                                 m_boundary=_WENO7_TEMPLATES[2], stable=False, **band_kwargs)
-    return _nonref_or_sum(Fp, Fm, h, nonref)
-
-
 def _rhs_from_faces(face):
     """把已求和的界面通量转换为未除网格步长的内区通量差分。"""
     return _du_from_faces(face)

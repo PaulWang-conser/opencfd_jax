@@ -57,6 +57,7 @@ def _config(out, mesh, restart=None, viscous=False, scale=None):
                          "inflow_profile": str(support.CONST_PROFILE)},
             "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
             "numerics": {"scheme": "WENO7", "viscous": viscous, "vis_order": "CD8",
+                         "precision_plan": "fp64",     # 多块和整块按 support.compare 的 FP64 阈值比
                          **({"flux_scale": list(scale)} if scale
                             else {"flux_scale": list(support.scale_of(mesh))})},
             "time": time,

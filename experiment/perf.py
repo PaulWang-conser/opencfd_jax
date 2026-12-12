@@ -354,7 +354,9 @@ def build_config(args):
     切片是第 0 块的一个 i–j 面（内区全幅、k 取展向的中间那一层，下标从 1 起）。"""
     config = _build_config(args)
     plan = getattr(args, "precision_plan", "fp64")
-    if plan and plan != "fp64":
+    if plan:
+        # 量具选定的策略一律写进配置：程序的缺省策略 2026-12-11 起是 state-fp32-compensated，
+        # 不写的话量具的 fp64 档会悄悄跑成缺省策略（analyze 里两实参的整步调用也对不上）
         config.setdefault("numerics", {})["precision_plan"] = plan
     if getattr(args, "rolling_plt", False):
         config["output"]["rolling_plt"] = True

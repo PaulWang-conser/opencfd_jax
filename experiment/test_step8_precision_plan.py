@@ -43,16 +43,26 @@ def test_the_precision_plan_is_validated(tmp_path):
         runtime_config.load_config(str(path))
 
 
-def test_the_default_plan_keeps_the_flux_chain_in_fp64():
+def test_the_default_plan_is_the_compensated_one():
+    """缺省策略是 state-fp32-compensated（jisen 2026-12-11 定）：没给这个键时两个开关都开着；
+    显式给 fp64 才把整条链留在 FP64；FP32 的运行没给策略时退回 fp64。"""
     try:
-        init.configure_runtime(SimpleNamespace())            # 没给这个键：什么都不做
-        assert config.flux_fp32() is False
+        init.configure_runtime(SimpleNamespace())            # 没给这个键：走缺省策略
+        assert (config.flux_fp32(), config.state_fp32(), config.precision_plan()) == (
+            True, True, "state-fp32-compensated")
         init.configure_runtime(SimpleNamespace(precision_plan="flux-fp32"))
-        assert config.flux_fp32() is True
+        assert (config.flux_fp32(), config.state_fp32(), config.precision_plan()) == (
+            True, False, "flux-fp32")
         init.configure_runtime(SimpleNamespace(precision_plan="fp64"))
-        assert config.flux_fp32() is False
+        assert (config.flux_fp32(), config.state_fp32(), config.precision_plan()) == (
+            False, False, "fp64")
+        init.configure_runtime(SimpleNamespace(fp32=True))   # FP32 的运行：退回 fp64
+        assert (config.flux_fp32(), config.state_fp32(), config.precision_plan()) == (
+            False, False, "fp64")
     finally:
         config.set_flux_fp32(False)
+        config.set_state_fp32(False)
+        config.enable_x64()
 
 
 def test_the_rhs_is_fp32_and_the_stage_stays_fp64():

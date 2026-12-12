@@ -136,6 +136,11 @@ def _checkpoint(out, prefix, step):
     return out / io.checkpoint_name(prefix, step)
 
 
+def _at_state_precision(values, ghosts):
+    """入口历史按状态的精度写进鬼胞：缺省策略下状态是 FP32，把历史也舍到那个精度再比。"""
+    return np.asarray(values, dtype=ghosts.dtype)
+
+
 # ---- 1. 配置错误 ----
 
 def test_configuration_errors(tmp_path):
@@ -232,9 +237,10 @@ def test_three_steps_checkpoint_and_inlet_ghosts(tmp_path):
         _, listed, fields = io.load_checkpoint(str(path))
         assert [entry["name"] for entry in listed["blocks"]] == [block.name]
         assert len(fields) == 1
-        # 带鬼胞的场里 i− 侧的四层等于那一步检查点的 _df_history（逐位）
+        # 带鬼胞的场里 i− 侧的四层等于那一步检查点的 _df_history（逐位，按状态的精度）
         ghosts = boundary.inlet_ghosts(pieces[step], block.grid)
-        support.same_bits(ghosts, history, f"step {step} inlet ghosts")
+        support.same_bits(ghosts, _at_state_precision(history, ghosts),
+                          f"step {step} inlet ghosts")
         # χ = 0：入口面的 rho 等于均值，脉动在动量上——鬼胞不是常数剖面
         assert np.array_equal(ghosts[0], np.ones_like(ghosts[0]))
         assert not np.array_equal(ghosts[1], np.ones_like(ghosts[1]))
@@ -281,7 +287,7 @@ def test_the_schedule_feeds_each_stage_its_own_history(tmp_path):
     histories = (inlet.history, end.history, middle.history, end.history)
     for prepared, want in zip(trace.prepared, histories):
         ghosts = boundary.inlet_ghosts(np.asarray(prepared[block.name]), block.grid)
-        np.testing.assert_allclose(np.asarray(ghosts), np.asarray(want),
+        np.testing.assert_allclose(np.asarray(ghosts), _at_state_precision(want, ghosts),
                                    rtol=1e-10, atol=1e-11)
 
 
@@ -410,8 +416,9 @@ def test_special_boundary_script_and_digital_filter_together(tmp_path, monkeypat
     assert float(field[0, 5, 4, 10]) == 3.0            # 壁面那个点是脚本写的（回调最后生效）
     with np.load(_checkpoint(out, started.prefix, 1)) as data:
         history = data["_df_history"]
-    ghosts = boundary.inlet_ghosts(field, block.grid)  # 入口的鬼胞还是数字滤波的历史（逐位）
-    support.same_bits(ghosts, history, "inlet ghosts with a special boundary script")
+    ghosts = boundary.inlet_ghosts(field, block.grid)  # 入口的鬼胞还是数字滤波的历史（逐位，按状态的精度）
+    support.same_bits(ghosts, _at_state_precision(history, ghosts),
+                      "inlet ghosts with a special boundary script")
 
 
 # ---- 9. 续算参数指纹（sol 第 23 轮第 3 条） ----
@@ -540,16 +547,21 @@ def test_broken_digital_filter_states_are_rejected(tmp_path):
 
 def test_solve_requires_the_inlet_state_for_digital_kernels(tmp_path):
     """multiblock.solve 的数字滤波块必须带着入口状态（比如 started.inlet）；
-    带上以后每一步把上一步的 trace.inlet 接下去。"""
+    带上以后每一步把上一步的 trace.inlet 接下去。
+
+    走缺省精度策略（state-fp32-compensated）：先按算例配置把精度定下来再装配块核，
+    ``started.comp`` 一起传进去（不带的话编出来的核和这次运行对不上，程序会报 SetupError）。"""
     args = _args(tmp_path / "out", 1, **_digital(_target(tmp_path)))
     case = _prepare(args)
+    init.configure_runtime(args)
     built = multiblock.build_blocks(case.setup.topology, args, None)
     kernels = multiblock.compile_blocks(built, support.scale_of(SOURCE), None, "WENO7")
     [block] = built.blocks
     with pytest.raises(SetupError, match="a digital-filter inlet must be carried"):
         multiblock.solve(kernels, DT, 1, initial={block.name: jnp.array(block.cons0)})
     started = runner.start(_prepare(args))
-    traces = multiblock.solve(kernels, DT, 2, initial=started.cons, inlet=started.inlet)
+    traces = multiblock.solve(kernels, DT, 2, initial=started.cons, inlet=started.inlet,
+                              comp=started.comp)
     assert traces[0].inlet is not None and traces[1].inlet is not None
     assert traces[1].inlet.vf.dtype == traces[0].inlet.vf.dtype
 

@@ -119,10 +119,13 @@ def build_parser(explicit_only=False):
              "per block, float32) next to it, replacing the previous one; CGNS meshes only "
              "(JSON key output.rolling_plt, default off)")
     add("--fp64", action="store_true",
-        help="FP64 (now the default, kept only for compatibility with old commands)")
+        help="turn x64 on (the default); the precision plan is still the default mixed one "
+             "(numerics.precision_plan=state-fp32-compensated): for full FP64 also give "
+             "numerics.precision_plan=\"fp64\" in the JSON config")
     add("--fp32", action="store_true",
         help="switch to FP32 (for performance benchmarks only; not for comparison against the "
-             "original code or verification)")
+             "original code or verification); without an explicit numerics.precision_plan the "
+             "plan falls back to fp64, so the whole chain runs in FP32")
     return p
 
 

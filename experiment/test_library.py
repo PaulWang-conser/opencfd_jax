@@ -961,7 +961,7 @@ def test_with_a_boundary_function_the_multiblock_still_matches_the_whole_block(t
     i 下标分区）在整块上写一次，在多块上每块各写一次。切口层（左块的最后一列、右块
     的第一列）两边都归左块写，右块那份靠同步。走两步，末态在阈值内；规则确实生效
     （末态里被改的那段远场边界点就是写进去的值——回调在每次准备的最后执行）。"""
-    two = {"time.end_time": 2 * DT}
+    two = {"time.end_time": 2 * DT, "numerics.precision_plan": "fp64"}   # 多块和整块按 FP64 阈值比
     runs = (("whole", _load(tmp_path, _config(tmp_path / "whole", **two), "whole"),
              _far_rule(lambda info: 0), PREFIX),
             ("multi", _load(tmp_path, _multiblock_config(tmp_path / "multi", **two), "multi"),
@@ -1071,7 +1071,8 @@ def test_a_body_force_in_a_periodic_box_matches_the_analytic_solution(tmp_path):
     Δ(ρE)=0，T=T0−G²τ²/(2Cv)。ρE 由库交出的 ρ、u、v、w、T 重构。"""
     g = 1.0
     for work in (True, False):
-        cfg = _still_fluid(tmp_path, _box_config(tmp_path, f"work{work}"), f"work{work}")
+        cfg = _still_fluid(tmp_path, _box_config(          # 和解析解比到 1e-13：显式钉 fp64
+            tmp_path, f"work{work}", **{"numerics.precision_plan": "fp64"}), f"work{work}")
         case = oj.load(cfg)
         cv = physical_params(case.args).Cv
         trace = list(oj.steps(case, source=_body_force(g, work)))
@@ -1097,7 +1098,8 @@ def test_five_constant_sources_add_up_linearly(tmp_path):
     """五个不同的非零常数源：盒子里的状态保持均匀，五个守恒量按 Q(τ)=Q0+τS 走。体力用例
     只激发流向动量和总能量，这条把质量和另外两个动量分量也覆盖到。"""
     rates = np.array([0.1, 0.2, 0.3, 0.05, 0.5])
-    case = oj.load(_still_fluid(tmp_path, _box_config(tmp_path, "five"), "five"))
+    case = oj.load(_still_fluid(tmp_path, _box_config(        # 线性叠加比到 1e-11：显式钉 fp64
+        tmp_path, "five", **{"numerics.precision_plan": "fp64"}), "five"))
     cv = physical_params(case.args).Cv
     step, tau, field = list(oj.steps(case, source=_constant_source(rates)))[-1]
     f = np.asarray(_one(field))
@@ -1136,7 +1138,7 @@ def test_a_source_reads_what_the_boundary_function_wrote(tmp_path):
     """(f)：边界函数把 j- 壁外面鬼胞的密度写成 2；源项在那之后的 q 里读它，乘上系数 c 作为
     全场的能量源。边界和源项一起传时读到的是 2：内区的 ρE 比只挂边界多 2c·τ。不挂边界时
     那里是清零的鬼胞，源项为零，和不传逐位相同。"""
-    two = {"time.end_time": 2 * DT}
+    two = {"time.end_time": 2 * DT, "numerics.precision_plan": "fp64"}   # 增量 2e-4 叠在 179 上：FP64 才量得出
     case = _load(tmp_path, _config(tmp_path / "out", **two), "case")
     cv, c, tau = physical_params(case.args).Cv, 0.5, 2 * DT
 
@@ -1216,18 +1218,20 @@ def test_a_restart_picks_up_the_same_or_a_new_source(tmp_path):
     时间、流场和连续算在阈值内一致；用同一张检查点换成 G2 续算，u=u3+G2τ、
     Δ(ρE)=ρ0(u3·G2τ+½G2²τ²)。"""
     g1, g2 = 1.0, -0.5
+    fp64 = {"numerics.precision_plan": "fp64"}       # 续算和连续算比到 1e-13：显式钉 fp64
     whole = list(oj.steps(oj.load(_still_fluid(tmp_path, _box_config(
-        tmp_path, "whole", **{"time.end_time": 6e-3, "output.kstep_save": 3}), "whole")),
+        tmp_path, "whole", **{"time.end_time": 6e-3, "output.kstep_save": 3, **fp64}), "whole")),
         source=_body_force(g1)))
     half = oj.load(_still_fluid(tmp_path, _box_config(
-        tmp_path, "half", **{"time.end_time": 3e-3, "output.kstep_save": 3}), "half"))
+        tmp_path, "half", **{"time.end_time": 3e-3, "output.kstep_save": 3, **fp64}), "half"))
     saved = list(oj.steps(half, source=_body_force(g1)))[-1]
     checkpoint = tmp_path / "half" / io.checkpoint_name("periodic", 3)
     assert checkpoint.exists()
     cv = physical_params(half.args).Cv
 
     def continued(force):
-        cfg = _box_config(tmp_path, f"cont{force}", **{"time.end_time": 6e-3, "output.kstep_save": 3})
+        cfg = _box_config(tmp_path, f"cont{force}",
+                          **{"time.end_time": 6e-3, "output.kstep_save": 3, **fp64})
         cfg["time"]["restart"] = str(checkpoint)
         return list(oj.steps(oj.load(cfg), source=_body_force(force)))
 

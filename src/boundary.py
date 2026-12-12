@@ -759,7 +759,9 @@ class BoundaryExecution:
             q = write_faces(q, faces, self.grid,
                             inflow=self.inflow, farfield=self.farfield, phys=self.phys)
         kz, jy, _ = _interior_window(self.grid)
-        q = q.at[:, kz, jy, :LAP].set(inlet_history.transpose(0, 3, 2, 1))
+        # 历史按状态的精度写进去（缺省策略下状态是 FP32）：不显式转的话 JAX 会警告 scatter 的两边
+        # dtype 不能安全转换。历史对象自己留着原来的精度。
+        q = q.at[:, kz, jy, :LAP].set(inlet_history.transpose(0, 3, 2, 1).astype(q.dtype))
         q = fill_faces(q, self.faces, self.grid)
         return q if self.callback is None else self.callback(q)
 

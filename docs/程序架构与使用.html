@@ -157,12 +157,13 @@ flux_scale=(1521.0, 3861.0, 3861.0)
 vis-order=CD8 Re=1000.0 Ama=0.1 Ref_T=288.15 Pr=0.7
 dt-mode=fixed(0.0001) out-prefix=testcgnstest
 config=dict
+precision-plan=state-fp32-compensated
 cfl_convective: i=0.01089 j=0.1 k=0.013 max=0.1
-compile-time=15.76s
-blk-1: 0.000100 of ( step 1 ), istep_time 91.9ms, avg(rho*E) = 1.7905150139e+02, nan = False
-done: t=0.0001, steps=1, wall=0.69s
+compile-time=12.37s
+blk-1: 0.000100 of ( step 1 ), istep_time 7.1ms, avg(rho*E) = 1.7905150015e+02, nan = False
+done: t=0.0001, steps=1, wall=0.73s
 (5, 40, 40, 100) float64</code></pre>
-<p>开头两行是接口报告，<code>oj.load</code> 读完网格、校验过打印的：一个 zone、没有接口、一根块内周期轴。接着是启动信息，一项或一组一行：第一行是计算设备的型号（随机器不同），<code>config=dict</code> 说配置是字典给的（读文件时这里是文件路径），黏性打开时多一行黏性的阶数和物性。然后是对流 CFL 数，只报告，程序不改步长；<code>compile-time</code> 是预热那一步花的时间，所有编译都在那一步完成。之后每个显示步一行诊断，前面带着块名：<code>istep_time</code> 是到这一条显示行为止平均每步的时间（毫秒），存盘的步算在里面。检查点照 <code>output</code> 那一组写，和命令行运行写的是同一种文件。</p>
+<p>开头两行是接口报告，<code>oj.load</code> 读完网格、校验过打印的：一个 zone、没有接口、一根块内周期轴。接着是启动信息，一项或一组一行：第一行是计算设备的型号（随机器不同），<code>config=dict</code> 说配置是字典给的（读文件时这里是文件路径），黏性打开时多一行黏性的阶数和物性，<code>precision-plan</code> 是这次生效的精度策略（缺省 <code>state-fp32-compensated</code>）。然后是对流 CFL 数，只报告，程序不改步长；<code>compile-time</code> 是预热那一步花的时间，所有编译都在那一步完成。之后每个显示步一行诊断，前面带着块名：<code>istep_time</code> 是到这一条显示行为止平均每步的时间（毫秒），存盘的步算在里面。检查点照 <code>output</code> 那一组写，和命令行运行写的是同一种文件。</p>
 
 <h3>配置写错了</h3>
 <p>不退出，抛 <code>ConfigError</code>（配置阶段）或 <code>SetupError</code>（初始化阶段），消息就是命令行写的那一行去掉开头的类别。例如 <code>aoa</code> 给了字符串：</p>
@@ -346,7 +347,7 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 <tr><td><code>mesh</code></td><td><code>format</code>（builtin 或 cgns，只给 file 时自动推断）、<code>file</code></td></tr>
 <tr><td><code>boundary</code></td><td><code>aoa</code>、<code>aoss</code>、<code>wall_temperature</code>、<code>outlet_ghost</code>、<code>farfield_band</code>、<code>inflow</code>。<code>inflow_profile</code>：网格有入口面时必给</td></tr>
 <tr><td><code>physics</code></td><td><code>Re</code>、<code>Ama</code>、<code>ref_t</code>、<code>pr</code>、<code>tw</code></td></tr>
-<tr><td><code>numerics</code></td><td><code>scheme</code>、<code>vis_order</code>、<code>viscous</code>、<code>flux_scale</code>（CGNS 网格必给，内置网格不能给）；<code>precision_plan</code>（混合精度策略，缺省 <code>fp64</code>，见下）；<code>compile_cache</code>（持久化编译缓存，缺省 <code>false</code>）、<code>compile_cache_dir</code>（缓存目录，缺省 <code>&lt;output.dir&gt;/jax-cache</code>）</td></tr>
+<tr><td><code>numerics</code></td><td><code>scheme</code>、<code>vis_order</code>、<code>viscous</code>、<code>flux_scale</code>（CGNS 网格必给，内置网格不能给）；<code>precision_plan</code>（混合精度策略，缺省 <code>state-fp32-compensated</code>，见下）；<code>compile_cache</code>（持久化编译缓存，缺省 <code>false</code>）、<code>compile_cache_dir</code>（缓存目录，缺省 <code>&lt;output.dir&gt;/jax-cache</code>）</td></tr>
 <tr><td><code>time</code></td><td><code>dt</code>（必给）、<code>end_time</code>、<code>restart</code>、<code>resetmean</code></td></tr>
 <tr><td><code>output</code></td><td><code>dir</code>、<code>kstep_show</code>、<code>kstep_save</code>、<code>rolling_plt</code></td></tr>
 <tr><td><code>collection</code></td><td><code>N_coll</code>、<code>time_coll</code>、<code>stridecoll</code>、<code>slices</code></td></tr>
@@ -354,8 +355,9 @@ heated = oj.run(case, source=profile_source(profile))["iblk0"]   # 中心点的 
 <tr><td><code>digitalfilter</code></td><td><code>target</code>、<code>seed</code>（<code>inflow</code> 写 <code>digital_filter</code> 时必给）；<code>temperature</code>、<code>u0</code>、<code>period</code>、<code>initial</code>（可选，缺省 0、1、不给和 0）；<code>inflow</code> 写 <code>profile</code>（或者不写）时这一组不生效，留着不报错（见第 13 节）</td></tr>
 </table>
 <p>顶层另有两个单值字段：<code>precision</code>（<code>fp64</code> 缺省，或 <code>fp32</code>）和 <code>specificboundary</code>（特殊边界脚本名，第 6 节）。</p>
-<p><b>混合精度</b>（<code>numerics.precision_plan</code>，V1.0 计划 Step 8 精度专项）。<code>fp64</code>（缺省）整条链都用当前精度。<code>flux-fp32</code>：状态、RK 阶段组合、增量、时间和统计保持 FP64，只有通量链（分裂通量 → 界面重构 → 面差分 → 黏性通量 → 散度）降到 FP32，右端项 <code>du</code> 明确舍到 FP32。<code>state-fp32-compensated</code>：通量链 FP32，状态本身也存 FP32，另带一份 FP32 的补偿项（表示值 = 状态 + 补偿项）；RK3 三个阶段改写成增量形式（<code>q1 = q + dt·du1</code>、<code>q2 = q + ¼·dt·(du1 + du2)</code>、<code>q3 = q + dt·((du1 + du2)/6 + (2/3)·du3)</code>），增量在 FP64 里累加后一次舍入回 FP32：常状态（右端项恒为 0）逐位保持，小于半个 ulp 的增量跨步攒在补偿项里、不被吞掉；右端项只读 FP32 的状态。压力、温度、内能恢复、统计累加、度量和几何留 FP64。检查点多写每块一个补偿数组 <code>_comp{块号}</code>（内区），<code>_meta</code> 里记 <code>precision_plan</code> 和 <code>state_representation</code>（版本 1）；续算按记下来的表示恢复，策略和检查点不一致时提示，不静默改精度。这个策略要求 x64 开着，不能和 <code>precision: fp32</code> 一起用（增量要在 FP64 里累加）。</p>
-<p><b>续算的表示策略</b>（三个计划通用）：检查点存内区原始量。<code>fp64</code> 和 <code>flux-fp32</code> 的状态是 FP64，原始量往返不逐位可逆（实测内能相对差约 1.8e-16、温度约 2.4e-16），所以续算的起点和连续跑不逐位相同；<code>state-fp32-compensated</code> 在已验的同策略续算用例里（M10 中途续算、单块 Sod 续算），状态和补偿项与连续跑逐位相同；检查点存的是原始量，读回时重建 FP32 守恒状态，这不是通用保证。检查点记的 <code>precision_plan</code>、<code>state_representation</code>（状态和版本）和这次运行不一样时，启动会提示；检查点里的补偿项在不用它的计划下会被丢掉，也提示。读回来的补偿项按块号配对：键名必须是 <code>_comp0</code>、<code>_comp1</code>…… 连续无缺号（<code>_comp00</code> 这种写法算重复的块号），每个数组是 FP32 且全部有限；不合这些的报 <code>cannot restart from the checkpoint</code>，不把别的块号的数组静默配给这一块。这几条只在这次运行要用补偿项时查；不用它的计划续算时只提示丢掉，不因为补偿项不合格而拒绝启动。</p>
+<p><b>混合精度</b>（<code>numerics.precision_plan</code>，V1.0 计划 Step 8 精度专项）。启动信息里有一行 <code>precision-plan=&lt;策略名&gt;</code>。<code>state-fp32-compensated</code>（缺省，jisen 2026-12-11 定）：通量链 FP32，状态本身也存 FP32，另带一份 FP32 的补偿项（表示值 = 状态 + 补偿项）；RK3 三个阶段改写成增量形式（<code>q1 = q + dt·du1</code>、<code>q2 = q + ¼·dt·(du1 + du2)</code>、<code>q3 = q + dt·((du1 + du2)/6 + (2/3)·du3)</code>），增量在 FP64 里累加后一次舍入回 FP32：常状态（右端项恒为 0）逐位保持，小于半个 ulp 的增量跨步攒在补偿项里、不被吞掉；右端项只读 FP32 的状态。压力、温度、内能恢复、统计累加、度量和几何留 FP64。检查点多写每块一个补偿数组 <code>_comp{块号}</code>（内区），<code>_meta</code> 里记 <code>precision_plan</code> 和 <code>state_representation</code>（版本 1）；续算按记下来的表示恢复，策略和检查点不一致时提示，不静默改精度。这个策略要求 x64 开着，不能和 <code>precision: fp32</code> 一起用（增量要在 FP64 里累加）；FP32 的运行（<code>--fp32</code> 或 <code>precision: fp32</code>）没显式给策略时退回 <code>fp64</code>，整条链都用当前精度。<code>fp64</code>：整条链都用当前精度（x64 开着时就是完整的 FP64）。<code>flux-fp32</code>：状态、RK 阶段组合、增量、时间和统计保持当前精度（x64 开着时是 FP64），只有通量链（分裂通量 → 界面重构 → 面差分 → 黏性通量 → 散度）降到 FP32，右端项 <code>du</code> 明确舍到 FP32。</p>
+<p><b>两层精度别混。</b>x64（JAX 的 float64）是第一层：<code>--fp64</code> / <code>--fp32</code> 或顶层的 <code>precision</code> 管它，缺省开着。策略（<code>numerics.precision_plan</code>）是第二层，缺省是 <code>state-fp32-compensated</code>。所以光给 <code>--fp64</code> 只管了第一层，整条链还是缺省的混合精度；<b>完整的 FP64 要 x64 开着并且在 <code>numerics</code> 里写 <code>"precision_plan": "fp64"</code></b>。<code>--fp32</code>（或 <code>precision: fp32</code>）没显式给策略时退回 <code>fp64</code>，整条链都是 FP32。</p>
+<p><b>续算的表示策略</b>（三个计划通用）：检查点存内区原始量。<code>fp64</code> 和 <code>flux-fp32</code> 的状态是 FP64，原始量往返不逐位可逆（实测内能相对差约 1.8e-16、温度约 2.4e-16），所以续算的起点和连续跑不逐位相同；<code>state-fp32-compensated</code> 在已验的同策略续算用例里（M10 中途续算、单块 Sod 续算），状态和补偿项与连续跑逐位相同；检查点存的是原始量，读回时重建 FP32 守恒状态，这不是通用保证。检查点记的 <code>precision_plan</code>、<code>state_representation</code>（状态和版本）和这次运行不一样时，启动会提示；检查点里的补偿项在不用它的计划下会被丢掉，也提示。读回来的补偿项按块号配对：键名必须是 <code>_comp0</code>、<code>_comp1</code>…… 连续无缺号（<code>_comp00</code> 这种写法算重复的块号），每个数组是 FP32 且全部有限；不合这些的报 <code>cannot restart from the checkpoint</code>，不把别的块号的数组静默配给这一块。这几条只在这次运行要用补偿项时查；不用它的计划续算时只提示丢掉，不因为补偿项不合格而拒绝启动。旧检查点（没记 <code>precision_plan</code> 的）按这次的策略续算：缺省是混合精度，状态读回来落成 FP32、补偿项从零起，和原来一路 FP64 接着算的结果不再相同；启动会提示检查点没记策略（它的策略未知）、这一次按 <code>state-fp32-compensated</code> 重建 FP32 守恒状态，缺补偿项另有一句 <code>holds no compensation term</code>。要接着按 FP64 算就在 <code>input.json</code> 里写 <code>"precision_plan": "fp64"</code>（x64 开着）。</p>
 <p><b>编译缓存。</b>每次启动都要重新追踪、编译一遍求解函数（单块 14～17 秒，多块 18～25 秒，和网格大小基本无关）。<code>numerics.compile_cache</code> 写 <code>true</code> 就把编好的可执行体存进 <code>numerics.compile_cache_dir</code>（缺省 <code>&lt;output.dir&gt;/jax-cache</code>），同一台机器、同一套配置第二次起直接读回来：单块的编译时间从 13 秒降到 0.7 秒，完整的启动 ystr 2.9～3.0 秒、x2 7.4～7.5 秒、t3 11.5～11.9 秒。数值不变——缓存键是降低后的程序加编译选项和设备环境，度量、入口剖面这些运行时传的参数不在键里。<b>这是进程级设置</b>：JAX 在第一次编译时建缓存对象，之后再改配置字段不生效，所以程序只在第一次编译以前按 <code>input.json</code> 设一次，同一个进程里后面再来的配置不切换、只打一行诊断；没给这个键就什么都不做，明确写 <code>false</code> 也不会去关已经开着的缓存。环境变量 <code>JAX_ENABLE_COMPILATION_CACHE</code> 或 <code>JAX_COMPILATION_CACHE_DIR</code> 是进程启动值，设过就听它们的。目录建不出来或写不进去就不开并打一行提示，运行照常。换了显卡型号、驱动、JAX/XLA 版本、精度、格式、边界函数或网格形状，缓存键就变了（不会算错，只是没省下）；编译时间不到 1 秒的小模块不进缓存，多块里那些分段 jit 有不少属于这种。</p>
 
 <h3>写字典和写 JSON 的两处不同</h3>
@@ -535,8 +537,8 @@ def build_special_boundary(case):
 <tr><th style="width:4%">步</th><th style="width:20%">做什么</th><th style="width:34%">文件与函数</th><th>说明</th></tr>
 <tr><td>1</td><td>读配置，核对输入文件，建输出目录</td><td>命令行：<code>main.main</code>；库：<code>library.load</code>。<code>runtime_config</code>、<code>config</code></td><td>文件不在、目录建不出来，报一行配置错误。</td></tr>
 <tr><td>2</td><td>选网格</td><td><code>runner.select_mesh</code>（<code>multiblock.enter</code>）</td><td>内置网格交回空，到下一步建算例。CGNS 网格（一个 zone 或多个）是同一个入口：先做放行校验（读坐标以前），再读入 zone 的坐标和边条（指定了 <code>--cgns-zone</code> 只读那一个），然后做拓扑校验，打印接口报告。</td></tr>
-<tr><td>3</td><td>建算例（内置网格）</td><td><code>runner.prepare</code> → <code>init.prepare</code>、<code>cases.build_case</code>；CGNS 网格只记下校验过的拓扑，到下一步再装配</td><td>先设精度：默认 FP64，<code>fp32</code> 关掉 x64，在建任何数组之前。再建网格、物性、初场、六面的边条、边界执行器。</td></tr>
-<tr><td>4</td><td>装配与编译，启动信息</td><td><code>runner.start</code>。内置网格：<code>runner.single_kernels</code>（装成一块，<code>build_single</code>）、<code>whole_step</code>（整步编成一个 jit）；CGNS 网格：先设精度，<code>multiblock.build_blocks</code>、挂回调、<code>multiblock.compile_blocks</code>，只有一个 zone 时也走 <code>whole_step</code></td><td>两边用的是同一套函数。编译粒度：一块（内置网格、一个 zone 的 CGNS）整步一个 jit，多块逐块逐段。启动信息一项或一组一行，第一行是计算设备的型号。</td></tr>
+<tr><td>3</td><td>建算例（内置网格）</td><td><code>runner.prepare</code> → <code>init.prepare</code>、<code>cases.build_case</code>；CGNS 网格只记下校验过的拓扑，到下一步再装配</td><td>先设精度：默认 FP64，<code>fp32</code> 关掉 x64，在建任何数组之前；同一步按 <code>numerics.precision_plan</code> 定精度策略（缺省 <code>state-fp32-compensated</code>；FP32 的运行没给策略时退回 <code>fp64</code>）。再建网格、物性、初场、六面的边条、边界执行器。</td></tr>
+<tr><td>4</td><td>装配与编译，启动信息</td><td><code>runner.start</code>。内置网格：<code>runner.single_kernels</code>（装成一块，<code>build_single</code>）、<code>whole_step</code>（整步编成一个 jit）；CGNS 网格：先设精度，<code>multiblock.build_blocks</code>、挂回调、<code>multiblock.compile_blocks</code>，只有一个 zone 时也走 <code>whole_step</code></td><td>两边用的是同一套函数。编译粒度：一块（内置网格、一个 zone 的 CGNS）整步一个 jit，多块逐块逐段。启动信息一项或一组一行，第一行是计算设备的型号，其中一行是精度策略 <code>precision-plan=</code>。</td></tr>
 <tr><td>5</td><td>续算、报告 CFL、预热</td><td><code>runner.start</code>：<code>io.restore_run</code>、<code>solver.convective_cfl</code></td><td>给了 <code>--restart</code> 就读检查点、核对网格，把内区换成检查点的场。CFL 按起点算，只报告，不改步长。最后从实际起点空走一步、结果丢掉：编译都在这一步完成，编译期的错和第一步的错分得开；这一步花的时间打成 <code>compile-time</code>。单块和多块在这里是同一段。</td></tr>
 <tr><td>6</td><td>推进</td><td>循环：<code>advance.run</code></td><td>见第 9 节"一个时间整步里发生什么"。</td></tr>
 <tr><td>7</td><td>诊断与存盘</td><td><code>ana.diagnostic_line</code>、<code>io.save_checkpoint</code></td><td>内置网格每个显示步打一行；CGNS 网格每块一行、前面带着块名，同一步各块共用一个单步时间 <code>istep_time</code>（两条显示行之间平均每步的时间，毫秒，存盘的时间算在里面）。每个保存步写一个 NPZ；配了 <code>collection</code> 时，到了取片的步写切片；配了 <code>statistics</code> 时，采样本的步累加平均，存检查点的步写 <code>_FILEm.npz</code>。</td></tr>
@@ -584,7 +586,6 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
   <div class="step"><b>4 源项函数</b><code>source(q, info)</code><small>单块，传了才加</small></div>
 </div>
 <p>边界只在"准备"这一步走一遍，RK 的三个组合函数不碰边界。步长固定，最后一步按终止时间截短。整步结束以后再做一次准备，交出来的末态就是准备过的。</p>
-<p>第 1 步里的界面重构有一个可选的手写核：<code>config.set_weno7_ffi(True)</code> 打开以后，WENO7 的面重构换成 <code>src/weno7_ffi.py</code> 里的 typed XLA FFI FP64 核（一个核同时算正、负两组面通量，每个线程 4 个相邻面，乘加用显式 FMA），分裂、边界带、非反射、作差和黏性链照旧走 JAX。缺省关；只在 FP64 档生效；需要 GPU、CuPy 和 gcc，缺一样就报错，不悄悄退回 JAX；只支持单 CUDA context。开关进编译缓存：同一套块改了开关会重新编一批求解函数。入参在 <code>faces()</code> 和 handler 两层都查（dtype、形状的秩和末轴、属性类别、eps、索引范围）。面通量和 JAX 差在 1e-15 量级，按阈值比，不逐位。</p>
 
 <h3>边界处理的三层分工</h3>
 <table>
@@ -606,7 +607,7 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
       <li>整步编成一个 jit（<code>whole_step</code>）。</li>
       <li>参考尺度：内置网格不给，也不换算（沿用原来的通量口径）；CGNS 文件必须给。</li>
       <li>可以传源项函数 <code>source=</code>，只有一块的网格收；用库时就是只有一个 zone 的 CGNS 网格（第 2 节）。</li>
-      <li>数值结果必须逐位不变。这是移植的底线，所有回归都守着它。</li>
+      <li>数值结果必须逐位不变（同一台设备、同一套精度策略下）。这是移植的底线，所有回归都守着它：缺省策略下是「缺省跑的与显式指定 <code>state-fp32-compensated</code> 跑的逐位相同」，显式 <code>fp64</code> 下是「和历史 FP64 样本逐位相同」。</li>
     </ul>
   </div>
   <div class="card"><b>多块的运行</b>（不止一个 zone 的 CGNS 文件）
@@ -648,21 +649,21 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <h3>入口与配置</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>main.py</code></td><td>227</td><td>命令行入口。<code>main</code> 解析参数、核对输入文件、建输出目录、分发出错；<code>run</code> 把选网格、建算例、启动、推进串起来。</td></tr>
-<tr><td><code>runner.py</code></td><td>473</td><td>启动，命令行和库共用：<code>select_mesh</code> 选网格（CGNS 的过入口校验、交回拓扑）；<code>prepare</code> 建算例（内置网格建好，CGNS 只存拓扑），返回 <code>Case</code>；<code>start</code> 装配（内置网格、CGNS 各一个私有函数）、打印启动信息，然后是两边同一段的续算、报告 CFL、从实际起点预热，返回 <code>StartedRun</code>。内置网格的 <code>single_kernels</code>、<code>single_stepper</code> 也在这里。</td></tr>
-<tr><td><code>advance.py</code></td><td>230</td><td>推进循环 <code>run(started)</code> 和它拿到的 <code>StartedRun</code>：取步长、走一步、按节奏诊断和存盘，开了 <code>rolling_plt</code> 时存完顺手写 plt。单块和多块共用。</td></tr>
-<tr><td><code>library.py</code></td><td>148</td><td>库接口 <code>load</code>、<code>run</code>、<code>steps</code>；精度按算例设、用完就还。</td></tr>
-<tr><td><code>runtime_config.py</code></td><td>781</td><td>读 <code>input.json</code> 或配置字典、校验、和命令行合并、推导输出前缀；报错时写清出处。</td></tr>
-<tr><td><code>init.py</code></td><td>158</td><td>内置网格的初始状态组装 <code>prepare</code>、<code>state_of</code>；特殊边界脚本的加载。</td></tr>
-<tr><td><code>config.py</code>、<code>errors.py</code></td><td>28、16</td><td>精度开关；三类异常 <code>ConfigError</code>、<code>SetupError</code>、<code>RuntimeExecutionError</code>。</td></tr>
+<tr><td><code>main.py</code></td><td>230</td><td>命令行入口。<code>main</code> 解析参数、核对输入文件、建输出目录、分发出错；<code>run</code> 把选网格、建算例、启动、推进串起来。</td></tr>
+<tr><td><code>runner.py</code></td><td>553</td><td>启动，命令行和库共用：<code>select_mesh</code> 选网格（CGNS 的过入口校验、交回拓扑）；<code>prepare</code> 建算例（内置网格建好，CGNS 只存拓扑），返回 <code>Case</code>；<code>start</code> 装配（内置网格、CGNS 各一个私有函数）、打印启动信息，然后是两边同一段的续算、报告 CFL、从实际起点预热，返回 <code>StartedRun</code>。内置网格的 <code>single_kernels</code>、<code>single_stepper</code> 也在这里。</td></tr>
+<tr><td><code>advance.py</code></td><td>258</td><td>推进循环 <code>run(started)</code> 和它拿到的 <code>StartedRun</code>：取步长、走一步、按节奏诊断和存盘，开了 <code>rolling_plt</code> 时存完顺手写 plt。单块和多块共用。</td></tr>
+<tr><td><code>library.py</code></td><td>186</td><td>库接口 <code>load</code>、<code>run</code>、<code>steps</code>；精度按算例设、用完就还。</td></tr>
+<tr><td><code>runtime_config.py</code></td><td>815</td><td>读 <code>input.json</code> 或配置字典、校验、和命令行合并、推导输出前缀；报错时写清出处。</td></tr>
+<tr><td><code>init.py</code></td><td>259</td><td>内置网格的初始状态组装 <code>prepare</code>、<code>state_of</code>；特殊边界脚本的加载。</td></tr>
+<tr><td><code>config.py</code>、<code>errors.py</code></td><td>71、16</td><td>精度开关；三类异常 <code>ConfigError</code>、<code>SetupError</code>、<code>RuntimeExecutionError</code>。</td></tr>
 </table>
 
 <h3>算例与网格</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>cases.py</code></td><td>527</td><td>算例注册表和初值；物性 <code>physical_params</code>；把 CGNS 的六面改成可执行的边条，壁面等温、远场关带；入口剖面和自由来流的校验。</td></tr>
+<tr><td><code>cases.py</code></td><td>531</td><td>算例注册表和初值；物性 <code>physical_params</code>；把 CGNS 的六面改成可执行的边条，壁面等温、远场关带；入口剖面和自由来流的校验。</td></tr>
 <tr><td><code>mesh_cgns.py</code></td><td>613</td><td>读 CGNS/HDF5：坐标、边条、1to1 连接，按文件顺序交出各个 zone，只做结构校验；一个 zone 和多个 zone 是同一个读取器，显式选 zone 也在这里。带 <code>Periodic_t</code> 的连接在这里拒绝。</td></tr>
-<tr><td><code>mesh.py</code>、<code>mesh_data.py</code></td><td>301、395</td><td>曲线坐标的度量，即雅可比；单块网格和六面边界的只读描述 <code>BlockMesh</code>。</td></tr>
+<tr><td><code>mesh.py</code>、<code>mesh_data.py</code></td><td>310、395</td><td>曲线坐标的度量，即雅可比；单块网格和六面边界的只读描述 <code>BlockMesh</code>。</td></tr>
 <tr><td><code>fields.py</code>、<code>axes.py</code></td><td>51、80</td><td>数组布局和 <code>Grid</code>；i、j、k 方向的命名与尺寸工具。</td></tr>
 <tr><td><code>inflow.py</code></td><td>83</td><td>读 OCFD 1D 入口剖面文件。</td></tr>
 <tr><td><code>plate.py</code>、<code>channel.py</code></td><td>36–96</td><td>内置算例的专用边界：平板。<code>channel.py</code> 是内部的槽道壁面库，不是命令行算例。</td></tr>
@@ -673,28 +674,27 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 <h3>数值</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>schemes.py</code></td><td>637</td><td>Steger–Warming 通量分裂；七种界面重构格式；边界带上的单侧与降阶通量公式。格式登记在 <code>SOLVE_SCHEMES</code>。WENO7 的负通量在壁面、远场附近用 M 型模板，这一处不跟原码（原码调错了宏，见 <code>docs/boundary_scheme_notes.md</code> 末尾）。</td></tr>
-<tr><td><code>solver.py</code></td><td>399</td><td>无粘右端项 <code>inviscid_rhs</code>；SSP-RK3 组合；对流 CFL 数。</td></tr>
-<tr><td><code>weno7_ffi.py</code>、<code>weno7_ffi_handler.c</code></td><td>190、192</td><td>手写算子第一刀：WENO7 面重构的 typed XLA FFI FP64 核，开关 <code>config.set_weno7_ffi</code>（缺省关，只在 FP64 档生效）。核源码在 <code>weno7_ffi.py</code> 里，CuPy 调 NVRTC 编成 cubin；<code>weno7_ffi_handler.c</code> 是 native C 的 handler，gcc 编成 <code>.so</code>，按 XLA 给的 stream 用 Driver API 启动核。cubin 和 <code>.so</code> 缓存在 <code>~/.cache/opencfd_jax/weno7-ffi</code>。结果和 JAX 差在 1e-13 量级（允许 FMA 收缩），按阈值比。</td></tr>
-<tr><td><code>viscous.py</code></td><td>378</td><td>CD6 / CD8 导数、粘性应力和能量通量、通量散度；粘性通量 <code>Ev</code> 的鬼胞规则。</td></tr>
-<tr><td><code>boundary.py</code></td><td>994</td><td>统一边界层：鬼胞填充、壁面镜像、<code>Ev</code> 规则；边界执行器 <code>BoundaryExecution</code>；给边界函数的 <code>MeshInfo</code>。</td></tr>
+<tr><td><code>schemes.py</code></td><td>622</td><td>Steger–Warming 通量分裂；七种界面重构格式；边界带上的单侧与降阶通量公式。格式登记在 <code>SOLVE_SCHEMES</code>。WENO7 的负通量在壁面、远场附近用 M 型模板，这一处不跟原码（原码调错了宏，见 <code>docs/boundary_scheme_notes.md</code> 末尾）。</td></tr>
+<tr><td><code>solver.py</code></td><td>390</td><td>无粘右端项 <code>inviscid_rhs</code>；SSP-RK3 组合；对流 CFL 数。</td></tr>
+<tr><td><code>viscous.py</code></td><td>405</td><td>CD6 / CD8 导数、粘性应力和能量通量、通量散度；粘性通量 <code>Ev</code> 的鬼胞规则。</td></tr>
+<tr><td><code>boundary.py</code></td><td>996</td><td>统一边界层：鬼胞填充、壁面镜像、<code>Ev</code> 规则；边界执行器 <code>BoundaryExecution</code>；给边界函数的 <code>MeshInfo</code>。</td></tr>
 </table>
 
 <h3>多块</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>multiblock.py</code></td><td>2065</td><td>最大的模块。拓扑校验 <code>build_topology</code>；交换表 <code>build_exchange_tables</code>；装配 <code>build_blocks</code>、单块的 <code>build_single</code>；编译 <code>compile_blocks</code>；整步 <code>solve_step</code>、<code>whole_step</code>；挂回调 <code>attach_boundaries</code>、<code>attach_script_boundaries</code>；切口层同步 <code>build_sync_tables</code>；入口 <code>enter</code>：放行校验、选 zone、拓扑校验（<code>runner.select_mesh</code> 调它）。</td></tr>
+<tr><td><code>multiblock.py</code></td><td>2268</td><td>最大的模块。拓扑校验 <code>build_topology</code>；交换表 <code>build_exchange_tables</code>；装配 <code>build_blocks</code>、单块的 <code>build_single</code>；编译 <code>compile_blocks</code>；整步 <code>solve_step</code>、<code>whole_step</code>；挂回调 <code>attach_boundaries</code>、<code>attach_script_boundaries</code>；切口层同步 <code>build_sync_tables</code>；入口 <code>enter</code>：放行校验、选 zone、拓扑校验（<code>runner.select_mesh</code> 调它）。</td></tr>
 </table>
 
 <h3>输出</h3>
 <table>
 <tr><th style="width:26%">文件</th><th style="width:8%">行数</th><th>职责</th></tr>
-<tr><td><code>io.py</code></td><td>563</td><td>检查点的读写；续算的起点 <code>restore_run</code>；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
-<tr><td><code>ana.py</code></td><td>26</td><td>每个显示步的一行诊断。</td></tr>
-<tr><td><code>statistics.py</code></td><td>130</td><td>时间平均：采样计划、各块的累加器、<code>_FILEm.npz</code>、检查点里的累加状态。</td></tr>
+<tr><td><code>io.py</code></td><td>682</td><td>检查点的读写；续算的起点 <code>restore_run</code>；把各块拼回整块 <code>assemble</code>；原始量和守恒量的换算。</td></tr>
+<tr><td><code>ana.py</code></td><td>110</td><td>每个显示步的一行诊断。</td></tr>
+<tr><td><code>statistics.py</code></td><td>131</td><td>时间平均：采样计划、各块的累加器、<code>_FILEm.npz</code>、检查点里的累加状态。</td></tr>
 <tr><td><code>digitalfilter.py</code></td><td>870</td><td>数字滤波湍流入口的生成器：读目标文件、卷积核、Cholesky 矩阵、推进一次、检查点里的入口状态。</td></tr>
 <tr><td><code>slices.py</code></td><td>130</td><td>切片保存：读 <code>collection</code> 的取片计划、块号和区间对着块核、每片写一个 npz。</td></tr>
-<tr><td><code>tecplot.py</code></td><td>228</td><td>Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 <code>outputest/snapshot_to_plt.py</code> 共用的编码器；字符串按 UTF-8 的字节逐个写成 INT32（Tecplot 读字符串时每个 INT32 就是一个字节，按码点写的话低字节为 0 的字符会把字符串提前截断、头段错位）。</td></tr>
+<tr><td><code>tecplot.py</code></td><td>240</td><td>Tecplot 二进制 .plt 的写出和读回（v112）：滚动输出和离线转换脚本 <code>outputest/snapshot_to_plt.py</code> 共用的编码器；字符串按 UTF-8 的字节逐个写成 INT32（Tecplot 读字符串时每个 INT32 就是一个字节，按码点写的话低字节为 0 的字符会把字符串提前截断、头段错位）。</td></tr>
 <tr><td><code>infile.py</code></td><td>94</td><td>读原码的 in 文件，内置算例和测试用。</td></tr>
 </table>
 </section>
@@ -808,8 +808,8 @@ Q(n+1) = 1/3·Qn + 2/3·[Q** + dt·L(Q**)]</code></pre>
 一块一个 zone，zone 的名字是块名；变量依次是 x、y、z、ρ、u、v、w、T，加派生的 p = ρT/(γ·Ma∞²) 和
 Ma = Ma∞·|V|/√T；一律 float32。zone 的时间是这一步的无量纲求解时间，辅助数据里记着步号。标题、zone 名和
 辅助数据的名字与值都是字符串，按 UTF-8 的字节逐个写成 INT32：Tecplot 读字符串时每个 INT32 就是一个字节，按码点
-写的话低字节为 0 的字符（比如「开」）会被当成字符串提前结束，后面的头段整段错位。块名目前只验过 ASCII 的，
-中文名在 Tecplot 里的显示要另行确认。</p>
+写的话低字节为 0 的字符（比如「开」）会被当成字符串提前结束，后面的头段整段错位。中文的标题、zone 名和辅助
+数据已在 Tecplot 2025 里验过能打开（2026-12-11，离线转换出来的那份）。</p>
 <p>先写临时文件、写完才替换。写失败（比如磁盘满了）就停算，报运行期错误；这一步的 npz 已经写好、留着，
 旧的 plt 原样不动。只有 CGNS 网格能写：四个内置算例没有坐标数组，开了报配置错误。</p>
 <p>要把存下来的检查点转成 plt，用 <code>outputest/snapshot_to_plt.py</code>，它和滚动输出用的是同一份
@@ -883,7 +883,7 @@ Ma = Ma∞·|V|/√T；一律 float32。zone 的时间是这一步的无量纲�
 
 <h3>验收是怎么比的</h3>
 <ul>
-  <li><b>一块的结果逐位不变</b>：改了任何共用的代码，一块的运行（内置网格、一个 zone 的 CGNS）结果必须一个比特都不变。说的是 FP64；FP32 不作验证用，整步的编法一变就可能差在舍入量级，按阈值比。</li>
+  <li><b>一块的结果逐位不变</b>：改了任何共用的代码，一块的运行（内置网格、一个 zone 的 CGNS）在同一套精度策略下必须一个比特都不变。缺省策略（<code>state-fp32-compensated</code>）下，这条线是「缺省跑的与显式指定 <code>state-fp32-compensated</code> 跑的逐位相同」（2026-12-11 jisen 定）；显式 <code>fp64</code>（x64 开着、<code>numerics.precision_plan</code> 写 <code>fp64</code>）下是和历史 FP64 样本逐位相同。别的设备上按阈值比。</li>
   <li><b>多块对整块</b>：阈值写在 <code>experiment/step6_support.py</code>，每个守恒量的容差是相对容差 1e-11 乘自身最大值，加绝对容差 1e-13 乘参考场五个分量的最大值。比较分四层：全域、接口邻域、物理边界带、其余。</li>
   <li><b>库对命令行</b>：不传边界函数和源项函数时，同一台设备上，每步每块逐位相同。</li>
   <li><b>边界函数对整块</b>：同一个函数交给多块和整块，四层里在阈值内；再故意写错几种，确认对照抓得到。</li>

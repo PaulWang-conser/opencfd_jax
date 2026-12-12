@@ -413,14 +413,17 @@ def test_single_block_rhs_warmup_failure(tmp_path, monkeypatch):
 
 
 def test_single_block_time_stepping_failure(tmp_path, monkeypatch):
-    """预热那一次空跑要过得去，推进的第一步才炸。"""
+    """预热那一次空跑要过得去，推进的第一步才炸。
+
+    缺省策略（state-fp32-compensated）下整步的函数多一份补偿项：``stepper(cons, comp, dt)``
+    交回 ``(场, 新补偿项)``。"""
     calls = []
 
-    def stepper(cons, dt):
+    def stepper(cons, comp, dt):
         calls.append(1)
         if len(calls) > 1:
             raise RuntimeError("boom")
-        return cons
+        return cons, comp
 
     monkeypatch.setattr(multiblock, "whole_step", lambda kernels: stepper)
     with pytest.raises(RuntimeExecutionError) as info:
@@ -442,14 +445,17 @@ def test_single_block_save_failure(tmp_path, monkeypatch):
 
 
 def _multi_args(tmp_path):
-    """x2 跑一步的参数；输出目录平时由 main.main 建，这里直接建好。"""
+    """x2 跑一步的参数；输出目录平时由 main.main 建，这里直接建好。
+
+    出错路径是行为测试：走缺省精度策略（step6_support 给的是显式 fp64），下面的假 ``solve_step``
+    两种口径都交回 ``final`` 和 ``comp``。"""
     out = tmp_path / "out"
     out.mkdir()
-    return support.run_args("x2", out_dir=str(out), end_time=DT), out
+    return support.on_default_plan(support.run_args("x2", out_dir=str(out), end_time=DT)), out
 
 
 def _step_that_changes_nothing(kernels, cons, dt, **kwargs):
-    return SimpleNamespace(final=cons)
+    return SimpleNamespace(final=cons, comp=cons)
 
 
 @needs_mesh
@@ -483,7 +489,7 @@ def test_multiblock_time_stepping_failure(tmp_path, monkeypatch):
         calls.append(dt)
         if len(calls) > 1:
             raise RuntimeError("boom")
-        return SimpleNamespace(final=None)       # 空跑的结果是要丢掉的
+        return SimpleNamespace(final=None, comp=None)   # 空跑的结果是要丢掉的
 
     monkeypatch.setattr(multiblock, "solve_step", second_call_fails)
     with pytest.raises(RuntimeExecutionError) as info:

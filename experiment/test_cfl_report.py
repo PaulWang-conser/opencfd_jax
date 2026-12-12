@@ -146,5 +146,6 @@ def test_multiblock_takes_the_largest_over_blocks(tmp_path, capsys):
                  **{"boundary.inflow_profile": str(support.CONST_PROFILE)})
     out = tmp_path / "x2"
     out.mkdir()
-    main.run(support.run_args("x2", out_dir=str(out), end_time=1e-4, kstep_show=1, kstep_save=1))
+    main.run(support.on_default_plan(
+        support.run_args("x2", out_dir=str(out), end_time=1e-4, kstep_show=1, kstep_save=1)))
     assert _reported(capsys.readouterr().out) == pytest.approx(whole, rel=1e-9)

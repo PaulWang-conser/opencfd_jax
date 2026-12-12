@@ -48,12 +48,17 @@ def _collection(n=2, time=0.0, stride=1, listed=None):
             "collection_slices": TWO if listed is None else listed}
 
 
+def _default_args(preset, **changes):
+    """切片保存是行为测试，不靠 FP64 阈值：走缺省精度策略（step6_support 给的是显式 fp64）。"""
+    return support.on_default_plan(support.run_args(preset, **changes))
+
+
 def _run(tmp_path, steps, name, **changes):
     """x2 走 ``steps`` 步，最后一个保存步存盘；``changes`` 加在参数上。返回 (输出目录, 参数)。"""
     out = tmp_path / name
     out.mkdir(parents=True)
-    args = support.run_args("x2", out_dir=str(out), end_time=steps * DT, kstep_save=steps,
-                            kstep_show=steps, **changes)
+    args = _default_args("x2", out_dir=str(out), end_time=steps * DT, kstep_save=steps,
+                         kstep_show=steps, **changes)
     main.run(args)
     return out, args
 
@@ -157,8 +162,8 @@ def test_a_restarted_run_goes_on_taking_slices(tmp_path):
     first, _ = _run(tmp_path / "b", 3, "first", **settings)
     out = tmp_path / "b" / "again"
     out.mkdir()
-    args = support.run_args("x2", out_dir=str(out), end_time=6 * DT, kstep_save=3, kstep_show=3,
-                            restart=str(first / io.checkpoint_name("x2", 3)), **settings)
+    args = _default_args("x2", out_dir=str(out), end_time=6 * DT, kstep_save=3, kstep_show=3,
+                         restart=str(first / io.checkpoint_name("x2", 3)), **settings)
     main.run(args)
     assert _slices_written(first) == ["x2-slice-0-00000002.npz"]
     assert _slices_written(out) == ["x2-slice-0-00000004.npz", "x2-slice-0-00000006.npz"]
@@ -210,8 +215,8 @@ def test_a_failed_write_stops_the_run(tmp_path, monkeypatch):
             raise OSError("No space left on device")
         return real(path, *args, **kwargs)
     monkeypatch.setattr(slices.io, "save_npz", full)
-    args = support.run_args("x2", out_dir=str(out), end_time=2 * DT, kstep_save=1, kstep_show=1,
-                            **_collection(n=1, listed=(TWO[0],)))
+    args = _default_args("x2", out_dir=str(out), end_time=2 * DT, kstep_save=1, kstep_show=1,
+                         **_collection(n=1, listed=(TWO[0],)))
     with pytest.raises(RuntimeExecutionError, match=r"saving slices.*No space left on device") as bad:
         main.run(args)
     assert f"while writing slice 0 of block 0: {out}{os.sep}x2-slice-0-00000001.npz" in str(bad.value)
@@ -232,8 +237,8 @@ def test_a_write_that_fails_halfway_leaves_no_file_under_the_final_name(tmp_path
         target.write(b"PK\x03\x04")
         raise OSError("No space left on device")
     monkeypatch.setattr(slices.np, "savez", half)
-    args = support.run_args("x2", out_dir=str(out), end_time=DT, kstep_save=1, kstep_show=1,
-                            **_collection(n=1, listed=(TWO[0],)))
+    args = _default_args("x2", out_dir=str(out), end_time=DT, kstep_save=1, kstep_show=1,
+                         **_collection(n=1, listed=(TWO[0],)))
     with pytest.raises(RuntimeExecutionError, match="No space left on device"):
         main.run(args)
     assert not _slices_written(out) and not list(out.glob("*.tmp"))
@@ -246,8 +251,8 @@ def test_a_shortened_last_step_does_not_take_a_slice_before_time_coll(tmp_path):
     """sol 第 20 轮的例子：算到 1.5e-4，第 2 步只到 1.5e-4，没到 time_coll = 1.75e-4，不取片。"""
     out = tmp_path / "out"
     out.mkdir()
-    args = support.run_args("x2", out_dir=str(out), end_time=1.5 * DT, kstep_save=1, kstep_show=1,
-                            **_collection(n=1, listed=(TWO[0],), time=1.75 * DT))
+    args = _default_args("x2", out_dir=str(out), end_time=1.5 * DT, kstep_save=1, kstep_show=1,
+                         **_collection(n=1, listed=(TWO[0],), time=1.75 * DT))
     main.run(args)
     assert not _slices_written(out)
     assert (out / io.checkpoint_name("x2", 2)).exists()
@@ -258,10 +263,10 @@ def test_a_restarted_run_keeps_the_rhythm_after_a_shortened_step(tmp_path):
     按步号算是第 6、8 步，都早了半拍（sol 第 20 轮）。"""
     out = tmp_path / "out"
     out.mkdir()
-    main.run(support.run_args("x2", out_dir=str(out), end_time=1.5 * DT, kstep_save=1, kstep_show=1))
+    main.run(_default_args("x2", out_dir=str(out), end_time=1.5 * DT, kstep_save=1, kstep_show=1))
     again = tmp_path / "again"
     again.mkdir()
-    main.run(support.run_args(
+    main.run(_default_args(
         "x2", out_dir=str(again), end_time=9.5 * DT, kstep_save=100, kstep_show=100,
         restart=str(out / io.checkpoint_name("x2", 2)),
         **_collection(n=1, listed=(TWO[0],), time=5.65 * DT, stride=2)))

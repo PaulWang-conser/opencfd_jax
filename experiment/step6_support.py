@@ -139,6 +139,11 @@ def external_flow_args(mesh) -> argparse.Namespace:
     不一样时重写：同名而路径不同的网格（例如测试里临时生成的文件）不能读到别的网格留下的
     配置，写法改过的旧配置也不会被接着用。各预设的块、单块参考和验收共用同一组物性；自由
     来流的两个角都是 0，网格有入口面时给参考网格的常数剖面（每一行都是自由来流）。
+
+    精度策略显式钉在 ``fp64``（2026-12-11 起缺省是 state-fp32-compensated）：这一组参数是第六、
+    七步验收的底，:func:`compare` 的阈值（RTOL 1e-11 / ATOL 1e-13）是按 FP64 量的，
+    :func:`formal_step`、:func:`formal_trace` 这些直接调内核的参照也是 FP64 的口径。要在缺省策略
+    下跑的行为测试（存盘、切片、统计、报错）用 :func:`on_default_plan` 把这个键去掉。
     """
     from opencfd_jax.src import main, runtime_config
     mesh = str(mesh)
@@ -149,7 +154,8 @@ def external_flow_args(mesh) -> argparse.Namespace:
         "boundary": {"wall_temperature": 1.0,
                      **({"inflow_profile": str(const_profile(mesh))} if has_inlet(mesh) else {})},
         "physics": {"Re": 1000.0, "Ama": 0.1, "ref_t": 288.15, "pr": 0.7},
-        "numerics": {"scheme": "WENO7", "vis_order": "CD8", "viscous": False},
+        "numerics": {"scheme": "WENO7", "vis_order": "CD8", "viscous": False,
+                     "precision_plan": "fp64"},
         "time": {"dt": 0.0001, "end_time": 0.0002},
         "output": {"dir": str(MESH_DIR / "out"), "kstep_show": 1,
                    "kstep_save": 2},
@@ -174,6 +180,16 @@ def run_args(preset: str, **changes) -> argparse.Namespace:
     base = vars(external_flow_args(mesh_path(preset)))
     scale = BOX_SCALE if preset == "box27" else FLUX_SCALE
     return argparse.Namespace(**{**base, "flux_scale": scale, **changes})
+
+
+def on_default_plan(args) -> argparse.Namespace:
+    """去掉显式的 ``precision_plan``，让这组参数走缺省策略（state-fp32-compensated）。
+
+    :func:`external_flow_args` 和 :func:`run_args` 给的是显式 fp64 的验收口径；测行为（存盘、切片、
+    统计、报错、主机往返）不靠 FP64 阈值的测试用它换回缺省。
+    """
+    return argparse.Namespace(**{key: value for key, value in vars(args).items()
+                                 if key != "precision_plan"})
 
 
 def reference():

@@ -587,6 +587,12 @@ def restore_run(args, blocks, params, *, single, mesh=None):
         messages.append(f"precision plan changed: the checkpoint was written with "
                         f"{recorded_plan!r}, this run is {config.precision_plan()!r}; "
                         f"the restarted values will change accordingly")
+    elif recorded_plan is None and state_fp32:
+        # 旧检查点没记策略（它的策略未知）：这一次按 state-fp32-compensated 把读回来的场重建
+        # 成 FP32 守恒状态，明说；缺补偿项的提示由 runner 按实际文件给
+        messages.append("the checkpoint records no precision plan (its plan is unknown); this run "
+                        "rebuilds the FP32 conservative state under state-fp32-compensated; for "
+                        "full FP64 give numerics.precision_plan=\"fp64\" with x64 enabled")
     elif not state_fp32 and any(changed):
         messages.append(f"precision changed: the checkpoint is {field_dtype}, this run is {dtype}, "
                         f"the restarted values will change accordingly")

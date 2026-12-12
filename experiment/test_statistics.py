@@ -44,10 +44,12 @@ def _statistics(stride=1, start=0.0):
 
 
 def _args(out, steps, restart=None, kstep_save=1, **changes):
-    """x2 走 ``steps`` 步，每 ``kstep_save`` 步存盘；``changes`` 加在参数上。"""
-    return support.run_args("x2", out_dir=str(out), end_time=steps * DT, kstep_save=kstep_save,
-                            kstep_show=steps,
-                            **({"restart": str(restart)} if restart else {}), **changes)
+    """x2 走 ``steps`` 步，每 ``kstep_save`` 步存盘；``changes`` 加在参数上。
+
+    时间平均是行为测试，不靠 FP64 阈值：走缺省精度策略（step6_support 给的是显式 fp64）。"""
+    return support.on_default_plan(support.run_args(
+        "x2", out_dir=str(out), end_time=steps * DT, kstep_save=kstep_save, kstep_show=steps,
+        **({"restart": str(restart)} if restart else {}), **changes))
 
 
 def _mean_of(fields_per_step):

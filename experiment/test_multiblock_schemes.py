@@ -35,8 +35,13 @@ RUNS = ["UP7", "NND2", "WENO5", "OMP6-1", "OMP6-2", "OMP6-3"]
 pytestmark = pytest.mark.skipif(not X2.exists(), reason="x2 synthetic mesh missing")
 
 
-def _config(out, mesh, scheme, precision="fp64", viscous=False, steps=STEPS, restart=None):
-    """external_flow 的一份配置：常数剖面，走 ``steps`` 步；参考尺度整块和多块都给（同一组数）。"""
+def _config(out, mesh, scheme, precision="fp64", viscous=False, steps=STEPS, restart=None,
+            plan="fp64"):
+    """external_flow 的一份配置：常数剖面，走 ``steps`` 步；参考尺度整块和多块都给（同一组数）。
+
+    ``precision="fp32"`` 是整条链 FP32 的老口径（策略退回 fp64）。``plan`` 是混合精度策略：
+    缺省显式钉 ``fp64``——``support.compare`` 的阈值（1e-11 / 1e-13）是按 FP64 量的；给 ``None``
+    就不写这个键，走程序的缺省策略（state-fp32-compensated）。"""
     time = {"dt": DT, "end_time": steps * DT}
     if restart is not None:
         time["restart"] = str(restart)
@@ -51,6 +56,8 @@ def _config(out, mesh, scheme, precision="fp64", viscous=False, steps=STEPS, res
            "output": {"dir": str(out), "kstep_show": 1, "kstep_save": 1}}
     if precision == "fp32":
         cfg["precision"] = "fp32"
+    elif plan is not None:
+        cfg["numerics"]["precision_plan"] = plan
     return cfg
 
 
@@ -133,3 +140,22 @@ def test_multiblock_matches_the_whole_block_in_fp32_with_viscosity(tmp_path, mon
     multi = _assembled(_run(tmp_path, _config(tmp_path / "multi", X2, "WENO7", "fp32", viscous=True),
                             "multi"))
     support.compare(whole, multi, "FP32 黏性 CD8 的末态")
+
+
+def test_multiblock_matches_the_whole_block_on_the_default_plan(tmp_path, monkeypatch):
+    """缺省精度策略（state-fp32-compensated，2026-12-11 起）下的同一套对照：两路都是混合精度，
+    容差按 FP32 那一条（1e-4 / 1e-6）。上面六种格式的几条显式钉了 fp64，量的还是 FP64 的口径。"""
+    monkeypatch.setattr(support, "RTOL", 1e-4)
+    monkeypatch.setattr(support, "ATOL", 1e-6)
+    whole = _assembled(_run(tmp_path, _config(tmp_path / "whole", SOURCE, "WENO7", viscous=True,
+                                              plan=None), "whole"))
+    multi = _assembled(_run(tmp_path, _config(tmp_path / "multi", X2, "WENO7", viscous=True,
+                                              plan=None), "multi"))
+    support.compare(whole, multi, "缺省策略黏性 CD8 的末态")
+    # 两份检查点确实都是缺省策略写的（各带一份补偿数组）：不然两边同时误走 FP64 也能过
+    for kind, mesh in (("whole", SOURCE), ("multi", X2)):
+        path = _checkpoint_path(tmp_path / kind, mesh, STEPS)
+        meta = io.load_checkpoint(str(path))[0]
+        assert meta["precision_plan"] == "state-fp32-compensated"
+        assert meta["state_representation"] == {"version": 1, "state": "fp32+comp-fp32"}
+        assert io.load_comp(str(path)) is not None
